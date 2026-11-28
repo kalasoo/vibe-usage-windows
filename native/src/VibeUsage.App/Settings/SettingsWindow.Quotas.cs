@@ -41,18 +41,22 @@ internal sealed partial class SettingsWindow
     public bool OpenMenuOnLoad { get; set; }
 
     private Button? egressButton;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? menuTimer;
 
-    /// <summary>Opens the menu on the current button a moment after the page settled (its reads redraw the page).</summary>
+    /// <summary>Opens the menu on the current button a moment after the page settled (its reads redraw the page). The timer is kept in a field: an unreferenced one can be collected before it fires.</summary>
     private void OpenMenuWhenSettled()
     {
-        var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromMilliseconds(1200);
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) =>
+        menuTimer = DispatcherQueue.CreateTimer();
+        menuTimer.Interval = TimeSpan.FromMilliseconds(1200);
+        menuTimer.IsRepeating = false;
+        menuTimer.Tick += (_, _) =>
         {
-            if (egressMenu != null && egressButton?.XamlRoot != null) egressMenu.ShowAt(egressButton);
+            menuTimer = null;
+            bool ready = egressMenu != null && egressButton?.XamlRoot != null;
+            ShellLog.Write($"settings egress menu scene open ready={ready}");
+            if (ready) egressMenu!.ShowAt(egressButton!);
         };
-        timer.Start();
+        menuTimer.Start();
     }
 
     private sealed class RowDrag
