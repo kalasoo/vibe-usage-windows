@@ -25,6 +25,7 @@ internal static class Win32
     public const uint WM_RBUTTONDOWN = 0x0204;
     public const uint WM_RBUTTONUP = 0x0205;
     public const uint WM_DPICHANGED = 0x02E0;
+    public const uint WM_GETMINMAXINFO = 0x0024;
     public const uint WM_USER = 0x0400;
     public const uint WM_APP = 0x8000;
 
@@ -46,6 +47,7 @@ internal static class Win32
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
     public const long WS_EX_NOACTIVATE = 0x08000000;
     public const int GWL_EXSTYLE = -20;
+    public const int GWLP_WNDPROC = -4;
     public const uint GA_ROOT = 2;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
     public const uint MONITOR_DEFAULTTOPRIMARY = 1;
@@ -100,6 +102,16 @@ internal static class Win32
         public int Height => Bottom - Top;
         public bool Contains(POINT p) => p.X >= Left && p.X < Right && p.Y >= Top && p.Y < Bottom;
         public override string ToString() => $"({Left},{Top} {Width}x{Height})";
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MINMAXINFO
+    {
+        public POINT ptReserved;
+        public POINT ptMaxSize;
+        public POINT ptMaxPosition;
+        public POINT ptMinTrackSize;
+        public POINT ptMaxTrackSize;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -281,6 +293,12 @@ internal static class Win32
 
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
     public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr CallWindowProcW(IntPtr previous, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
 
     // -- shell32 / shcore / dwmapi / kernel32 ----------------------------------------
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]

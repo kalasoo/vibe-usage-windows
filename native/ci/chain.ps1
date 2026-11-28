@@ -14,7 +14,10 @@
 #      outbound connection of the app or its Node in the firewall audit, fails;
 #   3. quitting with a managed Node alive, then deleting the install folder
 #      at once, meets no file in use;
-#   4. opening the panel while the service answers 500 asks it once.
+#   4. opening the panel while the service answers 500 asks it once;
+#   5. the settings window (#98): opening it, its 数据同步 page with the sync
+#      records and 关于 send nothing and start no process; 复制诊断信息
+#      collects (and starts the CLI) only after the click.
 # Nothing here reaches a real server: the app's and Node's outbound traffic is
 # blocked by firewall rules (loopback is exempt), the proxy forwards only to
 # local services and refuses or holds the rest, and the hosts under test
@@ -310,6 +313,89 @@ try {
         { param($r) ($r.host -eq $FakeHost -and $r.verdict -eq 'forwarded-to-fake') -or ($r.host -eq 'chatgpt.com' -and $r.process -eq 'vibe-usage-app.exe') -or
             ($r.host -eq 'registry.npmjs.org' -and $r.process -eq 'node.exe') -or ($r.host -eq 'github.com' -and $r.process -eq 'vibe-usage-app.exe') } `
         { param($r) $false }
+
+    # --- S. the settings window on the real backend (#98): opening it, the 数据同步 page with the sync
+    #        records and 关于 send nothing; 复制诊断信息 collects only after the click ----------------------
+    # Same proxy, services and firewall as above. A manual start reads usage and quotas, syncs (its
+    # CLI child waits on the held registry connection) and checks for updates; once those are logged
+    # a quiet stretch with no interaction is the control, then the settings window is opened from the
+    # tray menu and its pages are switched through UI Automation (no pointer, the real controls).
+    Install-App
+    $logS = Join-Path $OutDir 'logs-settings'
+    $shellS = Join-Path $logS 'shell.log'
+    $dataS = New-DataDir 'settings' 'auto'
+    $rectS = Join-Path $OutDir 'settings-rect.txt'
+    $script:NodeSeen = @{}
+    $tS = Get-Date
+    $app = Start-App @("--test-data-dir=$dataS", "--test-log-dir=$logS", "--test-settings-rect-file=$rectS")
+    Use-Log $shellS
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline -and -not ((Select-String -Path $shellS -Pattern 'usage: \d+ buckets' -Quiet -ErrorAction SilentlyContinue) -and
+            (Select-String -Path $shellS -Pattern 'quotas: refreshing=False .*Codex=' -Quiet -ErrorAction SilentlyContinue))) { Watch-Wait 500 }
+    Watch-Wait 8000
+    Show-Rows '外壳日志（设置这一轮，启动）' (New-LogLines)
+    function Get-Activity([datetime]$From, [datetime]$To) {
+        [pscustomobject]@{
+            proxy = @(Read-Jsonl $proxyLog $From $To | Where-Object { $_.process -in $Ours -and $_.event -ne 'listening' })
+            fake = @(Read-Jsonl $fakeLog $From $To)
+            https = @(Read-Jsonl $httpsLog $From $To | Where-Object { $_.process -in $Ours })
+            direct = @(Get-DirectConnections $From | Where-Object { $_ })
+            nodes = @($script:NodeSeen.Values | Where-Object { $_.started -ge $From -and $_.started -le $To })
+        }
+    }
+    function Count-Activity($A) { return $A.proxy.Count + $A.fake.Count + $A.https.Count + $A.direct.Count + $A.nodes.Count }
+    function Show-Activity([string]$Label, $A) {
+        Show-Rows "$Label 经代理" $A.proxy; Show-Rows "$Label 假服务" $A.fake; Show-Rows "$Label 本机 HTTPS" $A.https
+        Show-Rows "$Label 防火墙外连" $A.direct; Show-Rows "$Label 新启动的托管 node" $A.nodes
+    }
+    # Control: the same length of time with nobody touching anything.
+    $tq0 = Get-Date
+    Watch-Wait 9000
+    $quiet = Get-Activity $tq0 (Get-Date)
+    Show-Activity 'S0 对照（不操作）' $quiet
+    Add-Result "S0 对照：启动读取结束后、不操作的 9 秒里没有任何请求和新进程（$(Count-Activity $quiet) 项，应为 0），下面的判断才有意义" ((Count-Activity $quiet) -eq 0)
+
+    function Invoke-Settings([string]$Name) {
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $app.Id -WindowName 'Vibe Usage 设置' -Name $Name 2>&1
+        Write-Host "uia $Name -> $out"
+        return "$out"
+    }
+    $t0s = Get-Date
+    Invoke-TrayMenu 3
+    Watch-Wait 5000
+    $sync = Invoke-Settings '数据同步'
+    Watch-Wait 5000
+    $about = Invoke-Settings '关于'
+    Watch-Wait 5000
+    $t1s = Get-Date
+    $l = New-LogLines
+    Show-Rows '外壳日志（打开设置、数据同步、关于）' $l
+    $shown = (Any $l 'settings shown page=general') -and (Any $l 'settings page sync') -and (Any $l 'settings: sync records \d+') -and (Any $l 'settings page about')
+    Add-Result "S1' 打开了设置（通用），切到数据同步并读出同步记录，再切到关于（UIA：$sync / $about）" ($shown -and $sync -eq 'selected' -and $about -eq 'selected') $l
+    $opened = Get-Activity $t0s $t1s
+    Show-Activity 'S1 设置' $opened
+    Add-Result "S1 打开设置、看同步记录、打开关于：经代理 $($opened.proxy.Count)、假服务 $($opened.fake.Count)、本机 HTTPS $($opened.https.Count)、防火墙外连 $($opened.direct.Count)、新启动的托管 node $($opened.nodes.Count)，都应为 0" ((Count-Activity $opened) -eq 0 -and -not (Any $l 'diagnostics collecting'))
+    $n = Read-Numbers $rectS
+    if ($n) { Save-Window $n[0] @([int]$n[5], [int]$n[6], [int]$n[7], [int]$n[8]) (Join-Path $OutDir 'chain-settings-about.png') | Out-Null }
+
+    $t2s = Get-Date
+    $copy = Invoke-Settings '复制诊断信息'
+    # Watch-Wait (not Wait-LogLine) so the CLI's node is recorded while it runs.
+    $collected = $false
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline -and -not $collected) {
+        Watch-Wait 500
+        $collected = [bool](Select-String -Path $shellS -Pattern 'settings: diagnostics collected' -Quiet -ErrorAction SilentlyContinue)
+    }
+    Watch-Wait 2000
+    $t3s = Get-Date
+    $l = New-LogLines
+    Show-Rows '外壳日志（复制诊断信息）' $l
+    $after = Get-Activity $t2s $t3s
+    Show-Activity 'S2 点了复制诊断信息之后' $after
+    Add-Result "S2 收集诊断只在点了以后才运行：点之前 0 项（见 S1），点之后收集完成（$collected），CLI 诊断启动托管 node $($after.nodes.Count) 个" ($copy -eq 'invoked' -and $collected -and (Any $l 'settings: diagnostics collecting') -and $after.nodes.Count -gt 0) $l
+    if ($n) { Save-Window $n[0] @([int]$n[5], [int]$n[6], [int]$n[7], [int]$n[8]) (Join-Path $OutDir 'chain-settings-diagnostics.png') | Out-Null }
+    Test-QuitThenDelete $app 'U1s' | Out-Null
 
     # --- 2b. no proxy, 「没检测到代理时」= 暂停; the service answers 500 to usage reads ---------------
     Set-SystemProxy $false

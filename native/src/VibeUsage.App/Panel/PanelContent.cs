@@ -121,7 +121,7 @@ internal sealed partial class PanelWindow
         links.Children.Add(WebLink("排行榜", "rank", "rank", baseline));
         var settings = Theme.T("设置", 13, Face.Text, Wt.Regular, Theme.Secondary);
         links.Children.Add(Bare(Sized(Theme.AtBaseline(settings, baseline), 20), "settings", "设置",
-            () => SettingsRequested?.Invoke(), Lights(Theme.Secondary, b => settings.Foreground = b)));
+            () => SettingsRequested?.Invoke(Settings.SettingsDestination.Last), Lights(Theme.Secondary, b => settings.Foreground = b)));
         g.Children.Add(links);
         return g;
     }
@@ -167,7 +167,7 @@ internal sealed partial class PanelWindow
         var gear = Icons.Fluent(Icons.Gear, 12.5, Theme.Tertiary);
         var gearBox = new Grid { Width = 22, Height = 22, Background = Theme.Transparent };
         gearBox.Children.Add(gear);
-        var gearButton = Bare(gearBox, "gear", "打开订阅配额设置", () => SettingsRequested?.Invoke(),
+        var gearButton = Bare(gearBox, "gear", "打开订阅配额设置", () => SettingsRequested?.Invoke(new Settings.SettingsDestination.Quotas()),
             Lights(Theme.Tertiary, b => gear.Foreground = b), "打开订阅配额设置");
         gearButton.HorizontalAlignment = HorizontalAlignment.Right;
         gearButton.Margin = new Thickness(0, 0, -4, 0);

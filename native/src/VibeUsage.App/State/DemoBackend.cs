@@ -26,10 +26,10 @@ internal static class DemoBackend
 {
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FakeBackend, DemoData> Running = new();
 
-    public static FakeBackend Create(DemoScenario scenario, SynchronizationContext context)
+    public static FakeBackend Create(DemoScenario scenario, SynchronizationContext context, DemoSettingsScene? settings = null)
     {
         var fake = new FakeBackend(context);
-        var data = new DemoData(scenario, DemoUsage.FixedNow(TimeZoneInfo.Local));
+        var data = new DemoData(scenario, DemoUsage.FixedNow(TimeZoneInfo.Local), settings);
         fake.Respond = (name, args) => data.AnswerAsync(fake, name, args);
         Running.AddOrUpdate(fake, data);
         return fake;
@@ -48,7 +48,22 @@ internal sealed class DemoData
     private readonly object gate = new();
     private DateTimeOffset lastSync;
     private string[] order;
+    private string[] selected;
     private bool refreshing;
+
+    // -- the settings window's state (made up, in memory) -------------------------------------
+    private readonly DemoSettingsScene? settingsScene;
+    private bool linked;
+    private bool showCost = true, showTokens;
+    private string region = "bigModel", egress = "auto";
+    private bool bigModelKey, zAiKey;
+    private bool launchAtLogin;
+    private string cursorState;
+    private string? cursorEmail, cursorError;
+    private readonly Dictionary<string, List<string>> roots = [];
+    private JsonArray history;
+    private string syncStatus;
+    private string? syncMessage;
 
     public const double TotalCost = 41.20;
     public const long TotalTokens = 65_500_000;
@@ -56,17 +71,31 @@ internal sealed class DemoData
     private readonly DemoUsage usage;
     private UsageQuery? firstUsageRead;
 
-    public DemoData(DemoScenario scenario, DateTimeOffset now)
+    public DemoData(DemoScenario scenario, DateTimeOffset now, DemoSettingsScene? settings = null)
     {
         scene = DemoScenes.For(scenario);
         this.now = now;
         readings = new DemoReadings(now);
         usage = new DemoUsage(scene, now, TimeZoneInfo.Local);
         lastSync = now.AddMinutes(-26);
-        order = scene.Subscriptions;
+        settingsScene = settings;
+        selected = settings?.Selected ?? scene.Subscriptions;
+        order = settings?.Order ?? scene.Subscriptions;
+        linked = settings?.Linked ?? true;
+        bigModelKey = settings?.ZCodeKey ?? false;
+        cursorState = settings?.Cursor ?? "signedOut";
+        cursorEmail = cursorState is "signedIn" or "expired" ? "name@example.com" : null;
+        cursorError = settings?.CursorError;
+        foreach (var (source, paths) in settings?.Roots ?? []) roots[source] = [.. paths];
+        history = DemoSettings.History(now, settings?.Failures ?? 0);
+        syncStatus = settings?.SyncStatus ?? "idle";
+        syncMessage = settings?.SyncMessage;
     }
 
     public DemoScene Scene => scene;
+
+    /// <summary>The settings window's scene, when the app was started on one (CI).</summary>
+    public DemoSettingsScene? SettingsScene => settingsScene;
 
     /// <summary>The demo's clock: today 15:42, as the Mac renders.</summary>
     public DateTimeOffset Now => now;
@@ -119,24 +148,31 @@ internal sealed class DemoData
         }
     }
 
-    private string[] Enabled => scene.Subscriptions;
+    private string[] Enabled
+    {
+        get { lock (gate) return selected; }
+    }
 
     public JsonElement Answer(FakeBackend fake, string name, JsonElement args)
     {
         switch (name)
         {
             case "get_app_status":
-                return Element(new JsonObject
+            {
+                var status = new JsonObject
                 {
-                    ["configured"] = true,
+                    ["configured"] = linked,
                     ["hostname"] = "demo",
                     ["apiUrl"] = "https://example.invalid",
                     ["version"] = "0.8.0",
                     ["isDev"] = false,
                     ["runtimeAvailable"] = true,
-                    ["testDiagnosticsAvailable"] = false,
+                    ["testDiagnosticsAvailable"] = settingsScene?.TestBuild ?? false,
                     ["updatesAvailable"] = true,
-                });
+                };
+                if (linked) status["apiKeyDisplay"] = "vbu_k3f9...a41c";
+                return Element(status);
+            }
             case "get_settings":
                 return Element(Settings());
             case "get_cached_rate_limits":
@@ -157,7 +193,7 @@ internal sealed class DemoData
                 // Nothing read before this start: the panel reads on its first open.
                 return Element(null);
             case "get_sync_state":
-                return Element(SyncState("idle"));
+                return Element(SyncState(syncStatus));
             case "get_update_info":
                 return Element(null);
             case "trigger_sync":
@@ -166,9 +202,12 @@ internal sealed class DemoData
                 return Element(null);
             case "settings_shown":
             case "open_external":
+            case "cancel_device_link":
+            case "install_update":
+            case "export_test_diagnostics":
                 return Element(null);
             default:
-                return Fixture(name);
+                return SettingsAnswer(fake, name, args) ?? Fixture(name);
         }
     }
 
@@ -223,17 +262,29 @@ internal sealed class DemoData
             ["provider"] = p.Id,
             ["displayName"] = p.Name,
             ["availability"] = "ready",
-            ["isDetected"] = !scene.NotDetected.Contains(p.Id),
+            ["isDetected"] = !(settingsScene?.NotDetected ?? scene.NotDetected).Contains(p.Id),
         }).ToArray());
     }
 
-    /// <summary>The only setting the panel writes is the subscriptions' order (dragging a round button); kept in memory.</summary>
+    /// <summary>One setting changed (the panel's order, the settings window's switches and menu); kept in memory.</summary>
     private JsonObject UpdateSetting(FakeBackend fake, JsonElement args)
     {
-        if (args.TryGetProperty("change", out var change) && change.TryGetProperty("quotaProductOrder", out var list))
+        if (args.TryGetProperty("change", out var change))
         {
-            lock (gate) order = list.EnumerateArray().Select(e => e.GetString() ?? "").Where(e => e.Length > 0).ToArray();
+            lock (gate)
+            {
+                if (change.TryGetProperty("quotaProductOrder", out var list))
+                    order = list.EnumerateArray().Select(e => e.GetString() ?? "").Where(e => e.Length > 0).ToArray();
+                if (change.TryGetProperty("showCostInTray", out var cost)) showCost = cost.GetBoolean();
+                if (change.TryGetProperty("showTokensInTray", out var tokens)) showTokens = tokens.GetBoolean();
+                if (change.TryGetProperty("egressMode", out var mode)) egress = mode.GetString() ?? "auto";
+            }
         }
+        return PublishSettings(fake);
+    }
+
+    private JsonObject PublishSettings(FakeBackend fake)
+    {
         var settings = Settings();
         try
         {
@@ -268,32 +319,156 @@ internal sealed class DemoData
         }
     }
 
-    private JsonObject SyncState(string status) => new()
+    private JsonObject SyncState(string status)
     {
-        ["status"] = status,
-        ["lastSyncAt"] = lastSync.ToUnixTimeMilliseconds(),
-    };
+        var state = new JsonObject { ["status"] = status, ["lastSyncAt"] = lastSync.ToUnixTimeMilliseconds() };
+        if (status == "error" && syncMessage != null) state["message"] = syncMessage;
+        return state;
+    }
 
-    private JsonObject Settings() => new()
+    private JsonObject Settings()
     {
-        ["showCostInTray"] = true,
-        ["showTokensInTray"] = false,
-        ["codexRateLimitEnabled"] = true,
-        ["claudeRateLimitEnabled"] = true,
-        ["selectedQuotaProductIds"] = Strings(Enabled),
-        ["quotaProductOrder"] = Strings(order),
-        ["quotaSelectedTabId"] = null,
-        ["quotaSelectionInitialized"] = true,
-        ["zCodeQuotaRegion"] = "bigModel",
-        ["egressMode"] = "auto",
-        ["lastSuccessfulSyncAt"] = lastSync.ToUnixTimeMilliseconds(),
-    };
+        lock (gate)
+        {
+            return new()
+            {
+                ["showCostInTray"] = showCost,
+                ["showTokensInTray"] = showTokens,
+                ["codexRateLimitEnabled"] = true,
+                ["claudeRateLimitEnabled"] = true,
+                ["selectedQuotaProductIds"] = Strings(selected),
+                ["quotaProductOrder"] = Strings(order),
+                ["quotaSelectedTabId"] = null,
+                ["quotaSelectionInitialized"] = true,
+                ["zCodeQuotaRegion"] = region,
+                ["egressMode"] = egress,
+                ["lastSuccessfulSyncAt"] = lastSync.ToUnixTimeMilliseconds(),
+            };
+        }
+    }
 
     /// <summary>The scene's readings of the enabled subscriptions.</summary>
     private JsonArray Quotas()
     {
         var all = readings.For(scene);
-        return new JsonArray(Enabled.Select(id => (JsonNode)all[id].DeepClone()).ToArray());
+        if (settingsScene?.Warnings == true)
+            foreach (var q in DemoSettings.Warnings(readings)) all[(string)q["provider"]!] = q;
+        return new JsonArray(Enabled.Where(all.ContainsKey).Select(id => (JsonNode)all[id].DeepClone()).ToArray());
+    }
+
+    /// <summary>
+    /// The settings window's commands on made-up state: the login item, ZCode's
+    /// keys (two flags, no key is kept), the Cursor sign-in, the card switches,
+    /// the sync records, the extra directories, linking, reset, diagnostics.
+    /// Null for a command this does not answer.
+    /// </summary>
+    private JsonElement? SettingsAnswer(FakeBackend fake, string name, JsonElement args)
+    {
+        switch (name)
+        {
+            case "get_launch_at_login":
+                lock (gate) return Element(launchAtLogin);
+            case "set_launch_at_login":
+                lock (gate) launchAtLogin = args.GetProperty("enabled").GetBoolean();
+                return Element(null);
+            case "get_zcode_credential_status":
+                lock (gate) return Element(new JsonObject { ["bigModelConfigured"] = bigModelKey, ["zAiConfigured"] = zAiKey });
+            case "set_zcode_quota_region":
+                lock (gate)
+                {
+                    region = args.GetProperty("region").GetString() ?? "bigModel";
+                    if (!(region == "zAI" ? zAiKey : bigModelKey)) selected = selected.Where(p => p != "zcode").ToArray();
+                }
+                PublishSettings(fake);
+                return Element(Quotas());
+            case "set_zcode_api_key":
+                lock (gate)
+                {
+                    region = args.GetProperty("region").GetString() ?? "bigModel";
+                    bool set = args.GetProperty("apiKey").ValueKind == JsonValueKind.String && args.GetProperty("apiKey").GetString()!.Trim().Length > 0;
+                    if (region == "zAI") zAiKey = set;
+                    else bigModelKey = set;
+                    if (!set) selected = selected.Where(p => p != "zcode").ToArray();
+                }
+                PublishSettings(fake);
+                return Element(Quotas());
+            case "set_quota_product_selected":
+                lock (gate)
+                {
+                    var provider = args.GetProperty("provider").GetString() ?? "";
+                    bool on = args.GetProperty("selected").GetBoolean();
+                    selected = on ? selected.Append(provider).Distinct().ToArray() : selected.Where(p => p != provider).ToArray();
+                    var rest = order.Where(p => p != provider).ToList();
+                    order = [.. rest.Where(selected.Contains), .. on ? [provider] : Array.Empty<string>(), .. rest.Where(p => !selected.Contains(p)), .. on ? Array.Empty<string>() : [provider]];
+                }
+                PublishSettings(fake);
+                return Element(Quotas());
+            case "get_cursor_login":
+                return Element(CursorLogin());
+            case "start_cursor_login":
+                lock (gate) { cursorState = "waiting"; cursorError = null; }
+                return PublishCursor(fake);
+            case "cancel_cursor_login":
+            case "logout_cursor":
+                lock (gate) { cursorState = "signedOut"; cursorEmail = null; cursorError = null; }
+                return PublishCursor(fake);
+            case "get_sync_history":
+                lock (gate) return Element(history.DeepClone());
+            case "get_extra_roots":
+                lock (gate)
+                {
+                    if (settingsScene?.RootsError is { } error) throw new BackendException(new("backend", error));
+                    var result = new JsonObject();
+                    foreach (var (source, paths) in roots) result[source] = Strings(paths);
+                    return Element(result);
+                }
+            case "add_extra_root":
+            case "remove_extra_root":
+                lock (gate)
+                {
+                    var source = args.GetProperty("source").GetString() ?? "codex";
+                    var path = args.GetProperty("path").GetString() ?? "";
+                    if (!roots.TryGetValue(source, out var list)) roots[source] = list = [];
+                    if (name == "add_extra_root" && !list.Contains(path)) list.Add(path);
+                    else if (name == "remove_extra_root") list.Remove(path);
+                }
+                return Element(null);
+            case "start_device_link":
+                return Element(new JsonObject { ["userCode"] = "WDJB-MJHT" });
+            case "reset_config":
+                lock (gate)
+                {
+                    linked = false;
+                    history = [];
+                    syncStatus = "idle";
+                }
+                PublishSafe(fake, new BackendEvent.SyncChanged(new SyncState("idle")));
+                return Element(null);
+            case "collect_diagnostics":
+                return Element(JsonValue.Create(DemoSettings.Diagnostics));
+            case "check_for_update":
+                return Element(null);
+            default:
+                return null;
+        }
+    }
+
+    private JsonObject CursorLogin()
+    {
+        lock (gate)
+        {
+            var login = new JsonObject { ["state"] = cursorState, ["supported"] = settingsScene?.CursorSupported ?? true };
+            if (cursorEmail != null) login["email"] = cursorEmail;
+            if (cursorError != null) login["error"] = cursorError;
+            return login;
+        }
+    }
+
+    private JsonElement PublishCursor(FakeBackend fake)
+    {
+        var login = CursorLogin();
+        PublishSafe(fake, new BackendEvent.CursorLoginUpdated(Typed(login, b => b.GetCursorLoginAsync())));
+        return Element(login);
     }
 
     private static JsonArray Strings(IEnumerable<string> values) => new(values.Select(v => (JsonNode)JsonValue.Create(v)!).ToArray());

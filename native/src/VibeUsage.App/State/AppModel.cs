@@ -233,7 +233,19 @@ internal sealed partial class AppModel : IDisposable
         Run(() => backend.OpenExternalAsync(server.TrimEnd('/') + "/" + path), "open_external");
     }
 
-    public void SettingsShown() => Run(backend.SettingsShownAsync, "settings_shown");
+    /// <summary>The backend, for the settings window's own reads and actions.</summary>
+    public IBackend Backend => backend;
+
+    /// <summary>The account line again (local <c>get_app_status</c>): after the settings window opens, a re-link or a reset.</summary>
+    public async Task ReloadStatusAsync()
+    {
+        await RefreshAccountAsync();
+        Changed?.Invoke();
+    }
+
+    /// <summary>「重新检测」 in Settings found the products again: the panel's 「未检测到安装」 follows.</summary>
+    public void UpdateDetected(IEnumerable<QuotaProduct> products) =>
+        Set(() => Detected = products.Where(p => p.IsDetected).Select(p => DisplayMapping.Provider(p.Provider)).ToHashSet());
 
     private static async void Run(Func<Task> action, string what)
     {
