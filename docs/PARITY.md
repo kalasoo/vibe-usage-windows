@@ -160,6 +160,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 6. 「没检测到代理时」的菜单是 Windows 的弹出层（点外面、Esc 收起，↑ ↓ 回车选），长相照 Mac 新版菜单。确认「重置配置」和「退出 Cursor 登录」用 Windows 的对话框。
 7. 表格行除了拖动，还能在开关上按 Alt+↑ / Alt+↓ 调整顺序；侧边栏 ↑ ↓ 切页。
 8. 侧边栏图标是 Segoe Fluent 字形（订阅配额、数据同步、数据目录、关于）和一个画出来的「窗口加任务栏」（通用），对应 Mac 的 SF Symbols。
+9. App 图标（关于页和侧边栏底部）：Windows 的图标文件是透明底上的黑色图形，深色窗口上看不清，所以照 Mac 图标的样子垫一块浅色圆角底板（按 Apple 图标网格的比例），图形用 `Assets\AppIcon.ico` 本身。
 
 外壳自己不联网：工程用禁用接口清单（`BannedSymbols.txt`）挡住 HTTP、套接字、网页控件、远程图片和启动外部程序，打开网页交给后端的 `open_external`。
 

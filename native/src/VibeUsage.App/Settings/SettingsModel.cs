@@ -165,7 +165,7 @@ internal sealed class SettingsModel : IDisposable
             pendingFocus = q;
         }
         else if (destination is SettingsDestination.OnPage on) Page = on.Page;
-        ShellLog.Write($"settings shown page={SettingsRules.Key(Page)}");
+        ShellLog.Write($"settings opened page={SettingsRules.Key(Page)}");
         _ = app.ReloadStatusAsync();
         Load(Page);
         Changed?.Invoke();

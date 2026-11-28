@@ -181,7 +181,7 @@ internal sealed partial class SettingsWindow : Window
         Render();
         Activate();
         bool fg = Win32.SetForegroundWindow(Hwnd);
-        ShellLog.Write($"settings window shown foreground={fg}");
+        ShellLog.Write($"settings shown foreground={fg}");
         WriteRectFile();
     }
 
@@ -366,11 +366,37 @@ internal sealed partial class SettingsWindow : Window
 
     // -- the app icon (the real one, from the ICO) ----------------------------------------------
 
+    /// <summary>
+    /// The app icon as the Mac draws it: the mark (Assets\AppIcon.ico, a black
+    /// mark on a clear ground) on a light rounded plate, which keeps it legible
+    /// on the dark window (Apple's icon grid: the plate 80.5 % of the box,
+    /// corners 22.5 % of the plate).
+    /// </summary>
     private FrameworkElement AppIcon(double size, bool small)
     {
-        var image = new Image { Width = size, Height = size, Source = small ? iconSmall : iconLarge, Stretch = Stretch.Uniform, IsHitTestVisible = false };
-        AutomationProperties.SetAccessibilityView(image, AccessibilityView.Raw);
-        return image;
+        double plate = Math.Round(size * 0.805);
+        var box = new Grid { Width = size, Height = size, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
+        box.Children.Add(new Border
+        {
+            Width = plate,
+            Height = plate,
+            CornerRadius = new CornerRadius(plate * 0.225),
+            Background = Theme.VerticalGradient(Theme.Hex(0xFFFFFF), Theme.Hex(0xE4E4E4)),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        double mark = Math.Round(plate * 0.62);
+        box.Children.Add(new Image
+        {
+            Width = mark,
+            Height = mark,
+            Source = small ? iconSmall : iconLarge,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        AutomationProperties.SetAccessibilityView(box, AccessibilityView.Raw);
+        return box;
     }
 
     /// <summary>Decodes Assets\AppIcon.ico (local file, no network): the frames nearest the two sizes drawn.</summary>
@@ -400,8 +426,8 @@ internal sealed partial class SettingsWindow : Window
                 await source.SetBitmapAsync(bitmap);
                 return source;
             }
-            iconSmall = await Source(18);
-            iconLarge = await Source(68);
+            iconSmall = await Source(18 * 0.805 * 0.62);
+            iconLarge = await Source(68 * 0.805 * 0.62);
             QueueRender();
         }
         catch (Exception ex)

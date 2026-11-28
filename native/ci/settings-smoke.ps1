@@ -218,7 +218,7 @@ $panel = Elements $proc.Id 'Vibe Usage'
 Tap (Ctl $panel '^需要登录 Cursor$')
 Pump 1200
 $l = New-LogLines
-Add-Result 'S19 面板的「需要登录 Cursor」：设置停在订阅配额，Cursor 一行展开并闪一下' ((Any $l 'settings shown page=quotas') -and (Any $l 'settings focus Cursor expanded=True')) $l
+Add-Result 'S19 面板的「需要登录 Cursor」：设置停在订阅配额，Cursor 一行展开并闪一下' ((Any $l 'settings opened page=quotas') -and (Any $l 'settings focus Cursor expanded=True')) $l
 Shot 'from-cursor-card'
 if ((Get-Content $log -Encoding utf8 | Where-Object { $_ -match 'unhandled|launch failed' }).Count -gt 0) { Add-Result 'S20 日志里没有未处理的异常' $false }
 Stop-App

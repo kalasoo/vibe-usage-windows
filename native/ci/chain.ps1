@@ -330,8 +330,9 @@ try {
     $app = Start-App @("--test-data-dir=$dataS", "--test-log-dir=$logS", "--test-settings-rect-file=$rectS")
     Use-Log $shellS
     $deadline = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $deadline -and -not ((Select-String -Path $shellS -Pattern 'usage: \d+ buckets' -Quiet -ErrorAction SilentlyContinue) -and
-            (Select-String -Path $shellS -Pattern 'quotas: refreshing=False .*Codex=' -Quiet -ErrorAction SilentlyContinue))) { Watch-Wait 500 }
+    # The log appears a moment after the start: test for it before reading it.
+    function Logged([string]$Pattern) { return (Test-Path $shellS) -and [bool](Select-String -Path $shellS -Pattern $Pattern -Quiet) }
+    while ((Get-Date) -lt $deadline -and -not ((Logged 'usage: \d+ buckets') -and (Logged 'quotas: refreshing=False .*Codex='))) { Watch-Wait 500 }
     Watch-Wait 8000
     Show-Rows '外壳日志（设置这一轮，启动）' (New-LogLines)
     function Get-Activity([datetime]$From, [datetime]$To) {
@@ -370,7 +371,7 @@ try {
     $t1s = Get-Date
     $l = New-LogLines
     Show-Rows '外壳日志（打开设置、数据同步、关于）' $l
-    $shown = (Any $l 'settings shown page=general') -and (Any $l 'settings page sync') -and (Any $l 'settings: sync records \d+') -and (Any $l 'settings page about')
+    $shown = (Any $l 'settings opened page=general') -and (Any $l 'settings page sync') -and (Any $l 'settings: sync records \d+') -and (Any $l 'settings page about')
     Add-Result "S1' 打开了设置（通用），切到数据同步并读出同步记录，再切到关于（UIA：$sync / $about）" ($shown -and $sync -eq 'selected' -and $about -eq 'selected') $l
     $opened = Get-Activity $t0s $t1s
     Show-Activity 'S1 设置' $opened
@@ -385,7 +386,7 @@ try {
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline -and -not $collected) {
         Watch-Wait 500
-        $collected = [bool](Select-String -Path $shellS -Pattern 'settings: diagnostics collected' -Quiet -ErrorAction SilentlyContinue)
+        $collected = Logged 'settings: diagnostics collected'
     }
     Watch-Wait 2000
     $t3s = Get-Date

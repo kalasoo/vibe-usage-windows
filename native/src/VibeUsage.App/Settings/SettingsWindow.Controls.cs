@@ -132,6 +132,8 @@ internal sealed partial class SettingsWindow
         {
             t.HorizontalAlignment = HorizontalAlignment.Right;
             t.VerticalAlignment = VerticalAlignment.Center;
+            // A 24 DIP button overhangs the 20 DIP line evenly (and is not clipped to it).
+            t.Margin = new Thickness(0, -2, 0, -2);
             g.Children.Add(t);
         }
         AutomationProperties.SetHeadingLevel(tb, AutomationHeadingLevel.Level1);

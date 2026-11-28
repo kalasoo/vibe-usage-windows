@@ -37,8 +37,23 @@ internal sealed partial class SettingsWindow
     private DateTimeOffset flashStarted;
     private Flyout? egressMenu;
 
-    /// <summary>CI: open the egress menu once the page is laid out (the menu scene).</summary>
+    /// <summary>CI: open the egress menu once the page has its data (the menu scene).</summary>
     public bool OpenMenuOnLoad { get; set; }
+
+    private Button? egressButton;
+
+    /// <summary>Opens the menu on the current button a moment after the page settled (its reads redraw the page).</summary>
+    private void OpenMenuWhenSettled()
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(1200);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            if (egressMenu != null && egressButton?.XamlRoot != null) egressMenu.ShowAt(egressButton);
+        };
+        timer.Start();
+    }
 
     private sealed class RowDrag
     {
@@ -547,7 +562,8 @@ internal sealed partial class SettingsWindow
             AutomationProperties.SetItemStatus(b, on ? "已选择" : "");
             b.PointerEntered += (_, _) => wash.Background = Theme.Chip;
             b.PointerExited += (_, _) => wash.Background = Theme.Transparent;
-            b.GotFocus += (_, _) => wash.Background = Theme.Chip;
+            // The pointer's wash, or the keyboard's: opening the menu puts the focus on the choice without a wash (Mac).
+            b.GotFocus += (_, _) => { if (b.FocusState == FocusState.Keyboard) wash.Background = Theme.Chip; };
             b.LostFocus += (_, _) => wash.Background = Theme.Transparent;
             b.Click += (_, _) =>
             {
@@ -572,7 +588,7 @@ internal sealed partial class SettingsWindow
         menu.Opened += (_, _) =>
         {
             ShellLog.Write("settings egress menu opened");
-            options[SettingsRules.EgressModes.ToList().FindIndex(m => m.Mode == mode)].Focus(FocusState.Keyboard);
+            options[SettingsRules.EgressModes.ToList().FindIndex(m => m.Mode == mode)].Focus(FocusState.Programmatic);
         };
         menu.Closed += (_, _) =>
         {
@@ -584,10 +600,11 @@ internal sealed partial class SettingsWindow
             }
         };
         picker.Click += (_, _) => menu.ShowAt(picker);
+        egressButton = picker;
         if (OpenMenuOnLoad)
         {
             OpenMenuOnLoad = false;
-            picker.Loaded += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => menu.ShowAt(picker));
+            OpenMenuWhenSettled();
         }
         return picker;
     }
