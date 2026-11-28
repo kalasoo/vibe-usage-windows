@@ -91,46 +91,51 @@ Tap (Ctl $ui '^Grok 面板卡片$')
 $l = New-LogLines
 $ui = Elements $proc.Id
 $grok = Ctl $ui '^Grok 面板卡片$'; $opencode = Ctl $ui '^OpenCode Go 面板卡片$'
-Add-Result 'S4 关掉 Grok 的面板卡片：后端收到，Grok 一行移到「未开启」最后' ((Any $l 'settings: Grok card off') -and $grok -and $opencode -and $grok.Y -gt $opencode.Y) $l
+Add-Result 'S4 关掉 Grok 的面板卡片：剩 3 家，Grok 一行移到「未开启」最后' ((Find $ui '3 / 8 已开启') -and $grok -and $opencode -and $grok.Y -gt $opencode.Y) $l
 Tap $grok
 $l = New-LogLines
-Add-Result 'S4b 再打开：回到已开启一组' (Any $l 'settings: Grok card on') $l
+$ui = Elements $proc.Id
+$grok = Ctl $ui '^Grok 面板卡片$'; $off = Find $ui '^未开启$'
+Add-Result 'S4b 再打开：回到已开启一组' ((Find $ui '4 / 8 已开启') -and $grok -and $off -and $grok.Y -lt $off.Y) $l
 
 # Dragging Codex below Cursor (inside the enabled group).
-$ui = Elements $proc.Id
 $codex = Ctl $ui '^Codex 面板卡片$'; $cursor = Ctl $ui '^Cursor 面板卡片$'
 if ($codex -and $cursor) {
     Drag @([int]($codex.X - 260), [int]($codex.Y + $codex.H / 2)) @([int]($cursor.X - 260), [int]($cursor.Y + $cursor.H / 2 + 8))
-    $l = New-LogLines
-    Add-Result 'S5 拖动 Codex 到 Cursor 下面：排序写进设置' ((Any $l 'settings drag Codex start') -and (Any $l 'settings move Codex before ')) $l
-    Shot 'quotas-after-drag'
 }
+$ui = Elements $proc.Id
+$codex = Ctl $ui '^Codex 面板卡片$'; $cursor = Ctl $ui '^Cursor 面板卡片$'; $grok = Ctl $ui '^Grok 面板卡片$'
+Add-Result 'S5 拖动 Codex 到 Cursor 下面：排序写进设置' ($codex -and $cursor -and $grok -and $cursor.Y -lt $codex.Y -and $codex.Y -lt $grok.Y) (New-LogLines)
+Shot 'quotas-after-drag'
 
 # 没检测到代理时: open, ↓, Enter; then open and Esc.
-$ui = Elements $proc.Id
 Tap (Ctl $ui '^没检测到代理时，')
 Pump 600
 Shot 'egress-menu-open'
 Key 0x28; Pump 200; Key 0x0D; Pump 900
 $l = New-LogLines
 $ui = Elements $proc.Id
-Add-Result 'S6 没检测到代理时：点开菜单，↓ 回车选「暂停读取」，写进设置' ((Any $l 'settings egress menu opened') -and (Any $l 'settings egress choose Pause') -and (Any $l 'settings: egress Pause') -and [bool](Find $ui '^没检测到代理时，暂停读取$')) $l
+Add-Result 'S6 没检测到代理时：点开菜单，↓ 回车选「暂停读取」，写进设置' ((Any $l 'settings egress menu opened') -and [bool](Ctl $ui '^没检测到代理时，暂停读取$')) $l
 Tap (Ctl $ui '^没检测到代理时，')
 Pump 600
-Key 0x1B; Pump 700
+Key 0x28; Pump 200; Key 0x1B; Pump 700
 $l = New-LogLines
-Add-Result 'S7 菜单按 Esc 收起，不改设置' ((Any $l 'settings egress menu closed') -and -not (Any $l 'settings egress choose')) $l
+$ui = Elements $proc.Id
+Add-Result 'S7 菜单按 Esc 收起，不改设置' ((Any $l 'settings egress menu closed') -and [bool](Ctl $ui '^没检测到代理时，暂停读取$')) $l
 
 # ZCode: open the row, type a key, Enter; then 移除.
 Tap (Ctl $ui '^展开 ZCode$')
 $ui = Elements $proc.Id
+Tap (Ctl $ui '^Z\.ai（海外）$')
+$ui = Elements $proc.Id
+$overseas = [bool](Ctl $ui '^保存 Z\.ai API Key$')
 $field = Ctl $ui '^粘贴 API Key$'
 Tap $field
 Type-Text 'fixturekey'
 Key 0x0D; Pump 1000
 $l = New-LogLines
 $ui = Elements $proc.Id
-Add-Result 'S8 ZCode：展开后粘贴 Key 回车保存，换成「Key 已保存」和更换、移除' ((Any $l 'settings row ZCode expanded') -and (Any $l 'settings: zcode key save') -and [bool](Find $ui '^更换$') -and [bool](Find $ui '^移除 ZCode Key$')) $l
+Add-Result 'S8 ZCode：切到 Z.ai，回车保存后显示「Key 已保存」和更换、移除' ($overseas -and (Find $ui '^Key 已保存$') -and (Ctl $ui '^更换$') -and [bool](Ctl $ui '^移除 ZCode Key$')) $l
 Shot 'zcode-saved'
 Tap (Ctl $ui '^移除 ZCode Key$')
 $l = New-LogLines
@@ -143,11 +148,12 @@ $ui = Elements $proc.Id
 Tap (Ctl $ui '^登录 Cursor$')
 $l = New-LogLines
 $ui = Elements $proc.Id
-Add-Result 'S10 Cursor：登录后显示等浏览器确认和「取消」' ((Any $l 'settings: cursor Start') -and (Any $l 'cursor login waiting') -and [bool](Find $ui '^取消 Cursor$')) $l
+Add-Result 'S10 Cursor：登录后显示等浏览器确认和「取消」' ((Find $ui '^请在浏览器里确认') -and [bool](Ctl $ui '^取消 Cursor$')) $l
 Shot 'cursor-waiting'
 Tap (Ctl $ui '^取消 Cursor$')
 $l = New-LogLines
-Add-Result 'S11 取消登录' ((Any $l 'settings: cursor Cancel') -and (Any $l 'cursor login signedOut')) $l
+$ui = Elements $proc.Id
+Add-Result 'S11 取消登录' ((Ctl $ui '^登录 Cursor$') -and -not (Ctl $ui '^取消 Cursor$')) $l
 
 # ↑ ↓ between pages.
 $ui = Elements $proc.Id
@@ -173,13 +179,17 @@ Shot 'reset-dialog'
 Key 0x1B; Pump 800
 $l = New-LogLines
 Add-Result 'S14 重置先问一句，Esc 取消' ($asked -and (Any $l 'settings: reset asked') -and (Any $l 'settings: reset cancelled') -and -not (Any $l 'settings: reset$')) $l
-Tap (Ctl (Elements $proc.Id) '^重置…$')
+$ui = Elements $proc.Id
+Tap (Ctl $ui '^重新链接$')
+$ui = Elements $proc.Id
+$hadCode = [bool](Find $ui '^WDJB-MJHT$')
+Tap (Ctl $ui '^重置…$')
 Pump 600
 Tap (Elements $proc.Id | Where-Object { $_.Type -eq 'Button' -and $_.Name -eq '重置' } | Select-Object -First 1)
 Pump 800
 $l = New-LogLines
 $ui = Elements $proc.Id
-Add-Result 'S15 确认重置：解除链接，按钮变成「链接」' ((Any $l 'settings: reset confirmed') -and [bool](Find $ui '^链接$')) $l
+Add-Result 'S15 等待验证码时确认重置：验证码消失，按钮变成「链接」' ($hadCode -and (Ctl $ui '^链接$') -and -not (Find $ui '^WDJB-MJHT$') -and -not (Ctl $ui '^取消$')) $l
 Shot 'after-reset'
 
 # --- 关于: diagnostics on a click, the clipboard is what the preview shows --------------------
@@ -198,7 +208,7 @@ $ui = Elements $proc.Id
 $preview = @($ui | Where-Object { $_.Type -eq 'Text' -and $_.Name -match '^Vibe Usage 原生版诊断报告' })
 # ui-elements.ps1 writes a name's line breaks as \n (one element per line).
 $same = $preview.Count -gt 0 -and $clip -and ($clip.Replace("`r", '').Trim().Replace("`n", '\n') -eq $preview[0].Name.Trim())
-Add-Result "S17 点复制诊断信息：收集一次、写明原生版，剪贴板和下方预览是同一份（预览 $($preview.Count) 处）" ((Any $l 'settings: diagnostics collected lines=7 copied=True') -and $same -and [bool](Find $ui '^已复制诊断信息$')) @($l + "clipboard: $clip")
+Add-Result "S17 点复制诊断信息：收集一次、写明原生版，剪贴板和下方预览是同一份（预览 $($preview.Count) 处）" ((Count $l 'settings: diagnostics collecting') -eq 1 -and $same -and [bool](Find $ui '^已复制诊断信息$')) $l
 Shot 'about-copied'
 Tap (Ctl $ui '^检查更新…$')
 Pump 800
@@ -218,9 +228,14 @@ $panel = Elements $proc.Id 'Vibe Usage'
 Tap (Ctl $panel '^需要登录 Cursor$')
 Pump 1200
 $l = New-LogLines
-Add-Result 'S19 面板的「需要登录 Cursor」：设置停在订阅配额，Cursor 一行展开并闪一下' ((Any $l 'settings opened page=quotas') -and (Any $l 'settings focus Cursor expanded=True')) $l
+$ui = Elements $proc.Id
+$login = Ctl $ui '^登录 Cursor$'
+$rect = Read-Numbers $rectFile
+Add-Result 'S19 面板的「需要登录 Cursor」：设置停在订阅配额，展开的登录按钮在窗口内' ((Ctl $ui '^收起 Cursor$') -and $login -and $rect -and $login.Y -ge $rect[2] -and ($login.Y + $login.H) -le ($rect[2] + $rect[4])) $l
 Shot 'from-cursor-card'
 if ((Get-Content $log -Encoding utf8 | Where-Object { $_ -match 'unhandled|launch failed' }).Count -gt 0) { Add-Result 'S20 日志里没有未处理的异常' $false }
+$valuePattern = 'settings:?.* (?:on|off)$|settings.*egress.*\b(?:Auto|Pause|Allow)\b|settings.*zcode region.*\b(?:BigModel|ZAi)\b|fixturekey|WDJB-MJHT'
+Add-Result 'S21 外壳日志不含开关值、出口策略、ZCode 区域、样例 Key 或验证码' (-not (Select-String -Path $log -Pattern $valuePattern -Quiet))
 Stop-App
 
 Write-Summary (Join-Path $shots 'settings-smoke.json')

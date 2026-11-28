@@ -371,7 +371,7 @@ try {
     $t1s = Get-Date
     $l = New-LogLines
     Show-Rows '外壳日志（打开设置、数据同步、关于）' $l
-    $shown = (Any $l 'settings opened page=general') -and (Any $l 'settings page sync') -and (Any $l 'settings: sync records \d+') -and (Any $l 'settings page about')
+    $shown = (Any $l 'settings opened page=general') -and (Any $l 'settings page sync') -and (Any $l 'settings: sync records loaded') -and (Any $l 'settings page about')
     Add-Result "S1' 打开了设置（通用），切到数据同步并读出同步记录，再切到关于（UIA：$sync / $about）" ($shown -and $sync -eq 'selected' -and $about -eq 'selected') $l
     $opened = Get-Activity $t0s $t1s
     Show-Activity 'S1 设置' $opened

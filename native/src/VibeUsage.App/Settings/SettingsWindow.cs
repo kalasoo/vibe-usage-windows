@@ -177,6 +177,7 @@ internal sealed partial class SettingsWindow : Window
             var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
             AppWindow.Move(new PointInt32(work.X + Math.Max(0, (work.Width - size.Width) / 2), work.Y + Math.Max(0, (work.Height - size.Height) / 2)));
         }
+        if (destination is SettingsDestination.Quotas { Focus: not null }) focusKey = null;
         model.Shown(destination);
         Render();
         Activate();
@@ -202,7 +203,7 @@ internal sealed partial class SettingsWindow : Window
             }
             catch (IOException ex)
             {
-                ShellLog.Write("settings rect file: " + ex.Message);
+                ShellLog.Write("settings rect file: " + ex.GetType().Name);
             }
         });
     }
@@ -340,29 +341,15 @@ internal sealed partial class SettingsWindow : Window
         return b;
     }
 
-    /// <summary>The sidebar's 12-DIP marks: Segoe Fluent glyphs where Windows has the Mac's SF Symbol, and 通用's window with its bar drawn.</summary>
-    private static FrameworkElement PageIcon(SettingsPage p, Brush brush)
+    /// <summary>The five SF Symbols of the Mac settings sidebar, in 14-DIP slots.</summary>
+    private static FrameworkElement PageIcon(SettingsPage p, Brush brush) => p switch
     {
-        var box = new Grid { Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
-        if (p == SettingsPage.General)
-        {
-            // SF "menubar.rectangle": a window and its bar (here the taskbar, where the tray is).
-            var c = new Canvas { Width = 14, Height = 14 };
-            c.Children.Add(new Rectangle { Width = 13, Height = 10.5, RadiusX = 2, RadiusY = 2, Stroke = brush, StrokeThickness = 1.1, Margin = new Thickness(0.5, 1.75, 0, 0) });
-            c.Children.Add(Geo.Stroke(Geo.Geometry(Geo.Poly(false, 1.2, 9.3, 12.8, 9.3)), brush, 1.1));
-            box.Children.Add(c);
-            return box;
-        }
-        string glyph = p switch
-        {
-            SettingsPage.Quotas => "\uEC4A",
-            SettingsPage.Sync => "\uE895",
-            SettingsPage.Directories => "\uE8B7",
-            _ => "\uE946",
-        };
-        box.Children.Add(Icons.Fluent(glyph, 12, brush));
-        return box;
-    }
+        SettingsPage.General => Icons.MenuBar(brush),
+        SettingsPage.Quotas => Icons.Gauge(brush),
+        SettingsPage.Sync => QuotaIcons.Refresh(brush),
+        SettingsPage.Directories => Icons.Folder(brush),
+        _ => Icons.Info(brush),
+    };
 
     // -- the app icon (the real one, from the ICO) ----------------------------------------------
 

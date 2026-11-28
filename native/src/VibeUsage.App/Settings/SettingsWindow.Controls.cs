@@ -9,7 +9,6 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using VibeUsage.App.Panel;
-using VibeUsage.App.Shell;
 using Windows.Foundation;
 
 namespace VibeUsage.App.Settings;
@@ -223,7 +222,6 @@ internal sealed partial class SettingsWindow
         {
             focusKey = key;
             focusByKeyboard = b.FocusState == FocusState.Keyboard;
-            ShellLog.Write($"settings click {key}");
             click();
         };
         if (hover != null)
@@ -273,9 +271,6 @@ internal sealed partial class SettingsWindow
         return b;
     }
 
-    /// <summary>A Segoe Fluent glyph in a pill (SF 10 pt semibold before a title).</summary>
-    private static FrameworkElement PillGlyph(string glyph) => Icons.Fluent(glyph, 10, Theme.Text);
-
     /// <summary>＋ / － on the 数据目录 page: the panel's 22 DIP round button.</summary>
     private Button RoundButton(bool plus, string key, string name, Action click, bool enabled, string tooltip)
     {
@@ -324,7 +319,6 @@ internal sealed partial class SettingsWindow
             focusKey = key;
             focusByKeyboard = b.FocusState == FocusState.Keyboard;
             Draw(value);
-            ShellLog.Write($"settings switch {key} {(value ? "on" : "off")}");
             changed(value);
         }
         b.Checked += (_, _) => Toggled(true);

@@ -132,7 +132,11 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 | `ModernRecentUsage`（近期消耗：大数字和小数字、曲线、悬停、读取中灰块、换周期变淡、「—」、「暂无数据」）、`ModernUsageFilters`（标题行胶囊、筛选菜单、自定义日期）、`ModernDetailsCards`（四张分布卡、72 刻度环、「其余 N 个」列表） | `Panel/RecentUsage.cs`、`Panel/UsageMenu.cs`、`Panel/DetailsCards.cs`：尺寸、字号和画法照抄；数字、曲线点、刻度和坐标、悬停内容、排名、份额、格式、筛选胶囊和模型家族全部取自展示库（`UsageDisplaySnapshot`、`RecentUsageChart`、`UsageFiguresKeeper` 等）。读取只用后端已有命令：每次打开只发 `panel_opened` 读所选周期（后端复用一分钟内的结果时不发事件，外壳再取后端的本地副本 `cached_usage`），用户换周期时读那个周期（`fetch_usage`，后端记住这个周期，一分钟内的结果直接复用），面板开着跨过午夜时重读一次所选周期（照 Mac `calendarDayDidChange`）。打开时先核对账号（`get_app_status`，本地），核对完之前卡片画加载块；换账号或服务器时清掉终端筛选。CI 场景 134、135 用 Mac 同编号和同一组样例数（`State/DemoUsage.cs`，时钟固定在今天 15:42） |
 | `AppState.panelWillOpen` | 每次真正打开时 `UsagePanelState.PanelDidOpen()`：回到概览、费用、收起；预热不算打开，也不触发读取 |
 | `MenuBarController`（菜单栏面板的开合） | `Shell/FlyoutController.cs`、`Shell/TrayIcon.cs`，行为照 Windows，见下 |
-| `SettingsView` + `SettingsTheme.modern`（700 宽、180 侧边栏五页、520 页面列；卡片、36 行、组标题、30×18 开关、24 胶囊按钮、区域胶囊、24 输入框、6 点状态、菜单） | `Settings/SettingsWindow*.cs`：数值照抄；页面规则（状态列短词、告警快照、表格顺序和拖放、同步行和十条记录、Cursor 一行的字和按钮、版本、链接）在 `Settings/SettingsRules.cs`，窗口自己的状态和动作在 `Settings/SettingsModel.cs`，都能在 macOS 上单测。读取跟着页面走：打开窗口、「数据同步」（同步记录 `get_sync_history`）和「关于」只读本机状态；「订阅配额」显示时发 `settings_shown`（后端让 CLI 看支不支持 Cursor 登录），「数据目录」显示时读 CLI 的隔离目录；收集诊断、检查更新、打开链接都等点击。入口：面板「设置」和托盘「设置」回到上次的页（本次运行内记住），齿轮和「去设置」到订阅配额，Cursor 卡片的登录行到订阅配额并展开 Cursor 一行、闪一下。CI 的 `settings` 作业把每个状态（`State/DemoSettings.cs`，和 Mac `SettingsRenderTests` 同名）和 Mac 离屏渲染并排；`chain` 作业在真后端上断言打开设置、同步记录和关于不发请求 |
+| `SettingsView` + `SettingsTheme.modern`（700 宽、180 侧边栏五页、520 页面列；卡片、36 行、组标题、30×18 开关、24 胶囊按钮、区域胶囊、24 输入框、6 点状态、菜单） | `Settings/SettingsWindow*.cs`：数值照抄；页面规则（状态列短词、告警快照、表格顺序和拖放、同步行和十条记录、Cursor 一行的字和按钮、版本、链接）在 `Settings/SettingsRules.cs`，窗口自己的状态和动作在 `Settings/SettingsModel.cs`，都能在 macOS 上单测。读取跟着页面走：打开窗口、「数据同步」（同步记录 `get_sync_history`）和「关于」只读本机状态；「订阅配额」显示时发 `settings_shown`（后端让 CLI 看支不支持 Cursor 登录），「数据目录」首次显示时读 CLI 的隔离目录，切页或隐藏后重开共用这次读取，增删目录成功后才重读；收集诊断、检查更新、打开链接都等点击。入口：面板「设置」和托盘「设置」回到上次的页（本次运行内记住），齿轮和「去设置」到订阅配额，Cursor 卡片的登录行到订阅配额，等 CLI 确认支持后展开 Cursor 一行并滚到该行。CI 的 `settings` 作业把每个状态（`State/DemoSettings.cs`，和 Mac `SettingsRenderTests` 同名）和 Mac 离屏渲染并排；`chain` 作业在真后端上断言打开设置、同步记录和关于不发请求 |
+
+设置窗口的五个侧边栏图标按 Mac 的 SF Symbols 绘制。通用页图标的横线在顶部，订阅配额用开口朝下、指向约 33% 的仪表盘。数据同步和「重新检测」共用双箭头，关于页的网站链接用地球，复制诊断用双方框。
+
+原生设置页的状态列跟随 Mac。没有更优先的读取告警时，ZCode 当前区域缺少 Key 就显示「需 Key」，Cursor 单独登录已失效就显示「已失效」，关闭卡片也能看到。冻结的 Tauri 设置页按当前区域显示「待配置 / 已配置」，关闭 Cursor 时显示本机检测结果，详见 [SUBSCRIPTION_QUOTAS.md 的设置页状态列](SUBSCRIPTION_QUOTAS.md#设置页状态列)。
 
 和 Mac 有意不同的地方：
 
@@ -159,8 +163,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 5. 打开哪一页只在本次运行里记住（Mac 跨启动记住）；不另写界面状态文件。
 6. 「没检测到代理时」的菜单是 Windows 的弹出层（点外面、Esc 收起，↑ ↓ 回车选），长相照 Mac 新版菜单。确认「重置配置」和「退出 Cursor 登录」用 Windows 的对话框。
 7. 表格行除了拖动，还能在开关上按 Alt+↑ / Alt+↓ 调整顺序；侧边栏 ↑ ↓ 切页。
-8. 侧边栏图标是 Segoe Fluent 字形（订阅配额、数据同步、数据目录、关于）和一个画出来的「窗口加任务栏」（通用），对应 Mac 的 SF Symbols。
-9. App 图标（关于页和侧边栏底部）：Windows 的图标文件是透明底上的黑色图形，深色窗口上看不清，所以照 Mac 图标的样子垫一块浅色圆角底板（按 Apple 图标网格的比例），图形用 `Assets\AppIcon.ico` 本身。
+8. App 图标（关于页和侧边栏底部）：Windows 的图标文件是透明底上的黑色图形，深色窗口上看不清，所以照 Mac 图标的样子垫一块浅色圆角底板（按 Apple 图标网格的比例），图形用 `Assets\AppIcon.ico` 本身。
 
 外壳自己不联网：工程用禁用接口清单（`BannedSymbols.txt`）挡住 HTTP、套接字、网页控件、远程图片和启动外部程序，打开网页交给后端的 `open_external`。
 

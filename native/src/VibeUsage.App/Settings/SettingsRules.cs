@@ -116,14 +116,13 @@ public static class SettingsRules
     // -- 订阅配额 ---------------------------------------------------------------------------------
 
     /// <summary>
-    /// The table's order: the stored order (products missing from it after
-    /// it), enabled products first, the rest after them (Mac
+    /// The table's order: stored positions first, then missing enabled
+    /// products in selection order (as on the panel), then the remaining catalog (Mac
     /// <c>AppState.quotaTabOrder</c>).
     /// </summary>
-    public static Provider[] TabOrder(IReadOnlyList<Provider> catalog, IReadOnlyCollection<Provider> selected, IReadOnlyList<Provider> stored)
+    public static Provider[] TabOrder(IReadOnlyList<Provider> catalog, IReadOnlyList<Provider> selected, IReadOnlyList<Provider> stored)
     {
-        var order = stored.Count == 0 ? catalog : stored;
-        var listed = order.Where(catalog.Contains).Concat(catalog.Where(p => !order.Contains(p))).Distinct().ToList();
+        var listed = stored.Concat(selected).Concat(catalog).Where(catalog.Contains).Distinct().ToArray();
         return listed.Where(selected.Contains).Concat(listed.Where(p => !selected.Contains(p))).ToArray();
     }
 

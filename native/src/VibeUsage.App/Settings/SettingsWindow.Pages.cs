@@ -291,7 +291,7 @@ internal sealed partial class SettingsWindow
         var links = Rows();
         links.Children.Add(LinkRow(true, "vibe-usage", SettingsRules.CliRepository, GitHubMark()));
         links.Children.Add(LinkRow(false, "vibe-usage-windows", SettingsRules.AppRepository, GitHubMark()));
-        links.Children.Add(LinkRow(false, "VibeCafé", SettingsRules.SiteUrl(model.Status?.ApiUrl), Icons.Fluent("\uE774", 14, Theme.Strong)));
+        links.Children.Add(LinkRow(false, "VibeCafé", SettingsRules.SiteUrl(model.Status?.ApiUrl), Icons.Globe(Theme.Strong)));
         page.Children.Add(Card(links));
 
         var copyright = NumberLine("© 2026 VibeCafé · MIT 许可证", 11, Wt.Regular, Theme.Secondary);
@@ -350,7 +350,7 @@ internal sealed partial class SettingsWindow
         }
         else
         {
-            icon = PillGlyph("\uE8C8");
+            icon = Icons.Copy(Theme.Text);
             title = "复制";
         }
         var copy = Pill(title, "diagnostics-copy", () => model.CollectDiagnostics(CopyToClipboard), enabled: !model.DiagnosticsBusy, icon: icon,

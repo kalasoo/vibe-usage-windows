@@ -34,6 +34,7 @@ internal sealed partial class SettingsWindow
     private RowDrag? drag;
     private bool renderAfterDrag;
     private int shownFlash;
+    private int revealedRequest;
     private DateTimeOffset flashStarted;
     private Flyout? egressMenu;
 
@@ -74,7 +75,7 @@ internal sealed partial class SettingsWindow
         var order = model.TabOrder;
         var enabled = order.Where(model.IsSelected).ToArray();
         var disabled = order.Where(p => !model.IsSelected(p)).ToArray();
-        var rediscover = Pill("重新检测", "rediscover", model.Rediscover, icon: PillGlyph("\uE895"), tooltip: "重新检测本机产品");
+        var rediscover = Pill("重新检测", "rediscover", model.Rediscover, icon: QuotaIcons.Refresh(Theme.Text), tooltip: "重新检测本机产品");
         page.Children.Add(PageHeader("订阅配额", $"{enabled.Length} / {products.Length} 已开启 · 拖动排序", rediscover));
 
         var table = new StackPanel();
@@ -147,6 +148,13 @@ internal sealed partial class SettingsWindow
             var wash = new Border { CornerRadius = new CornerRadius(6), Background = Theme.Chip, Margin = new Thickness(-8, 1, -8, 0), IsHitTestVisible = false };
             slot.Children.Add(wash);
             Pulse(wash);
+            int request = model.FlashRequest;
+            block.Loaded += (_, _) =>
+            {
+                if (revealedRequest == request || model.FlashRequest != request || model.Flash != provider) return;
+                revealedRequest = request;
+                block.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.5 });
+            };
         }
 
         var line = new Grid { Margin = new Thickness(14, 1, 0, 0), ColumnSpacing = 10, Background = Theme.Transparent };
@@ -279,7 +287,6 @@ internal sealed partial class SettingsWindow
             {
                 if (Math.Abs(p.X - drag.Start.X) + Math.Abs(p.Y - drag.Start.Y) < 5) return;
                 drag.Active = true;
-                ShellLog.Write($"settings drag {provider} start");
             }
             drag.Over = null;
             foreach (var (other, element) in rowsForDrag)
@@ -571,7 +578,6 @@ internal sealed partial class SettingsWindow
             b.LostFocus += (_, _) => wash.Background = Theme.Transparent;
             b.Click += (_, _) =>
             {
-                ShellLog.Write($"settings egress choose {v}");
                 egressMenu?.Hide();
                 focusKey = "egress";
                 focusByKeyboard = true;

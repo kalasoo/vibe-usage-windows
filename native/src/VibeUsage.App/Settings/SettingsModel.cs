@@ -68,6 +68,7 @@ internal sealed class SettingsModel : IDisposable
     public string? QuotaError { get; private set; }
     public string? CursorError { get; private set; }
     private SettingsDestination.Quotas? pendingFocus;
+    private int cursorRevision;
 
     // -- 数据同步 -----------------------------------------------------------------------------------
     public SyncRecord[] History { get; private set; } = [];
@@ -79,6 +80,7 @@ internal sealed class SettingsModel : IDisposable
     public ExtraRoots? Roots { get; private set; }
     public bool RootsBusy { get; private set; }
     public string? RootsError { get; private set; }
+    private Task? initialRootsRead;
 
     // -- 关于 ---------------------------------------------------------------------------------------
     public UpdateInfo? UpdateOffer { get; private set; }
@@ -104,12 +106,14 @@ internal sealed class SettingsModel : IDisposable
         watches.Add(backend.Subscribe(OnEvent));
         try
         {
-            watches.Add(await backend.WatchUpdatesAsync(u => Set(() =>
+            var updates = await backend.WatchUpdatesAsync(u => Set(() =>
             {
                 if (UpdateOffer?.Version != u?.Version) UpdatePhase = UpdatePhase.Idle;
                 UpdateOffer = u;
                 if (u != null && !CheckingUpdate) UpdateMessage = null;
-            })));
+            }));
+            if (disposed) updates.Dispose();
+            else watches.Add(updates);
         }
         catch (Exception ex)
         {
@@ -122,11 +126,7 @@ internal sealed class SettingsModel : IDisposable
         switch (e)
         {
             case BackendEvent.CursorLoginUpdated c:
-                Set(() =>
-                {
-                    Cursor = c.Value;
-                    ShellLog.Write($"settings: cursor login {c.Value.State} supported={c.Value.Supported?.ToString() ?? "unknown"}");
-                });
+                SetCursor(c.Value);
                 break;
             case BackendEvent.CursorLoginChanged:
                 if (Visible && Page == SettingsPage.Quotas) _ = ReadCursorAsync();
@@ -138,7 +138,7 @@ internal sealed class SettingsModel : IDisposable
                     Relinking = false;
                     RelinkCode = null;
                     RelinkError = link.Value.Status == "success" ? null : SettingsRules.RelinkError(link.Value);
-                    ShellLog.Write($"settings: relink {link.Value.Status}");
+                    ShellLog.Write("settings: relink finished");
                 });
                 if (link.Value.Status == "success") _ = app.ReloadStatusAsync();
                 break;
@@ -156,7 +156,7 @@ internal sealed class SettingsModel : IDisposable
     /// entry point's page is shown with what it needs. The gear, 「去设置」
     /// and the Cursor sign-in line land on 订阅配额; the rest keep the last page.
     /// </summary>
-    public async void Shown(SettingsDestination destination)
+    public void Shown(SettingsDestination destination)
     {
         Visible = true;
         if (destination is SettingsDestination.Quotas q)
@@ -166,10 +166,10 @@ internal sealed class SettingsModel : IDisposable
         }
         else if (destination is SettingsDestination.OnPage on) Page = on.Page;
         ShellLog.Write($"settings opened page={SettingsRules.Key(Page)}");
+        _ = StartAsync();
         _ = app.ReloadStatusAsync();
         Load(Page);
         Changed?.Invoke();
-        await StartAsync();
     }
 
     /// <summary>
@@ -189,7 +189,6 @@ internal sealed class SettingsModel : IDisposable
         QuotaError = null;
         CursorError = null;
         RelinkError = null;
-        RootsError = null;
         DiagnosticsText = null;
         DiagnosticsCopied = false;
         DiagnosticsMessage = null;
@@ -200,6 +199,8 @@ internal sealed class SettingsModel : IDisposable
     public void ShowPage(SettingsPage page)
     {
         if (page == Page) return;
+        pendingFocus = null;
+        Flash = null;
         Page = page;
         ShellLog.Write($"settings page {SettingsRules.Key(page)}");
         Load(page);
@@ -220,7 +221,7 @@ internal sealed class SettingsModel : IDisposable
                 _ = ReadHistoryAsync();
                 break;
             case SettingsPage.Directories:
-                _ = ReadRootsAsync();
+                initialRootsRead ??= ReadRootsAsync();
                 break;
         }
     }
@@ -243,7 +244,7 @@ internal sealed class SettingsModel : IDisposable
     public async void SetLaunchAtLogin(bool enabled)
     {
         Set(() => LaunchAtLogin = enabled);
-        ShellLog.Write($"settings: launch at login {(enabled ? "on" : "off")}");
+        ShellLog.Write("settings: change launch at login");
         try
         {
             await backend.SetLaunchAtLoginAsync(enabled);
@@ -255,11 +256,11 @@ internal sealed class SettingsModel : IDisposable
         await ReadLaunchAtLoginAsync();
     }
 
-    public void SetShowCostInTray(bool value) => Update(SettingChange.ShowCostInTray(value), $"cost in tray {(value ? "on" : "off")}");
+    public void SetShowCostInTray(bool value) => Update(SettingChange.ShowCostInTray(value), "change cost in tray");
 
-    public void SetShowTokensInTray(bool value) => Update(SettingChange.ShowTokensInTray(value), $"tokens in tray {(value ? "on" : "off")}");
+    public void SetShowTokensInTray(bool value) => Update(SettingChange.ShowTokensInTray(value), "change tokens in tray");
 
-    public void SetEgressMode(EgressMode mode) => Update(SettingChange.EgressMode(mode), $"egress {mode}");
+    public void SetEgressMode(EgressMode mode) => Update(SettingChange.EgressMode(mode), "change egress mode");
 
     private async void Update(SettingChange change, string what)
     {
@@ -289,7 +290,7 @@ internal sealed class SettingsModel : IDisposable
             Failed("settings_shown", ex);
         }
         await Task.WhenAll(ReadProductsAsync(), ReadZCodeAsync(), ReadCursorAsync());
-        ApplyFocus();
+        if (pendingFocus?.Focus != null) Set(ApplyFocus);
     }
 
     private async Task ReadProductsAsync()
@@ -324,10 +325,11 @@ internal sealed class SettingsModel : IDisposable
 
     private async Task ReadCursorAsync()
     {
+        int revision = ++cursorRevision;
         try
         {
             var login = await backend.GetCursorLoginAsync();
-            Set(() => Cursor = login);
+            if (revision == cursorRevision) SetCursor(login);
         }
         catch (Exception ex)
         {
@@ -335,20 +337,28 @@ internal sealed class SettingsModel : IDisposable
         }
     }
 
+    private void SetCursor(CursorLogin login)
+    {
+        cursorRevision++;
+        Set(() =>
+        {
+            Cursor = login;
+            if (pendingFocus?.Focus == Provider.Cursor) ApplyFocus();
+        });
+    }
+
     /// <summary>Arriving from the panel: the row flashes, and opens when its configuration is what stands between the user and a card.</summary>
     private void ApplyFocus()
     {
         if (pendingFocus is not { Focus: { } provider } focus) return;
+        if (provider == Provider.Cursor && focus.SignIn && Cursor?.Supported == null && !SettingsRules.CursorConfigurable(Cursor))
+            return;
         pendingFocus = null;
         var cursorSnapshot = app.Quotas?.Snapshots.FirstOrDefault(q => q.Provider == Provider.Cursor);
         bool cursorNeeds = SettingsRules.CursorConfigurable(Cursor) && (focus.SignIn || SettingsRules.CursorSignInNeeded(Cursor, cursorSnapshot));
-        Set(() =>
-        {
-            if (SettingsRules.OpensConfiguration(provider, ZCodeConfigured, cursorNeeds)) Expanded.Add(provider);
-            Flash = provider;
-            FlashRequest++;
-            ShellLog.Write($"settings focus {provider} expanded={Expanded.Contains(provider)}");
-        });
+        if (SettingsRules.OpensConfiguration(provider, ZCodeConfigured, cursorNeeds)) Expanded.Add(provider);
+        Flash = provider;
+        FlashRequest++;
     }
 
     public ZCodeRegion Region => Settings?.ZCodeQuotaRegion ?? ZCodeRegion.BigModel;
@@ -365,7 +375,7 @@ internal sealed class SettingsModel : IDisposable
         }
     }
 
-    public IReadOnlyCollection<Provider> Selected => Settings?.SelectedQuotaProductIds ?? [];
+    public IReadOnlyList<Provider> Selected => Settings?.SelectedQuotaProductIds ?? [];
 
     public bool IsSelected(Provider p) => Selected.Contains(p);
 
@@ -379,13 +389,12 @@ internal sealed class SettingsModel : IDisposable
     public void ToggleExpanded(Provider p)
     {
         if (!Expanded.Remove(p)) Expanded.Add(p);
-        ShellLog.Write($"settings row {p} {(Expanded.Contains(p) ? "expanded" : "collapsed")}");
         Changed?.Invoke();
     }
 
     public async void SetSelected(Provider provider, bool selected)
     {
-        ShellLog.Write($"settings: {provider} card {(selected ? "on" : "off")}");
+        ShellLog.Write("settings: toggle quota card");
         QuotaError = null;
         try
         {
@@ -410,8 +419,7 @@ internal sealed class SettingsModel : IDisposable
     {
         var order = SettingsRules.Move(TabOrder, Selected, provider, before);
         if (order == null) return;
-        ShellLog.Write($"settings move {provider} before {(before?.ToString() ?? "end")}");
-        Update(SettingChange.QuotaProductOrder(order), "order");
+        Update(SettingChange.QuotaProductOrder(order), "reorder quota cards");
     }
 
     public async void SetRegion(ZCodeRegion region)
@@ -421,7 +429,7 @@ internal sealed class SettingsModel : IDisposable
         ZCodeError = null;
         ZCodeReplacing = false;
         Set(() => ZCodeBusy = true);
-        ShellLog.Write($"settings: zcode region {region}");
+        ShellLog.Write("settings: change zcode region");
         try
         {
             await backend.SetZCodeQuotaRegionAsync(region);
@@ -509,7 +517,7 @@ internal sealed class SettingsModel : IDisposable
                 CursorActionKind.Cancel => await backend.CancelCursorLoginAsync(),
                 _ => await backend.LogoutCursorAsync(),
             };
-            Set(() => Cursor = next);
+            SetCursor(next);
         }
         catch (Exception ex)
         {
@@ -526,7 +534,7 @@ internal sealed class SettingsModel : IDisposable
         {
             var records = await backend.GetSyncHistoryAsync();
             Set(() => History = records);
-            ShellLog.Write($"settings: sync records {records.Length}");
+            ShellLog.Write("settings: sync records loaded");
         }
         catch (Exception ex)
         {
@@ -548,6 +556,7 @@ internal sealed class SettingsModel : IDisposable
         {
             Set(() =>
             {
+                if (!Relinking) return;
                 Relinking = false;
                 RelinkError = "无法连接服务端：" + Message(ex);
             });
@@ -557,7 +566,7 @@ internal sealed class SettingsModel : IDisposable
 
     public async void CancelRelink()
     {
-        Set(() => { Relinking = false; RelinkCode = null; RelinkError = null; });
+        ClearRelink();
         ShellLog.Write("settings: relink cancel");
         try
         {
@@ -569,12 +578,20 @@ internal sealed class SettingsModel : IDisposable
         }
     }
 
+    private void ClearRelink() => Set(() =>
+    {
+        Relinking = false;
+        RelinkCode = null;
+        RelinkError = null;
+    });
+
     public async void ResetConfig()
     {
         ShellLog.Write("settings: reset");
         try
         {
             await backend.ResetConfigAsync();
+            ClearRelink();
         }
         catch (Exception ex)
         {
@@ -627,10 +644,12 @@ internal sealed class SettingsModel : IDisposable
         ShellLog.Write($"settings: {(add ? "add" : "remove")} {source} directory");
         try
         {
+            // Finish the initial listing before the edit so its older paths cannot replace the new ones.
+            if (initialRootsRead != null) await initialRootsRead;
             if (add) await backend.AddExtraRootAsync(source, path);
             else await backend.RemoveExtraRootAsync(source, path);
             var roots = await backend.GetExtraRootsAsync();
-            Set(() => Roots = roots);
+            Set(() => { Roots = roots; RootsError = null; });
             await backend.TriggerSyncAsync();
         }
         catch (Exception ex)
@@ -701,7 +720,7 @@ internal sealed class SettingsModel : IDisposable
                 DiagnosticsCopied = copied;
                 if (!copied) DiagnosticsMessage = "复制失败，请手动复制下面的内容";
             });
-            ShellLog.Write($"settings: diagnostics collected lines={text.Split('\n').Length} copied={copied}");
+            ShellLog.Write("settings: diagnostics collected");
         }
         catch (Exception ex)
         {

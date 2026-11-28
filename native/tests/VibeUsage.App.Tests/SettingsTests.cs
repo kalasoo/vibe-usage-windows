@@ -286,6 +286,52 @@ public class SettingsModelTests
     }
 
     [Fact]
+    public void DirectoryVisitsShareThePendingReadAndRefreshAfterEachEdit()
+    {
+        var (app, settings, sent) = Start("directories");
+        var fake = (FakeBackend)app.Backend;
+        var respond = fake.Respond!;
+        var release = new TaskCompletionSource();
+        fake.Respond = async (name, args) =>
+        {
+            var value = await respond(name, args);
+            if (name == "get_extra_roots") await release.Task;
+            return value;
+        };
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.Directories));
+        settings.ShowPage(SettingsPage.About);
+        settings.ShowPage(SettingsPage.Directories);
+        release.SetResult();
+        WaitFor(() => settings.Roots != null);
+        settings.Hidden();
+        settings.Shown(SettingsDestination.Last);
+        Assert.Equal(1, sent.Count(n => n == "get_extra_roots"));
+
+        const string path = @"C:\fixture\grok";
+        settings.EditRoot(RootSource.Grok, path, add: true);
+        WaitFor(() => !settings.RootsBusy);
+        Assert.Contains(path, settings.RootsOf(RootSource.Grok));
+        settings.EditRoot(RootSource.Grok, path, add: false);
+        WaitFor(() => !settings.RootsBusy);
+        Assert.DoesNotContain(path, settings.RootsOf(RootSource.Grok));
+        settings.ShowPage(SettingsPage.About);
+        settings.ShowPage(SettingsPage.Directories);
+        Assert.Equal(3, sent.Count(n => n == "get_extra_roots"));
+    }
+
+    [Fact]
+    public void FailedDirectoryReadRemainsVisibleOnReopenWithoutStartingTheCliAgain()
+    {
+        var (_, settings, sent) = Start("directories-roots-error");
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.Directories));
+        WaitFor(() => settings.RootsError != null);
+        settings.Hidden();
+        settings.Shown(SettingsDestination.Last);
+        Assert.Equal("CLI 配置操作超时", settings.RootsError);
+        Assert.Single(sent, n => n == "get_extra_roots");
+    }
+
+    [Fact]
     public void DiagnosticsAreCollectedOnlyOnAClickAndThePreviewIsWhatWasCopied()
     {
         var (_, settings, sent) = Start("about");
@@ -316,6 +362,28 @@ public class SettingsModelTests
         WaitFor(() => settings.Flash == Provider.Cursor);
         Assert.Equal(SettingsPage.Quotas, settings.Page);
         Assert.Contains(Provider.Cursor, settings.Expanded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CursorArrivalWaitsForTheCapabilityResult(bool supported)
+    {
+        var (app, settings, _) = Start("quotas");
+        var fake = (FakeBackend)app.Backend;
+        var respond = fake.Respond!;
+        using var unknown = JsonDocument.Parse("""{"state":"signedOut","supported":null}""");
+        fake.Respond = (name, args) => name == "get_cursor_login"
+            ? Task.FromResult(unknown.RootElement.Clone())
+            : respond(name, args);
+        settings.Shown(new SettingsDestination.Quotas(Provider.Cursor, SignIn: true));
+        WaitFor(() => settings.Cursor != null);
+        Assert.Null(settings.Flash);
+        fake.Publish(new BackendEvent.CursorLoginUpdated(new CursorLogin("signedOut", supported)));
+        WaitFor(() => settings.Flash == Provider.Cursor);
+        Assert.Equal(supported, settings.Expanded.Contains(Provider.Cursor));
+        fake.Publish(new BackendEvent.CursorLoginUpdated(new CursorLogin("signedOut", true)));
+        Assert.Equal(1, settings.FlashRequest);
     }
 
     [Fact]
@@ -363,6 +431,21 @@ public class SettingsModelTests
     }
 
     [Fact]
+    public async Task DraggingADisabledRowPreservesSelectionOrderWithoutAStoredOrder()
+    {
+        var (app, settings, _) = Start("quotas");
+        await app.Backend.UpdateSettingAsync(SettingChange.QuotaProductOrder([]));
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.Quotas));
+        WaitFor(() => settings.Products != null);
+        var enabled = app.Enabled.Select(DisplayMapping.Backend).ToArray();
+        Assert.Equal(enabled, settings.TabOrder.Where(settings.IsSelected));
+        settings.Move(Provider.ZCode, Provider.KimiCode);
+        WaitFor(() => app.Settings!.QuotaProductOrder.Length > 0);
+        Assert.Equal(enabled, app.Enabled.Select(DisplayMapping.Backend));
+        Assert.Equal(Provider.ZCode, settings.TabOrder[enabled.Length]);
+    }
+
+    [Fact]
     public void ResetUnlinksAndClearsTheRecords()
     {
         var (app, settings, _) = Start("sync");
@@ -373,6 +456,20 @@ public class SettingsModelTests
         WaitFor(() => !app.IsConfigured && settings.History.Length == 0);
         Assert.Equal(new SyncLine(null, "—"), settings.SyncLine);
         Assert.Empty(settings.Bars);
+    }
+
+    [Fact]
+    public void ResetWhileRelinkingClearsTheInvalidatedCode()
+    {
+        var (app, settings, _) = Start("sync");
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.Sync));
+        settings.StartRelink();
+        WaitFor(() => settings.RelinkCode != null);
+        settings.ResetConfig();
+        WaitFor(() => !app.IsConfigured);
+        Assert.False(settings.Relinking);
+        Assert.Null(settings.RelinkCode);
+        Assert.Null(settings.RelinkError);
     }
 
     [Fact]

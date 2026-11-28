@@ -215,7 +215,7 @@ internal sealed partial class AppModel : IDisposable
         var order = SubscriptionOrder.Move(s.QuotaProductOrder, Enabled.Select(DisplayMapping.Backend).ToArray(),
             DisplayMapping.Backend(provider), before is { } b ? DisplayMapping.Backend(b) : null);
         if (order == null) return;
-        ShellLog.Write($"move {provider} before {(before?.ToString() ?? "end")}");
+        ShellLog.Write("reorder quota cards");
         Run(() => backend.UpdateSettingAsync(SettingChange.QuotaProductOrder(order)), "update_setting");
     }
 

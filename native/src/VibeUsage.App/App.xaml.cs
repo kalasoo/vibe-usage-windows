@@ -203,6 +203,7 @@ public partial class ShellApp : Application
         iconFileTimer?.Stop();
         flyout?.Hide("quit", auto: false);
         flyout?.Dispose();
+        settingsModel?.Dispose();
         if (settings != null)
         {
             settings.AllowClose = true;
@@ -242,6 +243,7 @@ public partial class ShellApp : Application
             iconFileTimer?.Stop();
             flyout?.Hide("session-end", auto: false);
             flyout?.Dispose();
+            settingsModel?.Dispose();
             settings?.AppWindow.Hide();
             tray?.Dispose();
             var close = Task.Run(() => model?.Dispose());
