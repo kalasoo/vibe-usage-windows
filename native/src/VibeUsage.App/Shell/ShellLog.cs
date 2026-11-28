@@ -35,17 +35,30 @@ internal static class ShellLog
 
     public static void Write(string line)
     {
-        try
+        string text = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] {line}{Environment.NewLine}";
+        lock (Gate)
         {
-            lock (Gate)
+            // A second start of the exe appends to the same file at the same
+            // moment (「asked the running app to open the panel」); the file is
+            // held for a few milliseconds, so wait for it rather than drop the line.
+            for (int attempt = 0; attempt < 5; attempt++)
             {
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(FilePath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] {line}{Environment.NewLine}");
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    File.AppendAllText(FilePath, text);
+                    return;
+                }
+                catch (IOException) when (attempt < 4)
+                {
+                    System.Threading.Thread.Sleep(10 * (attempt + 1));
+                }
+                catch (Exception)
+                {
+                    // Logging never takes the app down.
+                    return;
+                }
             }
-        }
-        catch (Exception)
-        {
-            // Logging never takes the app down.
         }
     }
 }

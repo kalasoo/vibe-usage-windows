@@ -9,7 +9,11 @@
 #           start waiting for the proxy, "test two" with a logging proxy and
 #           with no proxy, quitting with Node alive and deleting the install
 #           folder at once (native/ci/chain.ps1). No real server, no real
-#           account: outbound traffic of the app and its Node is blocked.
+#           account: outbound traffic of the app and its Node is blocked;
+#   quota — every scene of the 订阅配额 card at 100 % and 150 % and, at 100 %,
+#           the card driven by pointer and keyboard, on the fake backend
+#           (--test-demo=<scene> implies --fake-backend): no network, no
+#           credentials, no user data.
 name: Native app
 
 on:
@@ -158,4 +162,43 @@ jobs:
         with:
           name: native-chain-results
           path: C:\vu\chain\
+          retention-days: 14
+
+  quota:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        percent: [100, 150]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: vibe-usage-native-x64
+          path: C:\vu\app
+      - name: Scale to ${{ matrix.percent }} %
+        id: dpi
+        if: matrix.percent != 100
+        shell: pwsh
+        run: |
+          . ./native/ci/common.ps1
+          Set-Resolution @('1920x1200', '1920x1080')
+          ./native/ci/set-dpi.ps1 -Percent ${{ matrix.percent }}
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::the runner refused ${{ matrix.percent }} %"; "scaled=false" >> $env:GITHUB_OUTPUT; exit 0 }
+          "scaled=true" >> $env:GITHUB_OUTPUT
+      - name: 订阅配额 scenes at ${{ matrix.percent }} %
+        if: matrix.percent == 100 || steps.dpi.outputs.scaled == 'true'
+        shell: pwsh
+        run: ./native/ci/quota-screens.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag ${{ matrix.percent }}
+      - name: 订阅配额 driven by pointer and keyboard
+        if: always() && matrix.percent == 100
+        shell: pwsh
+        run: ./native/ci/quota-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-quota-${{ matrix.percent }}
+          path: C:\vu\out\
           retention-days: 14
