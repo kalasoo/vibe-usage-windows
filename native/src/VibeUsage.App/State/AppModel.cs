@@ -18,7 +18,7 @@ namespace VibeUsage.App.State;
 /// The panel's navigation lives in <see cref="Panel"/>, not in the view, so
 /// hiding the window keeps it and a real open resets it.
 /// </summary>
-internal sealed class AppModel : IDisposable
+internal sealed partial class AppModel : IDisposable
 {
     private readonly IBackend backend;
     private readonly List<IDisposable> watches = [];
@@ -27,7 +27,6 @@ internal sealed class AppModel : IDisposable
     public AppStatus? Status { get; private set; }
     public AppSettings? Settings { get; private set; }
     public QuotaCache? Quotas { get; private set; }
-    public UsageSnapshot? Usage { get; private set; }
     /// <summary>Products the backend found installed (「未检测到安装」 vs 「没读到额度，原因未知」); null until read.</summary>
     public IReadOnlySet<DisplayProvider>? Detected { get; private set; }
     public SyncState Sync { get; private set; } = new("idle");
@@ -39,7 +38,20 @@ internal sealed class AppModel : IDisposable
     /// <summary>The backend asked the host to quit (an update is being installed).</summary>
     public event Action? ExitRequested;
 
-    public AppModel(IBackend backend) => this.backend = backend;
+    public AppModel(IBackend backend)
+    {
+        this.backend = backend;
+        // The demo's fixed clock and active time (the real backend reads neither yet).
+        if (DemoBackend.Find(backend) is { } demo)
+        {
+            Demo = demo;
+            Clock = () => demo.Now;
+            ActivitySource = demo.Activity;
+        }
+    }
+
+    /// <summary>The fake backend's demo, for the CI scenes; null on the real backend.</summary>
+    public DemoData? Demo { get; }
 
     public bool IsConfigured => Status?.Configured == true;
 
@@ -49,7 +61,11 @@ internal sealed class AppModel : IDisposable
         {
             if (e is BackendEvent.ExitRequested) ExitRequested?.Invoke();
             // The reason can name the server; the log keeps only that a read failed.
-            if (e is BackendEvent.UsageFailed) ShellLog.Write("usage: read failed");
+            if (e is BackendEvent.UsageFailed failed)
+            {
+                ShellLog.Write("usage: read failed");
+                Set(() => UsageReadFailed(failed.Value.Query));
+            }
         }));
         watches.Add(await backend.WatchQuotasAsync(q => Set(() => { Quotas = q; LogQuotas(q); })));
         watches.Add(await backend.WatchAsync(backend.GetSyncStateAsync,
@@ -57,7 +73,7 @@ internal sealed class AppModel : IDisposable
         watches.Add(await backend.WatchAsync<AppSettings?>(async () => await backend.GetSettingsAsync(),
             e => e is BackendEvent.SettingsChanged s ? (true, s.Value) : (false, null), s => Set(() => Settings = s)));
         watches.Add(await backend.WatchAsync(backend.CachedUsageAsync,
-            e => e is BackendEvent.UsageChanged u ? (true, u.Value) : (false, null), u => Set(() => { Usage = u; LogUsage(u); })));
+            e => e is BackendEvent.UsageChanged u ? (true, u.Value) : (false, null), u => Set(() => { ReceiveUsage(u); LogUsage(u); })));
         Status = await backend.GetAppStatusAsync();
         ShellLog.Write($"status: linked={Status.Configured}");
         Changed?.Invoke();
@@ -137,24 +153,20 @@ internal sealed class AppModel : IDisposable
         return new QuotaPanelDisplay(snapshots, Enabled, Panel.SelectedSubscription, now, refreshing, Detected, region);
     }
 
-    /// <summary>Today's figures from the cached usage, or null before the first read.</summary>
-    public UsageDisplaySnapshot? UsageDisplay(DateTimeOffset now)
-    {
-        if (Usage is not { } u) return null;
-        return new UsageDisplaySnapshot(DisplayMapping.Buckets(u.Data), Panel.Range, now, TimeZoneInfo.Local,
-            Panel.EffectiveFilters(Enabled));
-    }
-
     public DateTimeOffset? LastSuccessfulSync =>
         (Sync.LastSyncAt ?? Settings?.LastSuccessfulSyncAt) is ulong ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null;
 
     // -- actions -----------------------------------------------------------------------------
 
-    /// <summary>A real open of the panel: back to 概览, cost and collapsed (Mac <c>panelWillOpen</c>), then tell the backend.</summary>
+    /// <summary>
+    /// A real open of the panel: back to 概览, cost and collapsed (Mac
+    /// <c>panelWillOpen</c>), then tell the backend, which reads the selected
+    /// period (kept for the session, 今天 at first).
+    /// </summary>
     public void PanelOpening()
     {
         Panel.PanelDidOpen();
-        Run(() => backend.PanelOpenedAsync(TodayQuery(DateTimeOffset.Now)), "panel_opened");
+        ReadOnOpen();
     }
 
     public void Select(DisplayProvider? provider)
@@ -222,13 +234,6 @@ internal sealed class AppModel : IDisposable
     }
 
     public void SettingsShown() => Run(backend.SettingsShownAsync, "settings_shown");
-
-    /// <summary>Same query the Tauri panel sends for 今天: from local midnight, in UTC.</summary>
-    public static UsageQuery TodayQuery(DateTimeOffset now)
-    {
-        var midnight = new DateTimeOffset(now.Date, now.Offset);
-        return new UsageQuery.From(midnight.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture));
-    }
 
     private static async void Run(Func<Task> action, string what)
     {

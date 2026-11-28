@@ -418,7 +418,7 @@ internal static class Gauges
     /// </summary>
     public static void DropShadow(FrameworkElement host, Rectangle shape, double width, double height, float blur, float dy, float opacity)
     {
-        shape.Loaded += (_, _) =>
+        void Apply()
         {
             try
             {
@@ -438,7 +438,9 @@ internal static class Gauges
             {
                 // A shadow is decoration; the block reads fine without it.
             }
-        };
+        }
+        if (shape.IsLoaded) Apply();
+        else shape.Loaded += (_, _) => Apply();
     }
 }
 

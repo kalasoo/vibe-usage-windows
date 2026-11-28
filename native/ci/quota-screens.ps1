@@ -1,20 +1,25 @@
-# Saves the panel at original size (PrintWindow) for every scene of the
-# 订阅配额 card (src/VibeUsage.App/State/DemoScenes.cs): the Mac panel
-# renderer's scenes 131–133 and its special-state table under the same ids,
-# plus the Windows-only states (win-*). One app start per scene, on the
-# in-memory fake backend: no network, no credentials, no user data.
+# Saves the panel at original size (PrintWindow) for every scene in
+# src/VibeUsage.App/State/DemoScenes.cs that -Match takes: the Mac panel
+# renderer's scenes under the same ids (订阅配额 131–133 and its special
+# states, 近期消耗 134, 展开详情 135) plus the Windows-only states (win-*).
+# One app start per scene, on the in-memory fake backend: no network, no
+# credentials, no user data.
 # Runner only (see common.ps1).
 param(
     [Parameter(Mandatory = $true)][string]$AppDir,
     [Parameter(Mandatory = $true)][string]$OutDir,
     [string]$Tag = '100',
-    [string]$Only = ''
+    [string]$Only = '',
+    # Scene ids to take (regex) and to leave out: the 订阅配额 job takes all but 134/135, the usage job only those.
+    [string]$Match = '.',
+    [string]$Skip = '^$',
+    [string]$Name = 'quota'
 )
 
 . "$PSScriptRoot/common.ps1"
 $script:Exe = Join-Path $AppDir 'vibe-usage-app.exe'
-$shots = Join-Path $OutDir "quota-$Tag"
-$logDir = Join-Path $OutDir "logs-quota-$Tag"
+$shots = Join-Path $OutDir "$Name-$Tag"
+$logDir = Join-Path $OutDir "logs-$Name-$Tag"
 New-Item -ItemType Directory -Force -Path $shots, $logDir | Out-Null
 
 Set-Resolution @('1920x1200', '1920x1080')
@@ -26,6 +31,7 @@ $source = Join-Path $PSScriptRoot '../src/VibeUsage.App/State/DemoScenes.cs'
 $scenes = @(Select-String -Path $source -Encoding utf8 -Pattern '^\s*(?:new|State)\("([^"]+)", "([^"]+)"' | ForEach-Object {
     [pscustomobject]@{ Id = $_.Matches[0].Groups[1].Value; Title = $_.Matches[0].Groups[2].Value }
 })
+$scenes = @($scenes | Where-Object { $_.Id -match $Match -and $_.Id -notmatch $Skip })
 if ($Only) { $wanted = $Only.Split(','); $scenes = @($scenes | Where-Object { $wanted -contains $_.Id }) }
 Write-Host "$($scenes.Count) scenes"
 

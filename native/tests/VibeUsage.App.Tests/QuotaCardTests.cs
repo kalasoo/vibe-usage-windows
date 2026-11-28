@@ -80,7 +80,7 @@ public class DemoSceneTests
         var refreshing = QuotaRefresh.Reading(cache, settings.SelectedQuotaProductIds)?.Select(DisplayMapping.Provider).ToHashSet();
         var detected = products.Where(p => p.IsDetected).Select(p => DisplayMapping.Provider(p.Provider)).ToHashSet();
         var display = new QuotaPanelDisplay(cache.Snapshots.Select(DisplayMapping.Quota).ToArray(), enabled, scene.Selected,
-            DateTimeOffset.Now, refreshing, detected);
+            DemoBackend.Find(backend)!.Now, refreshing, detected);
         return (backend, display);
     }
 

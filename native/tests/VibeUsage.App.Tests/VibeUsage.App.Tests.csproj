@@ -23,6 +23,8 @@
     <Compile Include="../../src/VibeUsage.App/State/DemoScenes.cs" Link="App/DemoScenes.cs" />
     <Compile Include="../../src/VibeUsage.App/State/SubscriptionOrder.cs" Link="App/SubscriptionOrder.cs" />
     <Compile Include="../../src/VibeUsage.App/State/QuotaRefresh.cs" Link="App/QuotaRefresh.cs" />
+    <Compile Include="../../src/VibeUsage.App/State/DemoUsage.cs" Link="App/DemoUsage.cs" />
+    <Compile Include="../../src/VibeUsage.App/State/UsageQueries.cs" Link="App/UsageQueries.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />

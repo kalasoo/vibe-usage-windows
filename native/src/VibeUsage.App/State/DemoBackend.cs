@@ -24,13 +24,19 @@ namespace VibeUsage.App.State;
 /// </summary>
 internal static class DemoBackend
 {
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FakeBackend, DemoData> Running = new();
+
     public static FakeBackend Create(DemoScenario scenario, SynchronizationContext context)
     {
         var fake = new FakeBackend(context);
-        var data = new DemoData(scenario, DateTimeOffset.Now);
-        fake.Respond = (name, args) => Task.FromResult(data.Answer(fake, name, args));
+        var data = new DemoData(scenario, DemoUsage.FixedNow(TimeZoneInfo.Local));
+        fake.Respond = (name, args) => data.AnswerAsync(fake, name, args);
+        Running.AddOrUpdate(fake, data);
         return fake;
     }
+
+    /// <summary>The demo behind a fake backend: its fixed clock and its active time (the real backend has no read for it yet).</summary>
+    public static DemoData? Find(IBackend backend) => backend is FakeBackend fake && Running.TryGetValue(fake, out var data) ? data : null;
 }
 
 /// <summary>Answers for the commands the shell sends; the rest fall back to the shared contract samples.</summary>
@@ -47,13 +53,70 @@ internal sealed class DemoData
     public const double TotalCost = 41.20;
     public const long TotalTokens = 65_500_000;
 
+    private readonly DemoUsage usage;
+    private UsageQuery? firstUsageRead;
+
     public DemoData(DemoScenario scenario, DateTimeOffset now)
     {
         scene = DemoScenes.For(scenario);
         this.now = now;
         readings = new DemoReadings(now);
+        usage = new DemoUsage(scene, now, TimeZoneInfo.Local);
         lastSync = now.AddMinutes(-26);
         order = scene.Subscriptions;
+    }
+
+    public DemoScene Scene => scene;
+
+    /// <summary>The demo's clock: today 15:42, as the Mac renders.</summary>
+    public DateTimeOffset Now => now;
+
+    public DemoUsage Usage => usage;
+
+    public ActivityState Activity(VibeUsage.Display.UsageRange range, VibeUsage.Display.UsageFilters effective) =>
+        usage.Activity(range, effective);
+
+    /// <summary>
+    /// Usage reads: answered at once with the scene's figures, unless the
+    /// scene holds them (134q: never; 134r: the period picked after the first
+    /// read) or fails them.
+    /// </summary>
+    public Task<JsonElement> AnswerAsync(FakeBackend fake, string name, JsonElement args)
+    {
+        if (name is "fetch_usage" or "panel_opened")
+        {
+            var query = Typed(new JsonObject { ["query"] = JsonNode.Parse(args.GetProperty("query").GetRawText()), ["data"] = EmptyUsage() },
+                b => b.CachedUsageAsync())!.Query;
+            firstUsageRead ??= query;
+            if (scene.UsageHangs || scene.SwitchTo != null && query != firstUsageRead)
+                return new TaskCompletionSource<JsonElement>().Task;
+            if (scene.UsageFails)
+            {
+                if (name == "fetch_usage") return Task.FromException<JsonElement>(new BackendException(new("backend", "读取失败")));
+                PublishSafe(fake, new BackendEvent.UsageFailed(new UsageError(query, "读取失败")));
+                return Task.FromResult(Element(null));
+            }
+            var data = usage.Response(query);
+            if (name == "fetch_usage") return Task.FromResult(Element(data));
+            var snapshot = Typed(new JsonObject { ["query"] = JsonNode.Parse(args.GetProperty("query").GetRawText()), ["data"] = data },
+                b => b.CachedUsageAsync());
+            PublishSafe(fake, new BackendEvent.UsageChanged(snapshot!));
+            return Task.FromResult(Element(null));
+        }
+        return Task.FromResult(Answer(fake, name, args));
+    }
+
+    private static JsonObject EmptyUsage() => new() { ["buckets"] = new JsonArray(), ["hasAnyData"] = false };
+
+    private static void PublishSafe(FakeBackend fake, BackendEvent e)
+    {
+        try
+        {
+            fake.Publish(e);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private string[] Enabled => scene.Subscriptions;
@@ -91,9 +154,8 @@ internal sealed class DemoData
             case "update_setting":
                 return Element(UpdateSetting(fake, args));
             case "cached_usage":
-                return Element(new JsonObject { ["query"] = TodayQuery(), ["data"] = Usage() });
-            case "fetch_usage":
-                return Element(Usage());
+                // Nothing read before this start: the panel reads on its first open.
+                return Element(null);
             case "get_sync_state":
                 return Element(SyncState("idle"));
             case "get_update_info":
@@ -102,7 +164,6 @@ internal sealed class DemoData
                 fake.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
                 _ = FinishSync(fake);
                 return Element(null);
-            case "panel_opened":
             case "settings_shown":
             case "open_external":
                 return Element(null);
@@ -196,7 +257,7 @@ internal sealed class DemoData
     private async Task FinishSync(FakeBackend fake)
     {
         await Task.Delay(1500).ConfigureAwait(false);
-        lastSync = DateTimeOffset.Now;
+        lastSync = now;
         try
         {
             fake.Publish(new BackendEvent.SyncChanged(new SyncState("success", null, (ulong)lastSync.ToUnixTimeMilliseconds())));
@@ -233,70 +294,6 @@ internal sealed class DemoData
     {
         var all = readings.For(scene);
         return new JsonArray(Enabled.Select(id => (JsonNode)all[id].DeepClone()).ToArray());
-    }
-
-    private JsonObject TodayQuery()
-    {
-        var midnight = new DateTimeOffset(now.Date, now.Offset);
-        return new JsonObject
-        {
-            ["kind"] = "from",
-            ["fromIso"] = midnight.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-        };
-    }
-
-    /// <summary>
-    /// Today's usage, spread over the last hours (never before local
-    /// midnight), summing to the design's $41.20 and 65.5M tokens.
-    /// </summary>
-    private JsonObject Usage()
-    {
-        (string Source, string Model, string Host, double Share)[] mix =
-        [
-            ("claude-code", "claude-opus-4-5", "DESKTOP-VIBE", 0.34),
-            ("claude-code", "claude-sonnet-4-5", "WORK-LAPTOP", 0.12),
-            ("codex", "gpt-5.1-codex", "DESKTOP-VIBE", 0.26),
-            ("codex", "gpt-5.1-codex-mini", "WORK-LAPTOP", 0.08),
-            ("cursor", "composer-1", "DESKTOP-VIBE", 0.14),
-            ("grok", "grok-code-fast-1", "WORK-LAPTOP", 0.06),
-        ];
-        double[] hourWeights = [0.10, 0.18, 0.16, 0.06, 0.22, 0.28];
-        var midnight = new DateTimeOffset(now.Date, now.Offset);
-        var currentHour = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, now.Offset);
-        var buckets = new JsonArray();
-        long tokensLeft = TotalTokens;
-        long centsLeft = (long)Math.Round(TotalCost * 100);
-        int count = mix.Length * hourWeights.Length, index = 0;
-        foreach (var (source, model, host, share) in mix)
-        {
-            for (int h = 0; h < hourWeights.Length; h++)
-            {
-                index++;
-                var start = currentHour.AddHours(h - (hourWeights.Length - 1));
-                if (start < midnight) start = midnight;
-                double weight = share * hourWeights[h];
-                long tokens = index == count ? tokensLeft : (long)Math.Round(TotalTokens * weight);
-                long cents = index == count ? centsLeft : (long)Math.Round(TotalCost * 100 * weight);
-                tokensLeft -= tokens;
-                centsLeft -= cents;
-                long cached = tokens * 70 / 100, output = tokens * 5 / 100, input = tokens - cached - output;
-                buckets.Add((JsonNode)new JsonObject
-                {
-                    ["source"] = source,
-                    ["model"] = model,
-                    ["project"] = "demo",
-                    ["hostname"] = host,
-                    ["bucketStart"] = start.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
-                    ["inputTokens"] = input,
-                    ["outputTokens"] = output,
-                    ["cachedInputTokens"] = cached,
-                    ["reasoningOutputTokens"] = 0,
-                    ["totalTokens"] = tokens,
-                    ["estimatedCost"] = cents / 100.0,
-                });
-            }
-        }
-        return new JsonObject { ["buckets"] = buckets, ["hasAnyData"] = true };
     }
 
     private static JsonArray Strings(IEnumerable<string> values) => new(values.Select(v => (JsonNode)JsonValue.Create(v)!).ToArray());
