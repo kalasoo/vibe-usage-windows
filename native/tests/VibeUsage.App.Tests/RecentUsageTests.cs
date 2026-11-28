@@ -118,11 +118,24 @@ public class AppModelUsageTests
         public override void Send(SendOrPostCallback d, object? state) => d(state);
     }
 
+    /// <summary>
+    /// The backend as crates/backend/src/workflow.rs reads usage:
+    /// <c>panel_opened</c> returns at once and answers with an event (figures
+    /// or an error); <c>fetch_usage</c> answers the command (an error has no
+    /// event); both reuse the account's result of the same query under a
+    /// minute old without asking the service or sending an event;
+    /// <c>cached_usage</c> is that result.
+    /// </summary>
     private sealed class Script
     {
         public string Key = "vu-****aaaa";
         public Func<string, Task<System.Text.Json.JsonElement>>? Usage;
+        public Task<System.Text.Json.JsonElement>? Status;
+        /// <summary>Requests to the service, by query.</summary>
         public readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Reads = new();
+        public readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Commands = new();
+        public (string Account, string Query, System.Text.Json.JsonElement Data, DateTimeOffset At)? Recent;
+        public int TotalReads => Reads.Values.Sum();
     }
 
     private static System.Text.Json.JsonElement J(string json)
@@ -134,45 +147,97 @@ public class AppModelUsageTests
     private static string Bucket(DateTimeOffset start, double cost) =>
         $$"""{"source":"codex","model":"gpt","project":"p","hostname":"h","bucketStart":"{{start.ToUniversalTime():yyyy-MM-dd'T'HH:mm:ss'Z'}}","inputTokens":10,"outputTokens":5,"cachedInputTokens":5,"reasoningOutputTokens":0,"totalTokens":20,"estimatedCost":{{cost}}}""";
 
+    private static System.Text.Json.JsonElement UsageJson(DateTimeOffset start, double cost) =>
+        J($$"""{"buckets":[{{Bucket(start, cost)}}],"hasAnyData":true}""");
+
+    private static Task<System.Text.Json.JsonElement> Usage(DateTimeOffset start, double cost) => Task.FromResult(UsageJson(start, cost));
+
+    private static System.Text.Json.JsonElement Snapshot(string query, System.Text.Json.JsonElement data) =>
+        J($$"""{"query":{{query}},"data":{{data.GetRawText()}}}""");
+
+    /// <summary>A typed snapshot or error read through a throwaway fake (the wire format is the backend's own).</summary>
+    private static T Typed<T>(System.Text.Json.JsonElement element, Func<FakeBackend, Task<T>> read)
+    {
+        using var parser = new FakeBackend(new SynchronizationContext());
+        parser.Respond = (_, _) => Task.FromResult(element);
+        return read(parser).GetAwaiter().GetResult();
+    }
+
     private static (AppModel Model, FakeBackend Backend) Start(Script script, Func<DateTimeOffset> clock)
     {
         ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
         SynchronizationContext.SetSynchronizationContext(new Inline());
         var backend = new FakeBackend(SynchronizationContext.Current);
-        backend.Respond = (name, args) => name switch
+        backend.Respond = (name, args) =>
         {
-            "get_app_status" => Task.FromResult(J($$"""{"configured":true,"hostname":"h","apiUrl":"https://example.invalid","version":"0.8.0","isDev":false,"runtimeAvailable":true,"testDiagnosticsAvailable":false,"updatesAvailable":false,"apiKeyDisplay":"{{script.Key}}"}""")),
-            "get_settings" => Task.FromResult(J("""{"showCostInTray":true,"showTokensInTray":false,"codexRateLimitEnabled":true,"claudeRateLimitEnabled":false,"selectedQuotaProductIds":["codex"],"quotaProductOrder":["codex"],"quotaSelectedTabId":null,"quotaSelectionInitialized":true,"zCodeQuotaRegion":"bigModel","egressMode":"auto"}""")),
-            "get_cached_rate_limits" => Task.FromResult(J("""{"snapshots":[],"refreshing":false,"providers":[]}""")),
-            "get_sync_state" => Task.FromResult(J("""{"status":"idle"}""")),
-            "get_quota_products" => Task.FromResult(J("[]")),
-            "cached_usage" or "panel_opened" => Task.FromResult(J("null")),
-            "fetch_usage" => Count(script, args),
-            _ => Task.FromResult(J("null")),
+            script.Commands.AddOrUpdate(name, 1, (_, n) => n + 1);
+            return name switch
+            {
+                "get_app_status" => script.Status ?? Task.FromResult(Status(script.Key)),
+                "get_settings" => Task.FromResult(J("""{"showCostInTray":true,"showTokensInTray":false,"codexRateLimitEnabled":true,"claudeRateLimitEnabled":false,"selectedQuotaProductIds":["codex"],"quotaProductOrder":["codex"],"quotaSelectedTabId":null,"quotaSelectionInitialized":true,"zCodeQuotaRegion":"bigModel","egressMode":"auto"}""")),
+                "get_cached_rate_limits" => Task.FromResult(J("""{"snapshots":[],"refreshing":false,"providers":[]}""")),
+                "get_sync_state" => Task.FromResult(J("""{"status":"idle"}""")),
+                "get_quota_products" => Task.FromResult(J("[]")),
+                "cached_usage" => Task.FromResult(script.Recent is { } r && r.Account == script.Key ? Snapshot(r.Query, r.Data) : J("null")),
+                "panel_opened" => Opened(script, backend, args.GetProperty("query").GetRawText(), clock),
+                "fetch_usage" => Read(script, backend, args.GetProperty("query").GetRawText(), clock),
+                _ => Task.FromResult(J("null")),
+            };
         };
         var model = new AppModel(backend) { Clock = clock };
         model.StartAsync().GetAwaiter().GetResult();
         return (model, backend);
     }
 
-    private static Task<System.Text.Json.JsonElement> Count(Script script, System.Text.Json.JsonElement args)
+    private static System.Text.Json.JsonElement Status(string key) =>
+        J($$"""{"configured":true,"hostname":"h","apiUrl":"https://example.invalid","version":"0.8.0","isDev":false,"runtimeAvailable":true,"testDiagnosticsAvailable":false,"updatesAvailable":false,"apiKeyDisplay":"{{key}}"}""");
+
+    private static Task<System.Text.Json.JsonElement> Opened(Script script, FakeBackend backend, string query, Func<DateTimeOffset> clock)
     {
-        string query = args.GetProperty("query").GetRawText();
+        _ = Refresh();
+        return Task.FromResult(J("null"));
+
+        async Task Refresh()
+        {
+            try
+            {
+                await Read(script, backend, query, clock);
+            }
+            catch (BackendException)
+            {
+                var typed = Typed(Snapshot(query, J("""{"buckets":[],"hasAnyData":false}""")), b => b.CachedUsageAsync())!;
+                backend.Publish(new BackendEvent.UsageFailed(new UsageError(typed.Query, "读取失败")));
+            }
+        }
+    }
+
+    private static async Task<System.Text.Json.JsonElement> Read(Script script, FakeBackend backend, string query, Func<DateTimeOffset> clock)
+    {
+        if (script.Recent is { } r && r.Account == script.Key && r.Query == query && clock() - r.At < TimeSpan.FromSeconds(60))
+            return r.Data;
         script.Reads.AddOrUpdate(query, 1, (_, n) => n + 1);
-        return script.Usage?.Invoke(query) ?? Task.FromResult(J("""{"buckets":[],"hasAnyData":false}"""));
+        var data = await (script.Usage?.Invoke(query) ?? Task.FromResult(J("""{"buckets":[],"hasAnyData":false}""")));
+        script.Recent = (script.Key, query, data, clock());
+        backend.Publish(new BackendEvent.UsageChanged(Typed(Snapshot(query, data), b => b.CachedUsageAsync())!));
+        return data;
     }
 
     private static DateTimeOffset Local(int day, int hour, int minute) =>
         new(new DateTime(2026, 11, day, hour, minute, 0), TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 11, day, hour, minute, 0)));
 
+    private static void WaitFor(Func<bool> done)
+    {
+        for (int i = 0; i < 200 && !done(); i++) Thread.Sleep(10);
+    }
+
     [Theory]
     [InlineData(Period.Today)]
     [InlineData(Period.RollingDay)]
-    public void YesterdaysFiguresNeverPassForTodays(Period period)
+    public void PastMidnightTheOpenPanelReadsTheNewDay(Period period)
     {
         var now = Local(28, 23, 50);
         var script = new Script();
-        script.Usage = _ => Task.FromResult(J($$"""{"buckets":[{{Bucket(Local(28, 23, 0), 7.5)}}],"hasAnyData":true}"""));
+        script.Usage = _ => now.Day == 28 ? Usage(Local(28, 23, 0), 7.5) : Usage(Local(29, 0, 0), 2.5);
         var (model, backend) = Start(script, () => now);
         using var _ = backend;
         model.Panel.Range = new UsageRange(period);
@@ -181,11 +246,19 @@ public class AppModelUsageTests
         Assert.Equal(FiguresState.Current, before.State);
         Assert.Equal(7.5, before.Snapshot!.Total.Cost);
 
-        // Past midnight, before the next open: not today's figures, and no 「$0 暂无数据」.
+        // Past midnight, before the panel's clock ticks: not today's figures, and no 「$0 暂无数据」.
         now = Local(29, 0, 5);
         var after = model.Figures(now);
         Assert.Equal(FiguresState.Loading, after.State);
         Assert.Null(after.Snapshot);
+
+        // The tick reads the period again, once, and the new day's figures show.
+        model.PanelClockTick();
+        model.PanelClockTick();
+        var newDay = model.Figures(now);
+        Assert.Equal(FiguresState.Current, newDay.State);
+        Assert.Equal(2.5, newDay.Snapshot!.Total.Cost);
+        Assert.Equal(2, script.TotalReads);
     }
 
     [Fact]
@@ -193,11 +266,12 @@ public class AppModelUsageTests
     {
         var now = Local(29, 15, 42);
         var script = new Script();
-        script.Usage = _ => Task.FromResult(J($$"""{"buckets":[{{Bucket(Local(29, 14, 0), 9)}}],"hasAnyData":true}"""));
+        script.Usage = _ => Usage(Local(29, 14, 0), 9);
         var (model, backend) = Start(script, () => now);
         using var _ = backend;
         model.PanelOpening();
         Assert.Equal(FiguresState.Current, model.Figures(now).State);
+        model.SetFilters(new UsageFilters(["codex"], null, ["h"]));
 
         // The CLI links another account through the shared config; its first read fails.
         script.Key = "vu-****bbbb";
@@ -206,6 +280,73 @@ public class AppModelUsageTests
         var figures = model.Figures(now);
         Assert.Equal(FiguresState.Unavailable, figures.State);
         Assert.Null(figures.Snapshot);
+        // The previous account's machines leave the filter; the tool stays.
+        Assert.Empty(model.Panel.Filters.Hostnames);
+        Assert.Equal(["codex"], model.Panel.Filters.Sources);
+    }
+
+    [Fact]
+    public void TheAccountIsCheckedBeforeAnyFiguresShow()
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script();
+        script.Usage = _ => Usage(Local(29, 14, 0), 9);
+        var (model, backend) = Start(script, () => now);
+        using var _ = backend;
+        model.PanelOpening();
+        Assert.Equal(FiguresState.Current, model.Figures(now).State);
+
+        // The next open draws while get_app_status is still on its way: loading blocks, not the figures of before.
+        var status = new TaskCompletionSource<System.Text.Json.JsonElement>();
+        script.Status = status.Task;
+        script.Key = "vu-****bbbb";
+        script.Usage = _ => Usage(Local(29, 14, 0), 4);
+        model.PanelOpening();
+        Assert.Equal(FiguresState.Loading, model.Figures(now).State);
+        int changes = 0;
+        model.Changed += () => Interlocked.Increment(ref changes);
+        status.SetResult(Status(script.Key));
+        // The check's answer redraws, then the new account's figures arrive.
+        WaitFor(() => Volatile.Read(ref changes) >= 2);
+        var figures = model.Figures(now);
+        Assert.Equal(FiguresState.Current, figures.State);
+        Assert.Equal(4, figures.Snapshot!.Total.Cost);
+    }
+
+    [Fact]
+    public void AnOpenAsksTheServiceOnceEvenWhenItFails()
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script();
+        script.Usage = _ => Task.FromException<System.Text.Json.JsonElement>(new BackendException(new("backend", "读取失败")));
+        var (model, backend) = Start(script, () => now);
+        using var _ = backend;
+        model.PanelOpening();
+        Assert.Equal(FiguresState.Unavailable, model.Figures(now).State);
+        Assert.Equal(1, script.TotalReads);
+        Assert.False(script.Commands.ContainsKey("fetch_usage"));
+    }
+
+    [Fact]
+    public void AResultTheBackendReusesWithoutAnEventStillShows()
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script();
+        script.Usage = _ => Usage(Local(29, 14, 0), 9);
+        var (model, backend) = Start(script, () => now);
+        using var _ = backend;
+        model.PanelOpening();
+        Assert.Equal(FiguresState.Current, model.Figures(now).State);
+
+        // Another account, which the backend read a moment ago (the panel never saw it): the open reuses it.
+        script.Key = "vu-****bbbb";
+        script.Recent = (script.Key, script.Recent!.Value.Query, UsageJson(Local(29, 14, 0), 6), now);
+        int reads = script.TotalReads;
+        model.PanelOpening();
+        var figures = model.Figures(now);
+        Assert.Equal(FiguresState.Current, figures.State);
+        Assert.Equal(6, figures.Snapshot!.Total.Cost);
+        Assert.Equal(reads, script.TotalReads);
     }
 
     [Fact]
@@ -223,8 +364,42 @@ public class AppModelUsageTests
         Assert.Equal(1, script.Reads.Where(r => r.Key.Contains("\"days\":7")).Sum(r => r.Value));
         Assert.True(model.UsageReadPending);
         held.SetResult(J($$"""{"buckets":[{{Bucket(Local(28, 0, 0), 3)}}],"hasAnyData":true}"""));
-        for (int i = 0; i < 100 && model.Figures(now).State != FiguresState.Current; i++) Thread.Sleep(10);
+        WaitFor(() => model.Figures(now).State == FiguresState.Current);
         Assert.Equal(FiguresState.Current, model.Figures(now).State);
         Assert.Equal(1, script.Reads.Where(r => r.Key.Contains("\"days\":7")).Sum(r => r.Value));
+    }
+
+    [Fact]
+    public void APeriodAnsweredLateNeverReplacesTheSelectedOne()
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script();
+        var seven = new TaskCompletionSource<System.Text.Json.JsonElement>();
+        var thirty = new TaskCompletionSource<System.Text.Json.JsonElement>();
+        script.Usage = query => query.Contains("\"days\":7") ? seven.Task : query.Contains("\"days\":30") ? thirty.Task
+            : Task.FromResult(J("""{"buckets":[],"hasAnyData":false}"""));
+        var (model, backend) = Start(script, () => now);
+        using var _ = backend;
+        int changes = 0;
+        model.Changed += () => Interlocked.Increment(ref changes);
+        model.SelectPeriod(new UsageRange(Period.SevenDays));
+        model.SelectPeriod(new UsageRange(Period.ThirtyDays));
+        model.SelectPeriod(new UsageRange(Period.SevenDays));
+
+        // 7D answers first, 30D after; each read's event and its command's answer both arrive.
+        int before = Volatile.Read(ref changes);
+        seven.SetResult(J($$"""{"buckets":[{{Bucket(Local(28, 0, 0), 3)}}],"hasAnyData":true}"""));
+        WaitFor(() => Volatile.Read(ref changes) >= before + 2);
+        Assert.Equal(3, model.Figures(now).Snapshot!.Total.Cost);
+        before = Volatile.Read(ref changes);
+        thirty.SetResult(J($$"""{"buckets":[{{Bucket(Local(10, 0, 0), 30)}}],"hasAnyData":true}"""));
+        WaitFor(() => Volatile.Read(ref changes) >= before + 2);
+        var figures = model.Figures(now);
+        Assert.Equal(FiguresState.Current, figures.State);
+        Assert.Equal(3, figures.Snapshot!.Total.Cost);
+
+        // 30D's own result is kept for it.
+        model.SelectPeriod(new UsageRange(Period.ThirtyDays));
+        Assert.Equal(30, model.Figures(now).Snapshot!.Total.Cost);
     }
 }

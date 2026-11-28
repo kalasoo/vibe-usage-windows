@@ -15,9 +15,11 @@ namespace VibeUsage.App.State;
 /// cards show of it (Mac <c>AppState</c>'s usage reads and
 /// <c>UsageFiguresKeeper</c>). Reads go through the backend's existing
 /// commands at the moments the product already reads: the selected period
-/// when the panel opens (<c>panel_opened</c>), a period the user picks
-/// (<c>fetch_usage</c>, as the Tauri panel does). The backend keeps the
-/// period and reuses a result under a minute old. Prefetching other periods,
+/// when the panel opens (<c>panel_opened</c> only), a period the user picks
+/// (<c>fetch_usage</c>, as the Tauri panel does), and the selected period
+/// again when the day changes under an open panel (Mac
+/// <c>calendarDayDidChange</c>). The backend keeps the period and reuses a
+/// result under a minute old. Prefetching other periods,
 /// the usage cache and active time are backend work awaiting the
 /// maintainer's approval; until then active time comes only from the demo.
 /// </summary>
@@ -36,9 +38,16 @@ internal sealed partial class AppModel
     /// <summary>Reads of <c>fetch_usage</c> not answered yet: asking for the same period again waits for them.</summary>
     private readonly HashSet<UsageReadKey> inFlight = [];
     private UsageRead? pendingRead;
-    private (UsageRead Read, UsageData Data)? loadedUsage;
+    /// <summary>Each period's latest result under its own key: a period answered late never replaces the selected one's.</summary>
+    private readonly Dictionary<UsageReadKey, (UsageRead Read, UsageData Data)> results = [];
+    /// <summary>The result the cards drew last: what a faded card and the filter menu keep while the selection is read.</summary>
+    private UsageReadKey? shownKey;
     private long accountGeneration;
     private (bool Linked, string Server, string? Key)? account;
+    /// <summary>Opens whose account check (<c>get_app_status</c>) has not answered: no figures until it has.</summary>
+    private int accountChecks;
+    /// <summary>The local day the panel last read on (open or day change), for the re-read at midnight.</summary>
+    private DateOnly? readDay;
 
     /// <summary>The clock the panel reads. The demo fixes it (today 15:42), as the Mac renders do.</summary>
     public Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.Now;
@@ -57,25 +66,43 @@ internal sealed partial class AppModel
 
     private UsageRead SelectionRead() => new(SelectionQuery, Panel.Range, KeyFor(Panel.Range, Now));
 
+    /// <summary>The local day, as the read keys count it.</summary>
+    private DateOnly Today(DateTimeOffset? at = null) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at ?? Now, Zone).DateTime);
+
     /// <summary>The selected period is being read.</summary>
     public bool UsageReadPending => pendingRead?.Key == KeyFor(Panel.Range, Now);
 
-    /// <summary>The server's names for tools and models of the loaded usage.</summary>
-    public UsageNames? UsageNames => DisplayMapping.Names(loadedUsage?.Data.Names);
+    /// <summary>The server's names for tools and models of the shown usage.</summary>
+    public UsageNames? UsageNames => DisplayMapping.Names(Shown?.Data.Names);
 
-    /// <summary>The loaded usage's buckets (the filter menu lists its terminals, tools and models).</summary>
-    public IReadOnlyList<UsageBucket> LoadedBuckets => loadedUsage is { } l ? DisplayMapping.Buckets(l.Data) : [];
+    /// <summary>The shown usage's buckets (the filter menu lists its terminals, tools and models).</summary>
+    public IReadOnlyList<UsageBucket> LoadedBuckets => Shown is { } l ? DisplayMapping.Buckets(l.Data) : [];
+
+    /// <summary>The selected period's result, else the one drawn before it (never another day's 今天 or 24H).</summary>
+    private (UsageRead Read, UsageData Data)? Shown
+    {
+        get
+        {
+            var now = Now;
+            if (results.TryGetValue(KeyFor(Panel.Range, now), out var selected)) return selected;
+            var today = Today(now);
+            return shownKey is { } k && (k.LocalDay == null || k.LocalDay == today) && results.TryGetValue(k, out var drawn) ? drawn : null;
+        }
+    }
 
     /// <summary>
     /// What the usage cards show (loading blocks, figures, faded figures or
-    /// 「—」), with the effective filters. The loaded figures keep the key of
-    /// their read, so yesterday's 今天 or 24H never pass for today's (Mac
-    /// <c>loadedRange(at:)</c>), nor another account's.
+    /// 「—」), with the effective filters. Results keep the key of their
+    /// read, so yesterday's 今天 or 24H never pass for today's (Mac
+    /// <c>loadedRange(at:)</c>), nor another account's. While an open checks
+    /// the account, loading blocks: the previous account's figures never
+    /// show before the check says the account is the same.
     /// </summary>
     public UsageFigures Figures(DateTimeOffset now)
     {
+        if (accountChecks > 0) return new(FiguresState.Loading, null);
         var key = KeyFor(Panel.Range, now);
-        LoadedUsage? loaded = loadedUsage is { } l ? new(l.Read.Key, Snapshot(l.Data, l.Read.Range, now)) : null;
+        LoadedUsage? loaded = results.TryGetValue(key, out var r) ? new(key, Snapshot(r.Data, r.Read.Range, now)) : null;
         return keeper.Resolve(key, loaded, pendingRead?.Key == key, finishedReads.Contains(key), now, Zone);
     }
 
@@ -83,7 +110,7 @@ internal sealed partial class AppModel
         new(DisplayMapping.Buckets(data), range, now, Zone, Panel.EffectiveFilters(Enabled), DisplayMapping.Names(data.Names));
 
     /// <summary>Active time for the period of the last figures read (what a faded card still shows).</summary>
-    public ActivityState ActivityForShown() => loadedUsage is { } l
+    public ActivityState ActivityForShown() => Shown is { } l
         ? ActivitySource?.Invoke(l.Read.Range, Panel.EffectiveFilters(Enabled)) ?? new ActivityState(null, false)
         : Activity();
 
@@ -96,8 +123,9 @@ internal sealed partial class AppModel
     /// <summary>
     /// The linked account and server as the backend reports them (a local
     /// read). A change — another key or server through the shared config, an
-    /// unlink — drops every result of the previous account: shown, kept,
-    /// pending and on its way.
+    /// unlink — drops every result of the previous account (shown, kept,
+    /// pending and on its way) and the terminals picked in the filter (that
+    /// account's machines).
     /// </summary>
     private void ApplyStatus(AppStatus status)
     {
@@ -106,10 +134,12 @@ internal sealed partial class AppModel
         if (account is { } previous && previous != next)
         {
             accountGeneration++;
-            loadedUsage = null;
+            results.Clear();
+            shownKey = null;
             pendingRead = null;
             finishedReads.Clear();
-            ShellLog.Write("usage: account or server changed, figures dropped");
+            if (Panel.Filters.Hostnames.Count > 0) Panel.Filters = new(Panel.Filters.Sources, Panel.Filters.Models);
+            ShellLog.Write("usage: account or server changed, figures and terminal filter dropped");
         }
         account = next;
     }
@@ -140,8 +170,11 @@ internal sealed partial class AppModel
     private void Accept(UsageRead read, UsageData data)
     {
         if (read.Key.AccountGeneration != accountGeneration) return;
-        loadedUsage = (read, data);
+        var today = Today();
+        foreach (var old in results.Keys.Where(k => k.LocalDay is { } d && d != today).ToArray()) results.Remove(old);
+        results[read.Key] = (read, data);
         finishedReads.Add(read.Key);
+        if (read.Key == KeyFor(Panel.Range, Now)) shownKey = read.Key;
         if (pendingRead?.Key == read.Key) pendingRead = null;
     }
 
@@ -160,19 +193,67 @@ internal sealed partial class AppModel
     }
 
     /// <summary>
-    /// On a real open: tell the backend (it refreshes the selected period and
-    /// the quotas), and unless the period's figures are already here, wait on
-    /// a read of it. The two never make two requests: the backend reads one
-    /// at a time and answers the second from the first (a result under a minute old).
+    /// On a real open: check the account (local), then tell the backend
+    /// with <c>panel_opened</c> — the open's only usage read. It refreshes
+    /// the selected period and the quotas, and its answer comes as an event
+    /// (figures or an error). A result under a minute old it reuses without
+    /// an event; that one is the backend's local copy (<c>cached_usage</c>),
+    /// taken once the command has returned if the period is still unanswered.
     /// </summary>
     private async void ReadOnOpen()
     {
-        await RefreshAccountAsync();
+        accountChecks++;
+        try
+        {
+            await RefreshAccountAsync();
+        }
+        finally
+        {
+            accountChecks--;
+        }
+        readDay = Today();
         var read = SelectionRead();
-        Run(() => backend.PanelOpenedAsync(read.Query), "panel_opened");
-        if (loadedUsage?.Read.Key == read.Key) return;
-        pendingRead = read;
+        bool have = results.ContainsKey(read.Key);
+        bool waits = IsConfigured && !have;
+        if (have) shownKey = read.Key;
+        if (waits) pendingRead = read;
         Changed?.Invoke();
+        try
+        {
+            await backend.PanelOpenedAsync(read.Query);
+        }
+        catch (Exception ex)
+        {
+            ShellLog.Write($"panel_opened failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
+            if (waits) Set(() => Fail(read));
+            return;
+        }
+        if (!waits || pendingRead?.Key != read.Key) return;
+        try
+        {
+            var cached = await backend.CachedUsageAsync();
+            if (cached is { } c && c.Query == read.Query && pendingRead?.Key == read.Key) Set(() => Accept(read, c.Data));
+        }
+        catch (Exception ex)
+        {
+            ShellLog.Write($"cached_usage failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
+        }
+    }
+
+    /// <summary>
+    /// The panel's 30-second clock while it is up: on a new local day, the
+    /// selected period is read again, once (Mac <c>calendarDayDidChange</c>
+    /// with the panel visible). 今天 and 24H then count for the new day.
+    /// </summary>
+    public void PanelClockTick()
+    {
+        var today = Today();
+        if (readDay is not { } day || day == today) return;
+        readDay = today;
+        if (!IsConfigured) return;
+        ShellLog.Write("usage: new day, reading the period again");
+        var read = SelectionRead();
+        if (!results.ContainsKey(read.Key)) pendingRead = read;
         ReadUsage(read);
     }
 
@@ -205,7 +286,9 @@ internal sealed partial class AppModel
         Panel.Range = range;
         ShellLog.Write($"usage period {range.Label}{(range.Period == Period.Custom ? " " + range.ChipLabel : "")}");
         var read = SelectionRead();
-        if (loadedUsage?.Read.Key != read.Key) pendingRead = read;
+        // A result of this period already here shows at once (Mac paints the cached answer with the selection) while it is read again.
+        if (results.ContainsKey(read.Key)) shownKey = read.Key;
+        else pendingRead = read;
         Changed?.Invoke();
         ReadUsage(read);
     }

@@ -227,7 +227,10 @@ internal sealed partial class PanelWindow : Window
         HideTooltip();
     }
 
-    /// <summary>「N 分钟前同步」 and the quota pace move on while the panel is up (Mac: TimelineView every 30 s).</summary>
+    /// <summary>
+    /// 「N 分钟前同步」 and the quota pace move on while the panel is up (Mac:
+    /// TimelineView every 30 s); past midnight the model reads the selected period again once.
+    /// </summary>
     private void StartClock()
     {
         if (clock == null)
@@ -235,7 +238,11 @@ internal sealed partial class PanelWindow : Window
             clock = DispatcherQueue.CreateTimer();
             clock.Interval = TimeSpan.FromSeconds(30);
             // Not while the filter menu is open: a redraw would rebuild a date the user is typing.
-            clock.Tick += (_, _) => { if (!model.Panel.FilterMenuOpen) Render(); };
+            clock.Tick += (_, _) =>
+            {
+                model.PanelClockTick();
+                if (!model.Panel.FilterMenuOpen) Render();
+            };
         }
         clock.Start();
     }

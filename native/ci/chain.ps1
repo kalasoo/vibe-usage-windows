@@ -13,7 +13,8 @@
 #      In every round any destination outside the expected list, and any
 #      outbound connection of the app or its Node in the firewall audit, fails;
 #   3. quitting with a managed Node alive, then deleting the install folder
-#      at once, meets no file in use.
+#      at once, meets no file in use;
+#   4. opening the panel while the service answers 500 asks it once.
 # Nothing here reaches a real server: the app's and Node's outbound traffic is
 # blocked by firewall rules (loopback is exempt), the proxy forwards only to
 # local services and refuses or holds the rest, and the hosts under test
@@ -33,6 +34,8 @@ $Codex = 'C:\vu\codex'
 $Certs = 'C:\vu\certs'
 New-Item -ItemType Directory -Force -Path $OutDir, $Data, $Codex, $Certs | Out-Null
 $fakeLog = Join-Path $OutDir 'fake-vibecafe.jsonl'
+# While this file exists the fake service answers /api/usage with 500.
+$failUsage = Join-Path $OutDir 'fail-usage.flag'
 $proxyLog = Join-Path $OutDir 'proxy.jsonl'
 $httpsLog = Join-Path $OutDir 'local-https.jsonl'
 $FakeHost = 'vibecafe-fake.test'
@@ -223,7 +226,7 @@ try {
         ConvertTo-Json | Set-Content (Join-Path $Codex 'auth.json') -Encoding utf8
     $env:CODEX_HOME = $Codex
     Set-TestHosts @()
-    $fake = Start-Process python -ArgumentList @("$PSScriptRoot\fake_vibecafe.py", '--port', '18080', '--log', $fakeLog) -PassThru -WindowStyle Hidden
+    $fake = Start-Process python -ArgumentList @("$PSScriptRoot\fake_vibecafe.py", '--port', '18080', '--log', $fakeLog, '--fail-usage', $failUsage) -PassThru -WindowStyle Hidden
     $httpsArgs = @("$PSScriptRoot\tls_service.py", '--port', '443', '--log', $httpsLog, '--certs', $Certs) + ($HttpsHosts | ForEach-Object { '--host', $_ })
     $https = Start-Process python -ArgumentList $httpsArgs -PassThru -WindowStyle Hidden
     Pump 1500
@@ -308,18 +311,32 @@ try {
             ($r.host -eq 'registry.npmjs.org' -and $r.process -eq 'node.exe') -or ($r.host -eq 'github.com' -and $r.process -eq 'vibe-usage-app.exe') } `
         { param($r) $false }
 
-    # --- 2b. no proxy, 「没检测到代理时」= 暂停 -------------------------------------------------------
+    # --- 2b. no proxy, 「没检测到代理时」= 暂停; the service answers 500 to usage reads ---------------
     Set-SystemProxy $false
     Set-TestHosts (@($FakeHost) + $HttpsHosts)
     Install-App
     $logB = Join-Path $OutDir 'logs-pause'
     $dataB = New-DataDir 'pause' 'pause'
+    Set-Content $failUsage 'on' -Encoding ascii
     $t1 = Get-Date
     $app = Start-App @("--test-data-dir=$dataB", "--test-log-dir=$logB")
     Use-Log (Join-Path $logB 'shell.log')
     Pump 25000
     $l = New-LogLines
     Show-Rows '外壳日志（暂停）' $l
+    # 4. The start-up read failed, so the backend has no result to reuse: the open's read reaches the
+    #    service, gets 500, and nothing asks again (the panel shows 「—」).
+    Focus-Form
+    $tOpen = Get-Date
+    Start-App @("--test-data-dir=$dataB", "--test-log-dir=$logB") | Out-Null
+    Pump 8000
+    $l = New-LogLines
+    $openReads = @(Read-Jsonl $fakeLog $tOpen | Where-Object { $_.path -eq '/api/usage' })
+    Show-Rows '开面板后假服务收到的用量请求（返回 500）' $openReads
+    Add-Result "P2 开面板时假服务返回 500：/api/usage 只收到 $($openReads.Count) 次（应为 1），面板收到读取失败" ((Any $l 'show source=Relaunch') -and $openReads.Count -eq 1 -and (Any $l 'usage: read failed')) $l
+    Key 0x1B
+    Pump 800
+    Remove-Item $failUsage -ErrorAction SilentlyContinue
     Test-QuitThenDelete $app 'U2' | Out-Null
     $fakeB = Read-Jsonl $fakeLog $t1
     $httpsB = Read-Jsonl $httpsLog $t1
