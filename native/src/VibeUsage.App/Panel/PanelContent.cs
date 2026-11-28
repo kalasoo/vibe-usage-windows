@@ -62,6 +62,14 @@ internal sealed partial class PanelWindow
             remainderList = null;
         }
         if (!model.Panel.FilterMenuOpen) menuLayer.Children.Clear();
+        // A new period or filter can leave no 「其余 N 个」 on the card whose list is open: close it.
+        if (openRemainder is { } open && !remainderRows.ContainsKey(open))
+        {
+            ShellLog.Write($"remainder {open} closed (no longer in the ranking)");
+            openRemainder = null;
+            remainderLayer.Children.Clear();
+            remainderList = null;
+        }
         ApplyPendingSwitch();
         RenderFooter();
         if (tooltip != null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PlaceTooltip);

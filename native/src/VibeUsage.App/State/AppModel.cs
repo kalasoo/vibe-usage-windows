@@ -74,8 +74,8 @@ internal sealed partial class AppModel : IDisposable
             e => e is BackendEvent.SettingsChanged s ? (true, s.Value) : (false, null), s => Set(() => Settings = s)));
         watches.Add(await backend.WatchAsync(backend.CachedUsageAsync,
             e => e is BackendEvent.UsageChanged u ? (true, u.Value) : (false, null), u => Set(() => { ReceiveUsage(u); LogUsage(u); })));
-        Status = await backend.GetAppStatusAsync();
-        ShellLog.Write($"status: linked={Status.Configured}");
+        ApplyStatus(await backend.GetAppStatusAsync());
+        ShellLog.Write($"status: linked={Status!.Configured}");
         Changed?.Invoke();
         ReadDetected();
     }

@@ -29,6 +29,8 @@ internal sealed partial class PanelWindow
     private static readonly string[] Submenus = ["time", "terminal", "tool", "model"];
     private string? submenu;
     private (DateOnly From, DateOnly To)? customDraft;
+    /// <summary>What is typed in the date fields, kept while the menu is rebuilt (an update arriving mid-typing).</summary>
+    private readonly Dictionary<string, string> dateText = [];
     private readonly HashSet<string> expandedFamilies = [];
     private FrameworkElement? filterButton;
     private readonly Grid popups = new();
@@ -126,6 +128,7 @@ internal sealed partial class PanelWindow
         model.Panel.FilterMenuOpen = true;
         submenu = sub;
         customDraft = null;
+        dateText.Clear();
         ShellLog.Write($"filter menu open {sub ?? "main"}");
         Render();
     }
@@ -136,6 +139,7 @@ internal sealed partial class PanelWindow
         model.Panel.FilterMenuOpen = false;
         submenu = null;
         customDraft = null;
+        dateText.Clear();
         menuLayer.Children.Clear();
         Render();
     }
@@ -368,9 +372,9 @@ internal sealed partial class PanelWindow
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(model.Now, model.Zone).DateTime);
         var panel = new StackPanel { Margin = new Thickness(8, 2, 8, 4) };
         var fields = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-        fields.Children.Add(DateField(draft.From, today, "date-from", d => customDraft = (d, (customDraft ?? draft).To), TakeKeyboard));
+        fields.Children.Add(DateField(draft.From, today, "date-from", d => customDraft = (d, (customDraft ?? draft).To)));
         fields.Children.Add(Sized(Theme.AtBaseline(Theme.T("–", 11, Face.Text, Wt.Regular, Theme.Secondary), Theme.BaselineIn(22, (11, Face.Text))), 22));
-        fields.Children.Add(DateField(draft.To, today, "date-to", d => customDraft = ((customDraft ?? draft).From, d), TakeKeyboard));
+        fields.Children.Add(DateField(draft.To, today, "date-to", d => customDraft = ((customDraft ?? draft).From, d)));
         panel.Children.Add(fields);
         var label = Theme.T("应用", 11, Face.Text, Wt.SemiBold, Theme.Solid(Theme.Hex(0x16191C)));
         var inside = new Grid { Height = 22 };
@@ -400,13 +404,13 @@ internal sealed partial class PanelWindow
         ShellLog.Write($"date field took the keyboard ok={ok}");
     }
 
-    /// <summary>A date typed as yyyy-MM-dd, or stepped a day at a time with ↑ ↓; never after today.</summary>
-    private static FrameworkElement DateField(DateOnly date, DateOnly today, string key, Action<DateOnly> changed, Action takeKeyboard)
+    /// <summary>A date typed as yyyy-MM-dd, or stepped a day at a time with ↑ ↓; never after today. Half-typed text and the keyboard survive a rebuild.</summary>
+    private FrameworkElement DateField(DateOnly date, DateOnly today, string key, Action<DateOnly> changed)
     {
         var (family, weight) = Theme.Font(Face.Mono, Wt.Regular);
         var box = new TextBox
         {
-            Text = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            Text = dateText.TryGetValue(key, out var typed) ? typed : date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             FontFamily = family, FontWeight = weight, FontSize = 11,
             Foreground = Theme.Text, Background = Theme.Solid(Theme.TextC(0.08)),
             BorderThickness = new Thickness(0), Padding = new Thickness(5, 3, 2, 0), MinHeight = 0, MinWidth = 0,
@@ -429,8 +433,12 @@ internal sealed partial class PanelWindow
                 changed(d);
             }
             box.Text = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            dateText[key] = box.Text;
         }
-        box.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => takeKeyboard()), true);
+        box.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => TakeKeyboard()), true);
+        box.TextChanged += (_, _) => dateText[key] = box.Text;
+        box.GotFocus += (_, _) => box.SelectionStart = box.Text.Length;
+        Focusable(box, key);
         box.LostFocus += (_, _) => Commit();
         box.KeyDown += (_, e) =>
         {

@@ -234,7 +234,8 @@ internal sealed partial class PanelWindow : Window
         {
             clock = DispatcherQueue.CreateTimer();
             clock.Interval = TimeSpan.FromSeconds(30);
-            clock.Tick += (_, _) => Render();
+            // Not while the filter menu is open: a redraw would rebuild a date the user is typing.
+            clock.Tick += (_, _) => { if (!model.Panel.FilterMenuOpen) Render(); };
         }
         clock.Start();
     }
