@@ -217,7 +217,9 @@ function Start-AppAt([string]$Exe, [string]$Label) {
 function Read-NewLog([string]$Product, [long]$From) {
     $log = $Logs[$Product]
     if (-not (Test-Path $log)) { return @() }
-    $bytes = [IO.File]::ReadAllBytes($log)
+    # The setup keeps the log open for writing while it runs.
+    $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+    try { $bytes = New-Object byte[] $fs.Length; [void]$fs.Read($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
     if ($bytes.Length -le $From) { return @() }
     return ([Text.Encoding]::Default.GetString($bytes, [int]$From, $bytes.Length - [int]$From)) -split "`r?`n" | Where-Object { $_ }
 }
@@ -294,7 +296,9 @@ function Get-RelFiles([string]$Dir) {
 function Get-InstallFingerprint([string]$Product) {
     $dir = if ($Product -eq 'Vibe Usage') { $Rel } else { $Tst }
     $reg = Get-ItemProperty "$UninstRoot\$Product" -ErrorAction SilentlyContinue
-    $files = Get-RelFiles $dir | Sort-Object | ForEach-Object { "$_=$((Get-FileHash (Join-Path $dir $_) -Algorithm SHA256).Hash)" }
+    # Size and modification time: a file replaced by the installer gets the
+    # unpacked copy's time. (Reading contents would fail on a file held open on purpose.)
+    $files = Get-RelFiles $dir | Sort-Object | ForEach-Object { $i = Get-Item -LiteralPath (Join-Path $dir $_) -Force; "$_=$($i.Length):$($i.LastWriteTimeUtc.Ticks)" }
     return "$($reg.DisplayVersion)|$($files -join ';')"
 }
 
@@ -334,6 +338,21 @@ function Assert-Shortcuts([string]$Label, [string]$Product, [bool]$StartMenuWant
     }
 }
 
+# uninstall.exe copies itself to %TEMP% and runs from there; the copy is the
+# stub's child.
+function Get-UninstallerCopy([int]$StubId) {
+    $deadline = (Get-Date).AddSeconds(30)
+    do {
+        $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$StubId" | Select-Object -First 1
+        if ($child) {
+            Write-Host "uninstaller copy: $($child.ExecutablePath) (pid $($child.ProcessId))"
+            return Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
+    return $null
+}
+
 function Invoke-Uninstall([string]$Product, [int]$TimeoutSec = 90) {
     $dir = if ($Product -eq 'Vibe Usage') { $Rel } else { $Tst }
     $mark = Get-LogMark $Product
@@ -341,11 +360,10 @@ function Invoke-Uninstall([string]$Product, [int]$TimeoutSec = 90) {
     # runs from there, so wait for that copy and the registration to go.
     $p = Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -PassThru
     $p.WaitForExit()
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
-    do {
-        Start-Sleep -Milliseconds 500
-        $copy = @(Get-Process -Name 'Un_A', 'Au_' -ErrorAction SilentlyContinue)
-    } while (($copy.Count -or (Test-Path "$UninstRoot\$Product")) -and (Get-Date) -lt $deadline)
+    $copy = Get-UninstallerCopy $p.Id
+    if ($copy) { $copy.WaitForExit($TimeoutSec * 1000) | Out-Null }
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Test-Path "$UninstRoot\$Product") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
     $lines = Read-NewLog $Product $mark
     Write-Host "----- uninstall $Product; setup log:"
     $lines | ForEach-Object { Write-Host "      $_" }
@@ -357,9 +375,9 @@ function Invoke-Uninstall([string]$Product, [int]$TimeoutSec = 90) {
 function Invoke-UninstallWizard([string]$Product, [switch]$DeleteData) {
     $dir = if ($Product -eq 'Vibe Usage') { $Rel } else { $Tst }
     $mark = Get-LogMark $Product
-    (Start-Process (Join-Path $dir 'uninstall.exe') -PassThru).WaitForExit()
-    $deadline = (Get-Date).AddSeconds(30)
-    do { Start-Sleep -Milliseconds 300; $copy = Get-Process -Name 'Un_A', 'Au_' -ErrorAction SilentlyContinue | Select-Object -First 1 } while (-not $copy -and (Get-Date) -lt $deadline)
+    $stub = Start-Process (Join-Path $dir 'uninstall.exe') -PassThru
+    $stub.WaitForExit()
+    $copy = Get-UninstallerCopy $stub.Id
     $boxText = '(同时删除设置和本地数据|Also delete settings and local data)'
     $w = if ($copy) { Wait-SetupWindow $copy 30 $boxText } else { $null }
     if (-not $w) { Save-Screen (Join-Path $OutDir 'uninstall-no-window.png'); return @() }
@@ -405,6 +423,7 @@ Write-Host "installer $Setup ($((Get-Item $Setup).Length) bytes), version $Versi
 Write-Host "Windows $([Environment]::OSVersion.Version), UI culture $((Get-UICulture).Name)"
 Block-Outbound
 
+try {
 switch ($Scenario) {
     'tauri-app-update' {
         # 0.7.6+ Tauri updaters: /P /UPDATE /R. Worst case: the app is still running.
@@ -634,25 +653,25 @@ switch ($Scenario) {
         Set-FakeUserData 'plain'
         Set-RunValue 'Vibe Usage Test' $TstExe 'quoted'
         $before = Get-UserData
-        $rel = Start-AppAt $RelExe '正式版'
+        $relPid = Start-AppAt $RelExe '正式版'
         $relFp = Get-InstallFingerprint 'Vibe Usage'
         $r = Invoke-Setup $TestSetup '/P /UPDATE' 'Vibe Usage Test'
-        Add-Result '更新外测版：正式版进程不受影响' ($r.Code -eq 0 -and (Get-Process -Id $rel -ErrorAction SilentlyContinue) -and (Any $r.Log 'stop: app 0'))
+        Add-Result '更新外测版：正式版进程不受影响' ($r.Code -eq 0 -and (Get-Process -Id $relPid -ErrorAction SilentlyContinue) -and (Any $r.Log 'stop: app 0'))
         $log = Invoke-Uninstall 'Vibe Usage Test'
         Assert-Uninstalled '卸载外测版' 'Vibe Usage Test' $log
-        Add-Result '卸载外测版：正式版进程、文件、登记都不受影响' ((Get-Process -Id $rel -ErrorAction SilentlyContinue) -and (Get-InstallFingerprint 'Vibe Usage') -eq $relFp)
+        Add-Result '卸载外测版：正式版进程、文件、登记都不受影响' ((Get-Process -Id $relPid -ErrorAction SilentlyContinue) -and (Get-InstallFingerprint 'Vibe Usage') -eq $relFp)
         Add-Result '卸载外测版：只删指向外测版的开机自启项' (-not (Get-RunValue 'Vibe Usage Test') -and (Get-RunValue 'Vibe Usage') -eq $before['开机自启 Run'])
         $r2 = Invoke-Setup $TestSetup '/S' 'Vibe Usage Test'
         Stop-ProcsAt $RelExe
-        $tst = Start-AppAt $TstExe '外测版'
+        $tstPid = Start-AppAt $TstExe '外测版'
         # Today's builds share the Run value name: one pointing at the test copy must survive the release's uninstall.
         Set-RunValue 'Vibe Usage' $TstExe
         $tstFp = Get-InstallFingerprint 'Vibe Usage Test'
         $r = Invoke-Setup $Setup '/S'
-        Add-Result '重装正式版：外测版进程不受影响' ($r.Code -eq 0 -and (Get-Process -Id $tst -ErrorAction SilentlyContinue))
+        Add-Result '重装正式版：外测版进程不受影响' ($r.Code -eq 0 -and (Get-Process -Id $tstPid -ErrorAction SilentlyContinue))
         $log = Invoke-Uninstall 'Vibe Usage'
         Assert-Uninstalled '卸载正式版' 'Vibe Usage' $log
-        Add-Result '卸载正式版：外测版进程、文件、登记都不受影响' ((Get-Process -Id $tst -ErrorAction SilentlyContinue) -and (Get-InstallFingerprint 'Vibe Usage Test') -eq $tstFp)
+        Add-Result '卸载正式版：外测版进程、文件、登记都不受影响' ((Get-Process -Id $tstPid -ErrorAction SilentlyContinue) -and (Get-InstallFingerprint 'Vibe Usage Test') -eq $tstFp)
         Add-Result '卸载正式版：同名但指向外测版的开机自启项保留' ((Get-RunValue 'Vibe Usage') -eq "$TstExe --autostart")
         Stop-ProcsAt $TstExe
         $log = Invoke-Uninstall 'Vibe Usage Test'
@@ -661,8 +680,11 @@ switch ($Scenario) {
     }
     default { throw "unknown scenario $Scenario" }
 }
-
-foreach ($log in $Logs.Values) { if (Test-Path $log) { Copy-Item $log $OutDir } }
-Write-Summary (Join-Path $OutDir 'results.json')
+} catch {
+    Add-Result "场景脚本出错：$($_.Exception.Message)" $false @($_.ScriptStackTrace)
+} finally {
+    foreach ($log in $Logs.Values) { if (Test-Path $log) { Copy-Item $log $OutDir } }
+    Write-Summary (Join-Path $OutDir 'results.json')
+}
 $failed = @($script:Results | Where-Object { -not $_.Pass }).Count
 if ($failed) { Write-Host "::error::$failed check(s) failed in $Scenario"; exit 1 }

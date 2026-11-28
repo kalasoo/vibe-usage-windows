@@ -116,6 +116,7 @@ Var VuHits
 Var VuEnded
 Var VuMissing
 Var VuBusy
+Var VuBusyError
 Var VuFailed
 Var VuFailCode
 Var VuPlan
@@ -647,8 +648,8 @@ Function VU_ProbeOne
     Pop $2
     ${If} $1 = -1
       StrCpy $VuBusy $VuEntry
+      StrCpy $VuBusyError $2
       StrCpy $VuStop 1
-      ${VU_LOG} "in use: $VuEntry (error $2)"
     ${Else}
       System::Call 'kernel32::CloseHandle(p r1)'
     ${EndIf}
@@ -820,6 +821,7 @@ Section "-Install"
     ${If} $VuBusy == ""
       ${Break}
     ${EndIf}
+    ${VU_LOG} "in use: $VuBusy (error $VuBusyError)"
     StrCpy $VuFailCode 11
     ${If} ${Silent}
       Call VU_FailUnchanged
