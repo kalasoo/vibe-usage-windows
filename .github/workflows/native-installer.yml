@@ -83,7 +83,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & 'C:\Program Files (x86)\NSIS\makensis.exe' /VERSION; Write-Host ''
+          # Windows 2025 images don't ship NSIS (2022 images do).
+          if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y --no-progress | Select-Object -Last 3 }
+          Write-Host "makensis $(& 'C:\Program Files (x86)\NSIS\makensis.exe' /VERSION)"
           $version = ([xml](Get-Content native/src/VibeUsage.App/VibeUsage.App.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
           $v = [version]$version
           $next = "$($v.Major).$($v.Minor).$($v.Build + 1)"

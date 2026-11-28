@@ -57,6 +57,12 @@ public static class VuInst {
         }, IntPtr.Zero);
         return string.Join(" | ", parts);
     }
+    public static IntPtr FindChild(IntPtr h, string pattern) {
+        var re = new System.Text.RegularExpressions.Regex(pattern);
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(h, (c, l) => { if (found == IntPtr.Zero && re.IsMatch(Text(c))) found = c; return true; }, IntPtr.Zero);
+        return found;
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct CREDENTIAL {
@@ -346,6 +352,31 @@ function Invoke-Uninstall([string]$Product, [int]$TimeoutSec = 90) {
     return $lines
 }
 
+# The uninstaller's pages, as a user clicks through them from Settings: the
+# copy in %TEMP% shows them. Optionally ticks「同时删除设置和本地数据」.
+function Invoke-UninstallWizard([string]$Product, [switch]$DeleteData) {
+    $dir = if ($Product -eq 'Vibe Usage') { $Rel } else { $Tst }
+    $mark = Get-LogMark $Product
+    (Start-Process (Join-Path $dir 'uninstall.exe') -PassThru).WaitForExit()
+    $deadline = (Get-Date).AddSeconds(30)
+    do { Start-Sleep -Milliseconds 300; $copy = Get-Process -Name 'Un_A', 'Au_' -ErrorAction SilentlyContinue | Select-Object -First 1 } while (-not $copy -and (Get-Date) -lt $deadline)
+    $boxText = '(同时删除设置和本地数据|Also delete settings and local data)'
+    $w = if ($copy) { Wait-SetupWindow $copy 30 $boxText } else { $null }
+    if (-not $w) { Save-Screen (Join-Path $OutDir 'uninstall-no-window.png'); return @() }
+    if ($DeleteData) { [VuInst]::PostMessageW([VuInst]::FindChild($w.Hwnd, $boxText), 0x00F1, [IntPtr]1, [IntPtr]::Zero) | Out-Null } # BM_SETCHECK
+    Start-Sleep -Milliseconds 800
+    Save-Dialog $w.Hwnd 'uninstall-confirm'
+    Close-Dialog $w.Hwnd 1 # 「卸载」
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not (Any (Read-NewLog $Product $mark) '^uninstalled') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not $copy.HasExited -and (Get-Date) -lt $deadline) { Close-Dialog $w.Hwnd 1; Start-Sleep -Seconds 1 } # 「关闭」
+    $lines = Read-NewLog $Product $mark
+    Write-Host "----- uninstall wizard $Product (delete data: $DeleteData); setup log:"
+    $lines | ForEach-Object { Write-Host "      $_" }
+    return $lines
+}
+
 function Assert-Uninstalled([string]$Label, [string]$Product, [string[]]$Log) {
     $dir = if ($Product -eq 'Vibe Usage') { $Rel } else { $Tst }
     Add-Result "$Label：卸载程序记录完成、无需重启（$(($Log | Select-Object -Last 1))）" (Any $Log 'uninstalled$')
@@ -452,10 +483,14 @@ switch ($Scenario) {
         Start-Sleep -Seconds 2
         Add-Result '首次安装 /S：没有自动启动 App' (-not (Get-ProcsAt $RelExe).Count)
         $id = Start-AppAt $RelExe '首次安装后'
-        Set-RunValue 'Vibe Usage' $RelExe
-        $log = Invoke-Uninstall 'Vibe Usage'
-        Assert-Uninstalled '卸载' 'Vibe Usage' $log
-        Add-Result '卸载：指向本安装的开机自启项已删除' (-not (Get-RunValue 'Vibe Usage'))
+        Set-FakeUserData 'plain'
+        $log = Invoke-UninstallWizard 'Vibe Usage' -DeleteData
+        Assert-Uninstalled '向导卸载（勾选删除设置和本地数据）' 'Vibe Usage' $log
+        Add-Result '向导卸载：先结束了运行中的 App' (Any $log 'stop: app 1')
+        Add-Result '向导卸载：勾选后删除了漫游和本地数据目录' ((Any $log "deleted the app's settings") -and -not (Test-Path $Roaming) -and -not (Test-Path $LocalData))
+        Add-Result '向导卸载：和 CLI 共用的登录、凭据管理器条目不动' ((Test-Path $CliConfig) -and [VuInst]::CredRead($CredTargets[0]) -eq 'fake-bigmodel-key-installer-ci')
+        Add-Result '向导卸载：指向本安装的开机自启项已删除' (-not (Get-RunValue 'Vibe Usage'))
+        Set-FakeUserData 'plain'
         $r = Invoke-Setup $Setup '/S /NS /R'
         Add-Result '/S /NS /R：退出码 0，不建快捷方式，装完启动 App' ($r.Code -eq 0 -and (Wait-ProcAt $RelExe 20))
         Assert-Shortcuts '/S /NS' 'Vibe Usage' $false $false

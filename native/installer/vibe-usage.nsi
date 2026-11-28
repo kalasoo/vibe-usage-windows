@@ -52,12 +52,17 @@ ShowUninstDetails nevershow
   !define MIN_BUILD 17763
 !endif
 
+; IDENTIFIER names the app's data folders under %APPDATA% and %LOCALAPPDATA%
+; (as in the Tauri builds), removed only when the user ticks the box when
+; uninstalling.
 !if "${KIND}" == "release"
   !define LOGNAME "VibeUsage-Setup.log"
   !define SETUP_MUTEX "VibeUsage.Setup"
+  !define IDENTIFIER "ai.vibecafe.vibe-usage.windows"
 !else if "${KIND}" == "external-test"
   !define LOGNAME "VibeUsage-Test-Setup.log"
   !define SETUP_MUTEX "VibeUsage.Test.Setup"
+  !define IDENTIFIER "ai.vibecafe.vibe-usage.windows.external-test"
 !else
   !error "KIND is release or external-test"
 !endif
@@ -120,6 +125,8 @@ Var VuCarryFh
 Var VuMoved
 Var VuTry
 Var VuReboot
+Var VuDeleteData
+Var VuDeleteDataBox
 
 !define VU_LOG "!insertmacro VU_LOG"
 !macro VU_LOG _text
@@ -154,6 +161,10 @@ Var VuReboot
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION VU_DesktopShortcut
 !insertmacro MUI_PAGE_FINISH
 
+; As the Tauri uninstaller: a box on the confirm page, unticked, to delete
+; the app's settings and local data too (never in a silent uninstall).
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.VU_ConfirmShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.VU_ConfirmLeave
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
@@ -186,6 +197,8 @@ LangString VU_ANOTHER ${LANG_SIMPCHINESE} "另一个 $(^NameDA) 安装程序正�
 LangString VU_ANOTHER ${LANG_ENGLISH} "Another $(^NameDA) setup is running."
 LangString VU_DESKTOP_SHORTCUT ${LANG_SIMPCHINESE} "创建桌面快捷方式"
 LangString VU_DESKTOP_SHORTCUT ${LANG_ENGLISH} "Create a desktop shortcut"
+LangString VU_DELETE_DATA ${LANG_SIMPCHINESE} "同时删除设置和本地数据"
+LangString VU_DELETE_DATA ${LANG_ENGLISH} "Also delete settings and local data"
 
 VIProductVersion "${VERSION}.0"
 VIFileVersion "${VERSION}.0"
@@ -933,8 +946,27 @@ FunctionEnd
 Function un.onInit
   SetShellVarContext current
   InitPluginsDir
+  StrCpy $VuDeleteData 0
   Call un.VU_OpenLog
   ${VU_LOG} "${PRODUCT} ${VERSION} uninstall from $INSTDIR"
+FunctionEnd
+
+; The checkbox goes under the folder field of the confirm page, placed in
+; dialog units so it scales with the page.
+Function un.VU_ConfirmShow
+  FindWindow $1 "#32770" "" $HWNDPARENT
+  System::Call '*(i 0, i 70, i 300, i 12) p .r2'
+  System::Call 'user32::MapDialogRect(p r1, p r2)'
+  System::Call '*$2(i .r3, i .r4, i .r5, i .r6)'
+  System::Free $2
+  System::Call 'user32::CreateWindowExW(i 0, w "BUTTON", w "$(VU_DELETE_DATA)", i 0x50010003, i r3, i r4, i r5, i r6, p r1, p 0, p 0, p 0) p .r0'
+  StrCpy $VuDeleteDataBox $0
+  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $0
+  SendMessage $VuDeleteDataBox ${WM_SETFONT} $0 1
+FunctionEnd
+
+Function un.VU_ConfirmLeave
+  SendMessage $VuDeleteDataBox ${BM_GETCHECK} 0 0 $VuDeleteData
 FunctionEnd
 
 ; A Run value named $5 is removed only when it starts this installation's
@@ -1033,6 +1065,11 @@ Section "Uninstall"
 
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$DESKTOP\${PRODUCT}.lnk"
+  ${If} $VuDeleteData = 1
+    RMDir /r "$APPDATA\${IDENTIFIER}"
+    RMDir /r "$LOCALAPPDATA\${IDENTIFIER}"
+    ${VU_LOG} "deleted the app's settings and local data"
+  ${EndIf}
   DeleteRegKey HKCU "${UNINSTKEY}"
   DeleteRegKey HKCU "${MANUPRODUCTKEY}"
   DeleteRegKey /ifempty HKCU "Software\${MANUFACTURER}"
