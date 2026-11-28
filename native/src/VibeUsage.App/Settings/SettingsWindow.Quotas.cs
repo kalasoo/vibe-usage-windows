@@ -438,9 +438,9 @@ internal sealed partial class SettingsWindow
                 spin.Margin = new Thickness(0, 3, 0, 0);
                 waiting.Children.Add(spin);
                 var text = Wrapping(row.Text ?? "", 13, Theme.Text, lineSpacing: 2);
+                AutomationProperties.SetLiveSetting(text, AutomationLiveSetting.Polite);
                 Grid.SetColumn(text, 1);
                 waiting.Children.Add(text);
-                AutomationProperties.SetLiveSetting(waiting, AutomationLiveSetting.Polite);
                 state = waiting;
                 break;
             }
@@ -493,7 +493,15 @@ internal sealed partial class SettingsWindow
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close,
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            try
+            {
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            }
+            catch (Exception ex)
+            {
+                ShellLog.Write($"settings: cursor dialog {ex.GetType().Name}");
+                return;
+            }
         }
         model.CursorAct(kind);
     }

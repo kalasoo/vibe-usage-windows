@@ -85,7 +85,6 @@ internal sealed partial class SettingsWindow
         right.Children.Add(Icons.Spinner(12));
         right.Children.Add(Caption("等浏览器里确认…"));
         g.Children.Add(right);
-        AutomationProperties.SetName(g, "验证码 " + code + "，等浏览器里确认");
         return g;
     }
 
@@ -109,11 +108,10 @@ internal sealed partial class SettingsWindow
         tb.TextTrimming = TextTrimming.CharacterEllipsis;
         tb.MaxWidth = 300;
         ToolTipService.SetToolTip(tb, line.Text);
+        AutomationProperties.SetLiveSetting(tb, AutomationLiveSetting.Polite);
         group.Children.Add(TextLine(tb, (small ? 11 : 13, Face.Text), (11, Face.Mono)));
-        AutomationProperties.SetName(group, "同步，" + line.Text);
-        AutomationProperties.SetLiveSetting(group, AutomationLiveSetting.Polite);
         right.Add(group);
-        return Row(false, Label("同步"), right);
+        return Row(false, Label("同步"), right.ToArray());
     }
 
     /// <summary>The last ten syncs as thin bars, oldest first: a success in the panel's warm white, a failure red; the newest stronger.</summary>
@@ -133,9 +131,11 @@ internal sealed partial class SettingsWindow
                 Opacity = bars[i] ? (newest ? 0.9 : 0.42) : 1,
             });
         }
-        ToolTipService.SetToolTip(row, $"最近 {bars.Length} 次同步");
-        AutomationProperties.SetName(row, $"最近 {bars.Length} 次同步，失败 {bars.Count(b => !b)} 次");
-        return row;
+        // A panel has no Narrator node of its own: a non-focusable content control carries the name.
+        var holder = new ContentControl { Content = row, IsTabStop = false, VerticalAlignment = VerticalAlignment.Center };
+        ToolTipService.SetToolTip(holder, $"最近 {bars.Length} 次同步");
+        AutomationProperties.SetName(holder, $"最近 {bars.Length} 次同步，失败 {bars.Count(b => !b)} 次");
+        return holder;
     }
 
     /// <summary>「重置…」 asks first, like the Mac system alert.</summary>
@@ -152,7 +152,17 @@ internal sealed partial class SettingsWindow
             DefaultButton = ContentDialogButton.Close,
         };
         ShellLog.Write("settings: reset asked");
-        var answer = await dialog.ShowAsync();
+        ContentDialogResult answer;
+        try
+        {
+            answer = await dialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            // Another dialog is already up (a double click).
+            ShellLog.Write($"settings: reset dialog {ex.GetType().Name}");
+            return;
+        }
         ShellLog.Write($"settings: reset {(answer == ContentDialogResult.Primary ? "confirmed" : "cancelled")}");
         if (answer == ContentDialogResult.Primary) model.ResetConfig();
     }
@@ -193,7 +203,7 @@ internal sealed partial class SettingsWindow
             right.Add(spin);
         }
         right.Add(RoundButton(true, "root-add-" + source, $"给 {name} 添加目录…", () => AddRoot(source), !model.RootsBusy, "添加目录…"));
-        group.Children.Add(Row(first, left, right, spacing: 0));
+        group.Children.Add(Row(first, left, right.ToArray(), spacing: 0));
         var paths = model.RootsOf(source);
         if (paths.Length > 0)
         {
@@ -269,9 +279,7 @@ internal sealed partial class SettingsWindow
         ver.HorizontalAlignment = HorizontalAlignment.Center;
         ver.Margin = new Thickness(0, 2, 0, 0);
         identity.Children.Add(ver);
-        var identityCard = Card(identity);
-        AutomationProperties.SetName(identityCard, "Vibe Usage 版本 " + version);
-        page.Children.Add(identityCard);
+        page.Children.Add(Card(identity));
 
         page.Children.Add(SectionTitle("更新"));
         page.Children.Add(Card(UpdateRows(version)));
@@ -316,9 +324,7 @@ internal sealed partial class SettingsWindow
                     model.InstallUpdate, enabled: !installing, name: "安装更新 " + offer.Version));
             }
         }
-        var label = RowLabel("版本 " + version, message, captionBrush);
-        if (message != null) AutomationProperties.SetLiveSetting(label, AutomationLiveSetting.Polite);
-        rows.Children.Add(Row(true, label, right, tall: message != null));
+        rows.Children.Add(Row(true, RowLabel("版本 " + version, message, captionBrush), right.ToArray(), tall: message != null));
         return rows;
     }
 

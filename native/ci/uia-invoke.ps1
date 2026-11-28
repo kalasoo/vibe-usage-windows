@@ -17,15 +17,16 @@ $window = New-Object System.Windows.Automation.AndCondition(
     (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $ProcessId)),
     (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $WindowName)))
 $named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $Name)
+# A label and its button can share a name: act on the first element that is a control.
+$found = $false
 foreach ($w in $A::RootElement.FindAll($scope::Children, $window)) {
-    $e = $w.FindFirst($scope::Descendants, $named)
-    if (-not $e) { continue }
-    $pattern = $null
-    if ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $pattern.Select(); 'selected'; exit 0 }
-    if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke(); 'invoked'; exit 0 }
-    if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $pattern.Toggle(); 'toggled'; exit 0 }
-    'no pattern'
-    exit 1
+    foreach ($e in $w.FindAll($scope::Descendants, $named)) {
+        $found = $true
+        $pattern = $null
+        if ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $pattern.Select(); 'selected'; exit 0 }
+        if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke(); 'invoked'; exit 0 }
+        if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $pattern.Toggle(); 'toggled'; exit 0 }
+    }
 }
-'not found'
+if ($found) { 'no pattern' } else { 'not found' }
 exit 1

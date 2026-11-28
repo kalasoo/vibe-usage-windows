@@ -81,7 +81,6 @@ internal sealed partial class SettingsWindow : Window
         sidebarFooter.Margin = new Thickness(8, 0, 8, 0);
         Grid.SetRow(sidebarFooter, 1);
         sidebar.Children.Add(sidebarFooter);
-        AutomationProperties.SetName(sidebarItems, "设置页面");
         root.Children.Add(sidebar);
 
         var line = new Rectangle { Fill = Theme.Rule, IsHitTestVisible = false };

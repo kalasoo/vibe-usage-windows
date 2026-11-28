@@ -79,7 +79,7 @@ internal sealed partial class SettingsWindow
     private static StackPanel Rows() => new();
 
     /// <summary>One card row: <paramref name="left"/> at the start, the controls at the end (Mac <c>SettingsRow</c>).</summary>
-    private static Grid Row(bool first, UIElement left, IEnumerable<UIElement> right, bool tall = false, double spacing = 10)
+    private static Grid Row(bool first, UIElement left, UIElement[] right, bool tall = false, double spacing = 10)
     {
         var slot = new Grid { MinHeight = (tall ? 48 : 36) + 1 };
         if (!first) slot.Children.Add(Theme.RuleLine());
@@ -103,6 +103,8 @@ internal sealed partial class SettingsWindow
         var stack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         stack.Children.Add(Label(title));
         var c = Wrapping(caption, 11, captionBrush ?? Theme.Secondary);
+        // A caption is a result or an error that just appeared: Narrator says it.
+        AutomationProperties.SetLiveSetting(c, AutomationLiveSetting.Polite);
         stack.Children.Add(c);
         return stack;
     }
@@ -132,7 +134,7 @@ internal sealed partial class SettingsWindow
             t.VerticalAlignment = VerticalAlignment.Center;
             g.Children.Add(t);
         }
-        AutomationProperties.SetHeadingLevel(g, AutomationHeadingLevel.Level1);
+        AutomationProperties.SetHeadingLevel(tb, AutomationHeadingLevel.Level1);
         return g;
     }
 

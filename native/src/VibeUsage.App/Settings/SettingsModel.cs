@@ -159,7 +159,6 @@ internal sealed class SettingsModel : IDisposable
     public async void Shown(SettingsDestination destination)
     {
         Visible = true;
-        await StartAsync();
         if (destination is SettingsDestination.Quotas q)
         {
             Page = SettingsPage.Quotas;
@@ -170,6 +169,7 @@ internal sealed class SettingsModel : IDisposable
         _ = app.ReloadStatusAsync();
         Load(Page);
         Changed?.Invoke();
+        await StartAsync();
     }
 
     /// <summary>

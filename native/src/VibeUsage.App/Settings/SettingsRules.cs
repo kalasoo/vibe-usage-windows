@@ -45,7 +45,7 @@ public enum CursorPhase { SignedOut, Waiting, SignedIn, Expired }
 /// on the right (Mac <c>CursorLoginBlock</c>, words from the Tauri
 /// <c>lib/cursorLogin.ts</c>, the same as macOS character for character).
 /// </summary>
-public sealed record CursorRow(CursorPhase Phase, string? Text, IReadOnlyList<CursorAction> Actions, string? Error);
+public sealed record CursorRow(CursorPhase Phase, string? Text, CursorAction[] Actions, string? Error);
 
 /// <summary>The 数据同步 page's 同步 line (Mac <c>SettingsSyncSummary.Line</c>).</summary>
 public sealed record SyncLine(StatusKind? Kind, string Text, bool Spinning = false);
