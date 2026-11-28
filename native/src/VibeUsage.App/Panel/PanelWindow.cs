@@ -98,6 +98,12 @@ internal sealed partial class PanelWindow : Window
         // Above every card and the scroller: the allowance tooltip and the dragged round button.
         Grid.SetRowSpan(overlay, 4);
         root.Children.Add(overlay);
+        // The filter menu and the details' 「其余 N 个」 list, which take clicks.
+        Grid.SetRowSpan(popups, 4);
+        popups.Children.Add(remainderLayer);
+        popups.Children.Add(menuLayer);
+        root.Children.Add(popups);
+        root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => DismissRemainder(e.GetCurrentPoint(root).Position)), true);
         Content = root;
 
         root.KeyDown += OnKeyDown;
@@ -107,6 +113,8 @@ internal sealed partial class PanelWindow : Window
         scroller.ViewChanged += (_, e) =>
         {
             if (tooltip != null) PlaceTooltip();
+            if (openRemainder != null) RenderRemainder();
+            HideUsageFloat();
             if (!e.IsIntermediate && scroller.VerticalOffset > 0) Note("scroll", $"offset={scroller.VerticalOffset:0}");
         };
         root.SizeChanged += (_, _) => { if (tooltip != null) PlaceTooltip(); };
@@ -135,6 +143,7 @@ internal sealed partial class PanelWindow : Window
         Win32.SetDwmInt(Hwnd, Win32.DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
         Win32.SetDwmInt(Hwnd, Win32.DWMWA_BORDER_COLOR, Theme.BorderColorRef);
 
+        ApplyUsageScene();
         model.Changed += Render;
         Render();
     }
@@ -185,6 +194,22 @@ internal sealed partial class PanelWindow : Window
                 hoveredOverviewRow = scene.HoveredOverviewRow;
                 hoveredDetailRow = scene.HoveredDetailRow;
                 quotaExpanded = scene.Expanded;
+                model.Panel.Hero = scene.Hero;
+                hoveredSlot = scene.HoveredSlot;
+                heroHovered = scene.HeroHovered;
+                activityHovered = scene.ActivityHovered;
+                if (scene.DetailsExpanded) model.Panel.DetailsExpanded = true;
+                foreach (var card in scene.CostCards) model.Panel[card] = VibeUsage.Display.Metric.Cost;
+                openRemainder = scene.OpenRemainder;
+                if (scene.MenuOpen)
+                {
+                    model.Panel.FilterMenuOpen = true;
+                    submenu = scene.Submenu;
+                    if (scene.Submenu == "time" && model.Panel.Range.Period != VibeUsage.Display.Period.Custom) customDraft = null;
+                    foreach (var family in scene.ExpandedFamilies) expandedFamilies.Add(family);
+                }
+                pendingSwitch = scene.SwitchTo;
+                scrollEnd |= scene.DetailsExpanded;
             }
         }
         Render();
@@ -202,14 +227,22 @@ internal sealed partial class PanelWindow : Window
         HideTooltip();
     }
 
-    /// <summary>「N 分钟前同步」 and the quota pace move on while the panel is up (Mac: TimelineView every 30 s).</summary>
+    /// <summary>
+    /// 「N 分钟前同步」 and the quota pace move on while the panel is up (Mac:
+    /// TimelineView every 30 s); past midnight the model reads the selected period again once.
+    /// </summary>
     private void StartClock()
     {
         if (clock == null)
         {
             clock = DispatcherQueue.CreateTimer();
             clock.Interval = TimeSpan.FromSeconds(30);
-            clock.Tick += (_, _) => Render();
+            // Not while the filter menu is open: a redraw would rebuild a date the user is typing.
+            clock.Tick += (_, _) =>
+            {
+                model.PanelClockTick();
+                if (!model.Panel.FilterMenuOpen) Render();
+            };
         }
         clock.Start();
     }
@@ -273,7 +306,47 @@ internal sealed partial class PanelWindow : Window
     {
         if (e.Key != VirtualKey.Escape) return;
         e.Handled = true;
+        // The first Esc closes only the filter menu.
+        if (model.Panel.FilterMenuOpen)
+        {
+            CloseMenu();
+            return;
+        }
         CloseRequested?.Invoke("esc");
+    }
+
+    private VibeUsage.Display.Period? pendingSwitch;
+
+    /// <summary>
+    /// CI scenes on the fake backend, before the first open: the period (a
+    /// custom one is the fixture's range), the filters and the units, which
+    /// last for the session.
+    /// </summary>
+    private void ApplyUsageScene()
+    {
+        if (!options.FakeBackend || DemoScenes.Find(options.Demo) is not { } scene || model.Demo is not { } demo) return;
+        model.Panel.Range = scene.Period == VibeUsage.Display.Period.Custom
+            ? demo.Usage.CustomRange(scene.SingleCustomDay)
+            : new VibeUsage.Display.UsageRange(scene.Period);
+        model.Panel.Filters = new(scene.FilterSources, scene.FilterModels, scene.FilterHosts);
+        if (scene.Cny)
+        {
+            model.Panel.Hero = VibeUsage.Display.Hero.Cost;
+            model.Panel.ToggleHeroUnit();
+        }
+        if (scene.ChineseTokens)
+        {
+            model.Panel.Hero = VibeUsage.Display.Hero.Token;
+            model.Panel.ToggleHeroUnit();
+        }
+    }
+
+    /// <summary>134r: once the first period's figures are in, pick the scene's next period (whose read does not answer).</summary>
+    private void ApplyPendingSwitch()
+    {
+        if (pendingSwitch is not { } next || model.Figures(model.Now).State != VibeUsage.Display.FiguresState.Current) return;
+        pendingSwitch = null;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => model.SelectPeriod(new VibeUsage.Display.UsageRange(next)));
     }
 
     /// <summary>Logs the first hover, tooltip and scroll of each open (the CI checks them on the non-activated panel).</summary>

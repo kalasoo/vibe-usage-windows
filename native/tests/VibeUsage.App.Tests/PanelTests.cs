@@ -90,8 +90,12 @@ public class DemoDataTests
         var backend = DemoBackend.Create(scenario, new SynchronizationContext());
         var settings = await backend.GetSettingsAsync();
         var quotas = await backend.GetCachedRateLimitsAsync();
-        var usage = await backend.CachedUsageAsync();
-        return (backend, settings, quotas, usage!);
+        // Nothing cached at start: the panel reads the selected period on its first open.
+        Assert.Null(await backend.CachedUsageAsync());
+        var now = DemoBackend.Find(backend)!.Now;
+        var query = UsageQueries.For(UsageRange.Today, now, TimeZoneInfo.Local);
+        var usage = new UsageSnapshot(query, await backend.FetchUsageAsync(query));
+        return (backend, settings, quotas, usage);
     }
 
     [Fact]
@@ -103,7 +107,7 @@ public class DemoDataTests
             settings.SelectedQuotaProductIds);
         var snapshots = quotas.Snapshots.Select(DisplayMapping.Quota).ToArray();
         var enabled = settings.SelectedQuotaProductIds.Select(DisplayMapping.Provider).ToArray();
-        var display = new QuotaPanelDisplay(snapshots, enabled, null, DateTimeOffset.Now);
+        var display = new QuotaPanelDisplay(snapshots, enabled, null, DemoBackend.Find(backend)!.Now);
         Assert.Equal(4, display.Overview.Total);
         Assert.Equal((1, 1), (display.Overview.NearlyEmpty, display.Overview.Fast));
         Assert.Equal(["超额 17%", "超额 8%", "进度正常", "余量 17%"], display.Overview.Rows.Select(r => r.Comment ?? "").ToArray());
@@ -119,7 +123,7 @@ public class DemoDataTests
         var (backend, settings, quotas, _) = await Load(DemoScenario.Single);
         using var _b = backend;
         var display = new QuotaPanelDisplay(quotas.Snapshots.Select(DisplayMapping.Quota).ToArray(),
-            settings.SelectedQuotaProductIds.Select(DisplayMapping.Provider).ToArray(), null, DateTimeOffset.Now);
+            settings.SelectedQuotaProductIds.Select(DisplayMapping.Provider).ToArray(), null, DemoBackend.Find(backend)!.Now);
         Assert.Empty(display.Buttons);
         Assert.Equal(DisplayProvider.ClaudeCode, display.Detail?.Provider);
     }
@@ -129,7 +133,8 @@ public class DemoDataTests
     {
         var (backend, _, _, usage) = await Load(DemoScenario.Subscriptions);
         using var _b = backend;
-        var snapshot = new UsageDisplaySnapshot(DisplayMapping.Buckets(usage.Data), UsageRange.Today, DateTimeOffset.Now, TimeZoneInfo.Local);
+        var now = DemoBackend.Find(backend)!.Now;
+        var snapshot = new UsageDisplaySnapshot(DisplayMapping.Buckets(usage.Data), UsageRange.Today, now, TimeZoneInfo.Local);
         Assert.Equal("$41.20", RecentUsageNumber.Cost(snapshot.Total.Cost));
         Assert.Equal("65.5M", RecentUsageNumber.Tokens(snapshot.Total.TotalTokens));
         Assert.Equal(3, snapshot.Ranking(Dimension.Tool, Metric.Tokens).Top.Count);

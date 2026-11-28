@@ -44,6 +44,42 @@ public sealed record DemoScene(string Id, string Title)
     public string? HoveredDetailRow { get; init; }
     /// <summary>「另有 N 项」 unfolded.</summary>
     public bool Expanded { get; init; }
+
+    // -- 近期消耗 and 展开详情 (#96) ----------------------------------------------------------
+
+    public DemoUsageSet Usage { get; init; } = DemoUsageSet.Recent;
+    /// <summary>The selected period; a custom one is the fixture's range (or its single day).</summary>
+    public Period Period { get; init; } = Period.Today;
+    public bool SingleCustomDay { get; init; }
+    public Hero Hero { get; init; } = Hero.Cost;
+    public bool Cny { get; init; }
+    public bool ChineseTokens { get; init; }
+    public string[] FilterSources { get; init; } = [];
+    /// <summary>Model filter by display name (the server's names).</summary>
+    public string[] FilterModels { get; init; } = [];
+    public string[] FilterHosts { get; init; } = [];
+    public int? HoveredSlot { get; init; }
+    public bool HeroHovered { get; init; }
+    public bool ActivityHovered { get; init; }
+    /// <summary>The filter menu open (with this submenu: 时间 / 终端 / 工具 / 模型).</summary>
+    public bool MenuOpen { get; init; }
+    public string? Submenu { get; init; }
+    public string[] ExpandedFamilies { get; init; } = [];
+    /// <summary>The first usage read never answers (134q).</summary>
+    public bool UsageHangs { get; init; }
+    /// <summary>The usage read fails.</summary>
+    public bool UsageFails { get; init; }
+    /// <summary>After the first read, the user picks this period, whose read does not answer (134r).</summary>
+    public Period? SwitchTo { get; init; }
+    public bool ActivityFails { get; init; }
+    /// <summary>Active time is read again for a subscription's tool and has not answered.</summary>
+    public bool ActivityLoadsForSubscription { get; init; }
+    public bool PeakAtMidnight { get; init; }
+    public bool EmptyUsage { get; init; }
+    public bool DetailsExpanded { get; init; }
+    public Dimension[] CostCards { get; init; } = [];
+    public Dimension? OpenRemainder { get; init; }
+    public double Spend { get; init; }
 }
 
 public static class DemoScenes
@@ -81,7 +117,71 @@ public static class DemoScenes
         _ => Provider.Antigravity,
     };
 
-    public static readonly DemoScene[] All =
+    public static readonly DemoScene[] All = [.. Quota(), .. Usage()];
+
+    /// <summary>近期消耗 (134) and 展开详情 (135), as the Mac renderer draws them.</summary>
+    private static DemoScene[] Usage()
+    {
+        string[] codex = ["codex"];
+        return
+        [
+            new("134a", "平时：今天"),
+            new("134b", "鼠标停在曲线上") { HoveredSlot = 2 },
+            new("134c", "24H：鼠标停在昨晚") { Period = Period.RollingDay, HoveredSlot = 6 },
+            new("134d", "7D：一天一个点") { Period = Period.SevenDays },
+            new("134e", "筛选菜单：四行") { MenuOpen = true },
+            new("134f", "工具那一行，选了 Codex") { Period = Period.SevenDays, FilterSources = codex, MenuOpen = true, Submenu = "tool" },
+            new("134g", "选好以后：7D、Codex") { Period = Period.SevenDays, FilterSources = codex },
+            new("134h", "自定义日期") { Period = Period.Custom, MenuOpen = true, Submenu = "time" },
+            new("134i", "自定义日期选好以后") { Period = Period.Custom },
+            new("134j", "工具多选：Codex +1") { FilterSources = ["codex", "cursor"], MenuOpen = true, Submenu = "tool" },
+            new("134k", "模型按家族分组") { FilterModels = ["Opus 5.5", "Sonnet 5.5"], MenuOpen = true, Submenu = "model", ExpandedFamilies = ["claude"] },
+            new("134l", "Token 当大数字，悬停看细分") { Hero = Hero.Token, HoveredSlot = 5 },
+            new("134m", "活跃当大数字") { Hero = Hero.ActiveTime },
+            new("134n", "费用换成人民币") { Cny = true },
+            new("134o", "Token 换成万、亿") { Hero = Hero.Token, ChineseTokens = true },
+            new("134p", "鼠标停在大数字上") { HeroHovered = true },
+            new("134q", "第一次打开，还没读出来") { UsageHangs = true },
+            new("134r", "换了周期，旧的变淡") { SwitchTo = Period.SevenDays },
+            new("134s", "这段时间没有用量") { EmptyUsage = true },
+            new("134s-subscription", "点进 Cursor：这 7 天没有用量") { Period = Period.SevenDays, EmptyUsage = true, Selected = Provider.Cursor },
+            new("134-active-hover", "活跃当大数字，悬停看 AI 工时") { Hero = Hero.ActiveTime, HoveredSlot = 1 },
+            new("134-active-row", "悬停小数字「活跃」") { ActivityHovered = true },
+            new("134-active-hero-hover", "活跃当大数字，悬停大数字") { Hero = Hero.ActiveTime, HeroHovered = true },
+            new("134-90d", "90D：按周") { Period = Period.NinetyDays },
+            new("134-30d", "30D") { Period = Period.ThirtyDays, Hero = Hero.Token },
+            new("134-30d-hover", "30D 费用：悬停第 3 天，小块不盖峰值标签") { Period = Period.ThirtyDays, HoveredSlot = 2 },
+            new("134-locked", "点进 Codex：工具一行锁定") { MenuOpen = true, Selected = Provider.Codex },
+            new("134-custom-day", "自定义只选一天：按小时，活跃曲线") { Period = Period.Custom, SingleCustomDay = true, Hero = Hero.ActiveTime, HoveredSlot = 15 },
+            new("134-unavailable", "读取失败：数字写「—」，不画曲线") { UsageFails = true },
+            new("134-active-missing", "活跃当大数字，活跃时长没读到：不印峰值") { Hero = Hero.ActiveTime, ActivityFails = true },
+            new("134-subscription-active-row", "点进 Codex：活跃小数字读取中") { Selected = Provider.Codex, ActivityLoadsForSubscription = true },
+            new("134-subscription-active-hero", "点进 Codex：活跃大数字读取中") { Selected = Provider.Codex, ActivityLoadsForSubscription = true, Hero = Hero.ActiveTime },
+            new("134-peak-left", "峰值在最左边：今天 0 点最贵，标签不压曲线") { PeakAtMidnight = true },
+            new("134-peak-left-hover", "峰值在最左边，鼠标停在峰值上") { PeakAtMidnight = true, HoveredSlot = 0 },
+            new("134-chips", "条件很多时标题那一行；所选模型没用量时活跃照画") { Period = Period.Custom, Hero = Hero.ActiveTime, FilterSources = ["codex", "cursor"], FilterModels = ["Opus 5.5"], FilterHosts = ["Hogans-MacBook-Pro"] },
+
+            new("135a", "展开详情：今天，四张卡，都按 Token") { Usage = DemoUsageSet.Today, DetailsExpanded = true },
+            new("135b", "周期 7D、工具 Codex，再展开：只算 Codex 这 7 天") { Usage = DemoUsageSet.Week, Period = Period.SevenDays, FilterSources = codex, DetailsExpanded = true },
+            new("135c", "模型分布换成费用：按钱排名次") { Usage = DemoUsageSet.Today, DetailsExpanded = true, CostCards = [Dimension.Model] },
+            new("135c-all", "三个分布都按费用") { Usage = DemoUsageSet.Today, DetailsExpanded = true, CostCards = [Dimension.Model, Dimension.Terminal, Dimension.Tool] },
+            new("135-cost-large", "花了 $71,711.27：环中心和近期消耗都写 $71711") { Usage = DemoUsageSet.Spend, Spend = 71_711.27, DetailsExpanded = true, CostCards = [Dimension.Model, Dimension.Terminal, Dimension.Tool] },
+            new("135e", "名字太长：中间省略") { Usage = DemoUsageSet.LongNames, DetailsExpanded = true },
+            new("135-selected", "点进 Claude：四张卡只算 Claude Code") { Usage = DemoUsageSet.Today, Selected = Provider.ClaudeCode, DetailsExpanded = true },
+            new("135-single", "只有一个订阅：四张卡仍是全部用量") { Usage = DemoUsageSet.Today, Subscriptions = ["claudeCode"], DetailsExpanded = true },
+            new("135-filter", "终端筛选 Mac-Studio") { Usage = DemoUsageSet.Today, FilterHosts = ["Mac-Studio"], DetailsExpanded = true },
+            new("135-filter-empty", "筛选后没有用量") { Usage = DemoUsageSet.Today, FilterHosts = ["Mac-mini"], DetailsExpanded = true },
+            new("135-empty", "这段时间没有用量") { Usage = DemoUsageSet.None, DetailsExpanded = true },
+            new("135-loading", "第一次打开，用量还没读出来") { Usage = DemoUsageSet.Today, UsageHangs = true, DetailsExpanded = true },
+            new("135-unavailable", "读取失败：写「—」，不写 0") { Usage = DemoUsageSet.Today, UsageFails = true, DetailsExpanded = true },
+            new("135-many", "模型、工具很多：前三名加其余") { Usage = DemoUsageSet.Many, DetailsExpanded = true },
+            new("135d", "其余 N 个：列表在行下面") { Usage = DemoUsageSet.Today, DetailsExpanded = true, OpenRemainder = Dimension.Model },
+            new("135d-up", "工具的其余：下面放不下时开在上面") { Usage = DemoUsageSet.Many, DetailsExpanded = true, OpenRemainder = Dimension.Tool },
+            new("135d-scroll", "模型的其余很长：列表滚动") { Usage = DemoUsageSet.Many, DetailsExpanded = true, OpenRemainder = Dimension.Model },
+        ];
+    }
+
+    private static DemoScene[] Quota() =>
     [
         // 订阅配额 (Mac #109), one scene per drawing of 131–133.
         new("131a", "概览：4 个订阅，两家要留意"),

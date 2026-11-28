@@ -120,7 +120,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 
 ## 原生外壳（开发中，#92）
 
-`native/src/VibeUsage.App` 是 WinUI 3 外壳，长相照 Mac 新版面板，操作习惯照 Windows。外框和订阅配额卡（#95）按 `vibe-usage-app@7645d44` 核对；近期消耗和展开详情在 #96 照 Mac 补齐，之前先用假后端和展示库的数据画占位。
+`native/src/VibeUsage.App` 是 WinUI 3 外壳，长相照 Mac 新版面板，操作习惯照 Windows。外框、订阅配额卡（#95）、近期消耗和展开详情（#96 界面部分）按 `vibe-usage-app@7645d44` 核对。
 
 | Mac 新版 | 原生外壳 |
 |---|---|
@@ -129,6 +129,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 | `ModernHeaderBar`、`ModernSubscriptionRow`、`ModernFooterBar`、`ModernSyncLabel` | `Panel/PanelContent.cs` 的 `Header`、`SubscriptionRow`、`Footer`，同步文字由 `Panel/SyncLabel.cs` 按 Mac 规则生成 |
 | `ModernCard` | `CardFrame`：20 DIP 标题行（右边可放一个按钮）、正文在下方 8 DIP，卡片表面照 `ModernCardBackground` |
 | `ModernQuotaCard`（概览、一家、空态）、`ModernQuotaGauges`（概览条、双环、圆钮面、额度提示）、`ModernSubscriptionButtons`（圆钮、拖动排序）、`ModernRefreshQuotasButton` | `Panel/QuotaCard.cs`、`Panel/QuotaGauges.cs`：尺寸、行距、字号和画法照抄；排序、告警、评语、中心取值、各状态文案全部取自展示库 `QuotaPanelDisplay`，界面层不另算。拖动排序写设置的 `quotaProductOrder`。CI 的 `--test-demo=<场景编号>` 用 Mac `PanelSnapshotTests` 的同一批场景和样例数（`State/DemoScenes.cs`），截图可以和 Mac 离屏渲染并排对照 |
+| `ModernRecentUsage`（近期消耗：大数字和小数字、曲线、悬停、读取中灰块、换周期变淡、「—」、「暂无数据」）、`ModernUsageFilters`（标题行胶囊、筛选菜单、自定义日期）、`ModernDetailsCards`（四张分布卡、72 刻度环、「其余 N 个」列表） | `Panel/RecentUsage.cs`、`Panel/UsageMenu.cs`、`Panel/DetailsCards.cs`：尺寸、字号和画法照抄；数字、曲线点、刻度和坐标、悬停内容、排名、份额、格式、筛选胶囊和模型家族全部取自展示库（`UsageDisplaySnapshot`、`RecentUsageChart`、`UsageFiguresKeeper` 等）。读取只用后端已有命令：每次打开只发 `panel_opened` 读所选周期（后端复用一分钟内的结果时不发事件，外壳再取后端的本地副本 `cached_usage`），用户换周期时读那个周期（`fetch_usage`，后端记住这个周期，一分钟内的结果直接复用），面板开着跨过午夜时重读一次所选周期（照 Mac `calendarDayDidChange`）。打开时先核对账号（`get_app_status`，本地），核对完之前卡片画加载块；换账号或服务器时清掉终端筛选。CI 场景 134、135 用 Mac 同编号和同一组样例数（`State/DemoUsage.cs`，时钟固定在今天 15:42） |
 | `AppState.panelWillOpen` | 每次真正打开时 `UsagePanelState.PanelDidOpen()`：回到概览、费用、收起；预热不算打开，也不触发读取 |
 | `MenuBarController`（菜单栏面板的开合） | `Shell/FlyoutController.cs`、`Shell/TrayIcon.cs`，行为照 Windows，见下 |
 
@@ -144,6 +145,9 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 8. 额度行可以用键盘聚焦（讲述人读作文本，例如「7d 剩余 79%，够用到重置，4天后重置」），聚焦时也挂出提示；Mac 只有悬停。圆钮和齿轮的提示是 Windows 自己的提示框。
 9. Claude 读的是桌面端记录时，来源说明下多一行「记录时间」（Windows 原有规则）；组织策略关掉 Claude Code 非必要流量时，Windows 照常显示桌面端记录、不写策略原因，因为 Windows 后端只在没有桌面端记录时报这个原因。
 10. Mac 的 Claude「额外」行来自按量付费的花费，Windows 后端没有这个字段；CI 的 132k / 132l 场景用按需额度（`on-demand`）的数据形状画出同一行。
+11. 活跃时长和 AI 工时：Windows 后端还不能读（#96 后端部分，改变联网时机，待审批），真后端下这两行写「—」，活跃时长当大数字时点不动（和 Mac 读不到时一样）；CI 截图和交互测试用假后端的数。
+12. 不预取其他周期、不按筛选分键缓存（同样待审批）：换周期时旧数字先变淡，等这个周期读回来；Mac 预取过的周期是直接切换。
+13. 自定义日期两栏是文本框（yyyy-MM-dd，↑ ↓ 逐日调整，不晚于今天），Mac 是系统日期栏。面板平时被点击不拿键盘（免得抢走原窗口的输入法），点日期栏时把面板调到前台，才能输入。
 
 外壳自己不联网：工程用禁用接口清单（`BannedSymbols.txt`）挡住 HTTP、套接字、网页控件、远程图片和启动外部程序，打开网页交给后端的 `open_external`。
 

@@ -18,8 +18,9 @@ namespace VibeUsage.App.Panel;
 /// change. The container is final: header (Mac <c>ModernHeaderBar</c>), the
 /// 概览 row (<c>ModernSubscriptionRow</c>), the scrolling cards, the footer
 /// (<c>ModernFooterBar</c>), sizes and type from the Mac theme. The 订阅配额
-/// card is <c>QuotaCard.cs</c> (#95); the 近期消耗 and details bodies are
-/// placeholders fed by the display library until recent usage (#96).
+/// card is <c>QuotaCard.cs</c> (#95); 近期消耗 is <c>RecentUsage.cs</c> with
+/// its filter menu in <c>UsageMenu.cs</c>, and 展开详情 is
+/// <c>DetailsCards.cs</c> (#96).
 ///
 /// Every control is a real <see cref="Button"/> with a Narrator name, so
 /// keyboard focus, Enter/Space and the Windows focus ring work from the start.
@@ -39,19 +40,37 @@ internal sealed partial class PanelWindow
             renderPending = true;
             return;
         }
-        var now = DateTimeOffset.Now;
+        var now = model.Now;
         focusables.Clear();
+        HideUsageFloat();
+        remainderRows.Clear();
+        filterButton = null;
         var quota = model.QuotaDisplay(now);
         headerHost.Children.Clear();
         headerHost.Children.Add(Header());
         rowHost.Children.Clear();
         // One subscription opens straight on it and none has nothing to choose: no 概览 row (132f, 132g).
         rowHost.Children.Add(quota.Buttons.Count > 1 ? SubscriptionRow(quota) : new Grid { Height = 4 });
-        var usage = model.IsConfigured ? model.UsageDisplay(now) : null;
         cards.Children.Clear();
         cards.Children.Add(QuotaCard(quota));
-        cards.Children.Add(UsageCard(usage));
-        if (model.IsConfigured && model.Panel.DetailsExpanded) cards.Children.Add(Details(usage));
+        cards.Children.Add(UsageCard(now));
+        if (model.IsConfigured && model.Panel.DetailsExpanded) cards.Children.Add(Details(now));
+        else if (openRemainder != null)
+        {
+            openRemainder = null;
+            remainderLayer.Children.Clear();
+            remainderList = null;
+        }
+        if (!model.Panel.FilterMenuOpen) menuLayer.Children.Clear();
+        // A new period or filter can leave no 「其余 N 个」 on the card whose list is open: close it.
+        if (openRemainder is { } open && !remainderRows.ContainsKey(open))
+        {
+            ShellLog.Write($"remainder {open} closed (no longer in the ranking)");
+            openRemainder = null;
+            remainderLayer.Children.Clear();
+            remainderList = null;
+        }
+        ApplyPendingSwitch();
         RenderFooter();
         if (tooltip != null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PlaceTooltip);
         else HideTooltip();
@@ -195,136 +214,6 @@ internal sealed partial class PanelWindow
         _ => neutral,
     };
 
-    // 近期消耗 (placeholder body) ----------------------------------------------------------------
-
-    private UIElement UsageCard(UsageDisplaySnapshot? usage)
-    {
-        var column = new Grid { Width = Theme.LeadingColumnWidth, HorizontalAlignment = HorizontalAlignment.Left };
-        if (model.IsConfigured)
-        {
-            if (usage == null)
-            {
-                column.Children.Add(Placed(Placeholder(96, 30), 0, 7));
-            }
-            else
-            {
-                var parts = RecentUsageNumber.Parts(RecentUsageNumber.Cost(usage.Total.Cost));
-                // CSS line-height 1: a 44 DIP box; JetBrains Mono's baseline sits 37.8 DIP down it (Mac RecentUsageBigNumber).
-                column.Children.Add(Theme.AtBaseline(BigNumber(parts), 37.8));
-                column.Children.Add(Placed(Theme.AtBaseline(Theme.T(RecentUsageFigures.Label(Hero.Cost), 11, Face.Text, Wt.Regular, Theme.Secondary),
-                    Theme.BaselineIn(18, (11, Face.Text))), 0, 44));
-                column.Children.Add(Placed(FigureRow("Token", RecentUsageNumber.Tokens(usage.Total.TotalTokens)), 0, Theme.CardBodyHeight - 18));
-            }
-        }
-        return CardFrame("近期消耗", Body(Theme.CardBodyHeight, column));
-    }
-
-    /// <summary>Mac <c>RecentUsageBigNumber</c>: 44 DIP light integer, the symbol and cents at 22.</summary>
-    private static TextBlock BigNumber(IReadOnlyList<NumberPart> parts)
-    {
-        var tb = Theme.Block();
-        foreach (var part in parts)
-        {
-            switch (part.Role)
-            {
-                case NumberRole.Symbol:
-                    tb.Inlines.Add(Theme.R(part.Text, 22, Face.Mono, Wt.Light, Theme.Tertiary));
-                    tb.Inlines.Add(Theme.Gap(1));
-                    break;
-                case NumberRole.Integer:
-                    tb.Inlines.Add(Theme.R(part.Text, 44, Face.Mono, Wt.Light, Theme.Text, -2.64));
-                    break;
-                case NumberRole.Fraction:
-                    tb.Inlines.Add(Theme.R("." + part.Text, 22, Face.Mono, Wt.Light, Theme.Secondary, -1.1));
-                    break;
-                default:
-                    tb.Inlines.Add(Theme.Gap(2));
-                    tb.Inlines.Add(Theme.R(part.Text, 22, Face.Mono, Wt.Light, Theme.Secondary));
-                    break;
-            }
-        }
-        return tb;
-    }
-
-    /// <summary>Mac <c>RecentUsageRowLabel</c>: 11 DIP label in a 36 DIP column, the value at 13 medium.</summary>
-    private static Grid FigureRow(string label, string value)
-    {
-        var row = new Grid { Height = 18 };
-        double baseline = Theme.BaselineIn(18, (11, Face.Text), (13, Face.Mono));
-        row.Children.Add(Theme.AtBaseline(Theme.T(label, 11, Face.Text, Wt.Regular, Theme.Secondary), baseline));
-        var v = Theme.AtBaseline(Theme.T(value, 13, Face.Mono, Wt.Medium, Theme.Text), baseline);
-        v.Margin = new Thickness(46, 0, 0, 0);
-        row.Children.Add(v);
-        return row;
-    }
-
-    private static Border Placeholder(double width, double height) => new()
-    {
-        Width = width,
-        Height = height,
-        CornerRadius = new CornerRadius(3),
-        Background = Theme.Placeholder,
-    };
-
-    // 展开详情 (placeholder bodies) --------------------------------------------------------------
-
-    private static UIElement Details(UsageDisplaySnapshot? usage)
-    {
-        var g = new Grid { ColumnSpacing = Theme.CardSpacing, RowSpacing = Theme.CardSpacing };
-        g.ColumnDefinitions.Add(new ColumnDefinition());
-        g.ColumnDefinitions.Add(new ColumnDefinition());
-        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        (string Title, UsageRanking? Ranking)[] cards =
-        [
-            ("模型分布", usage?.Ranking(Dimension.Model, Metric.Tokens)),
-            ("Token 构成", usage?.TokenComposition),
-            ("终端分布", usage?.Ranking(Dimension.Terminal, Metric.Tokens)),
-            ("工具分布", usage?.Ranking(Dimension.Tool, Metric.Tokens)),
-        ];
-        for (int i = 0; i < cards.Length; i++)
-        {
-            // Mac ModernDetailCard: 252 DIP tall.
-            var card = CardFrame(cards[i].Title, Body(252 - 2 * Theme.CardPadding - 20 - 8, RankingRows(cards[i].Ranking)));
-            Grid.SetRow(card, i / 2);
-            Grid.SetColumn(card, i % 2);
-            g.Children.Add(card);
-        }
-        return g;
-    }
-
-    private static UIElement RankingRows(UsageRanking? ranking)
-    {
-        var stack = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
-        if (ranking == null) return stack;
-        foreach (var row in ranking.Listed)
-        {
-            var line = new Grid { Height = 22 };
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            line.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(RankColor(row.Color)), VerticalAlignment = VerticalAlignment.Center });
-            var name = Theme.T(row.Name, 11, Face.Text, Wt.Regular, Theme.Strong);
-            name.TextTrimming = TextTrimming.CharacterEllipsis;
-            Grid.SetColumn(name, 1);
-            line.Children.Add(name);
-            var value = Theme.T(RecentUsageNumber.Tokens((long)row.Value), 11, Face.Mono, Wt.Regular, Theme.Secondary);
-            Grid.SetColumn(value, 2);
-            line.Children.Add(value);
-            stack.Children.Add(line);
-        }
-        if (ranking.RemainderLabel is { } rest) stack.Children.Add(Theme.Line(Theme.T(rest, 11, Face.Text, Wt.Regular, Theme.Secondary), 22));
-        return stack;
-    }
-
-    private static Windows.UI.Color RankColor(Display.RankColor color) => color switch
-    {
-        Display.RankColor.Blue => Theme.RankBlue,
-        Display.RankColor.Teal => Theme.RankTeal,
-        Display.RankColor.Magenta => Theme.RankMagenta,
-        _ => Theme.RankGray,
-    };
-
     // -- footer (136c–136j) -----------------------------------------------------------------------
 
     private UIElement Footer()
@@ -365,7 +254,7 @@ internal sealed partial class PanelWindow
     /// <summary>「同步用量」: usage only, never quotas (Mac <c>ModernSyncButton</c>). Narrator hears its state change.</summary>
     private Button SyncButton()
     {
-        var label = SyncLabel.Make(model.Sync.Status, model.Sync.Message, model.LastSuccessfulSync, DateTimeOffset.Now);
+        var label = SyncLabel.Make(model.Sync.Status, model.Sync.Message, model.LastSuccessfulSync, model.Now);
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         double baseline = Theme.BaselineIn(18, (11, Face.Mono), (11, Face.Text));
         TextBlock text;

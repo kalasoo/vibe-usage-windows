@@ -105,6 +105,15 @@ internal static class DisplayMapping
     private static DateTimeOffset? Seconds(double? epochSeconds) =>
         epochSeconds is double s ? DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Round(s * 1000)) : null;
 
+    /// <summary>The server's display names for tools and models, and the model families of the filter menu.</summary>
+    public static D.UsageNames? Names(B.UsageNames? names) => names == null ? null : new D.UsageNames
+    {
+        Sources = names.Sources,
+        Models = names.Models,
+        ModelFamilies = names.ModelFamilies,
+        Families = names.Families.Select(f => new D.UsageFamily(f.Key, f.Label)).ToArray(),
+    };
+
     /// <summary>Buckets whose start cannot be read are left out rather than guessed.</summary>
     public static D.UsageBucket[] Buckets(B.UsageData data) => data.Buckets
         .Select(b => DateTimeOffset.TryParse(b.BucketStart, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var start)

@@ -1,9 +1,11 @@
 """Stands in for the VibeCafé server in the chain test (CI only): answers
 GET /api/usage with made-up buckets for today and logs every request (path,
-whether an Authorization header came, which process connected). Binds
+whether an Authorization header came, which process connected). While the
+file given as --fail-usage exists, /api/usage answers 500 instead. Binds
 127.0.0.1 only; the app reaches it as http://vibecafe-fake.test:<port>."""
 import argparse
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -13,6 +15,7 @@ from netlog import Log, owner
 parser = argparse.ArgumentParser()
 parser.add_argument('--port', type=int, default=18080)
 parser.add_argument('--log', required=True)
+parser.add_argument('--fail-usage')
 args = parser.parse_args()
 log = Log(args.log)
 
@@ -56,7 +59,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._record()
         if urlsplit(self.path).path == '/api/usage':
-            self._send(200, usage())
+            if args.fail_usage and os.path.exists(args.fail_usage):
+                self._send(500, {'error': 'internal'})
+            else:
+                self._send(200, usage())
         else:
             self._send(404, {'error': 'not found'})
 
