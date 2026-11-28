@@ -175,8 +175,9 @@ public static class DemoScenes
             new("135-loading", "第一次打开，用量还没读出来") { Usage = DemoUsageSet.Today, UsageHangs = true, DetailsExpanded = true },
             new("135-unavailable", "读取失败：写「—」，不写 0") { Usage = DemoUsageSet.Today, UsageFails = true, DetailsExpanded = true },
             new("135-many", "模型、工具很多：前三名加其余") { Usage = DemoUsageSet.Many, DetailsExpanded = true },
-            new("135d", "其余 N 个：列表在行下面") { Usage = DemoUsageSet.Many, DetailsExpanded = true, OpenRemainder = Dimension.Model },
-            new("135d-tool", "工具的其余：列表打开") { Usage = DemoUsageSet.Many, DetailsExpanded = true, OpenRemainder = Dimension.Tool },
+            new("135d", "其余 N 个：列表在行下面") { Usage = DemoUsageSet.Today, DetailsExpanded = true, OpenRemainder = Dimension.Model },
+            new("135d-up", "工具的其余：下面放不下时开在上面") { Usage = DemoUsageSet.Many, DetailsExpanded = true, OpenRemainder = Dimension.Tool },
+            new("135d-scroll", "模型的其余很长：列表滚动") { Usage = DemoUsageSet.Many, DetailsExpanded = true, OpenRemainder = Dimension.Model },
         ];
     }
 

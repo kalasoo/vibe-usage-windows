@@ -63,6 +63,11 @@ internal sealed partial class AppModel
     private UsageDisplaySnapshot Snapshot(UsageData data, UsageRange range, DateTimeOffset now) =>
         new(DisplayMapping.Buckets(data), range, now, Zone, Panel.EffectiveFilters(Enabled), DisplayMapping.Names(data.Names));
 
+    /// <summary>Active time for the period of the last figures read (what a faded card still shows).</summary>
+    public ActivityState ActivityForShown() => loadedUsage is { } l
+        ? ActivitySource?.Invoke(l.Range, Panel.EffectiveFilters(Enabled)) ?? new ActivityState(null, false)
+        : Activity();
+
     /// <summary>Active time for the selected period and effective filters.</summary>
     public ActivityState Activity() =>
         ActivitySource?.Invoke(Panel.Range, Panel.EffectiveFilters(Enabled)) ?? new ActivityState(null, false);

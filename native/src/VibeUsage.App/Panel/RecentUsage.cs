@@ -66,7 +66,8 @@ internal sealed partial class PanelWindow
         if (!model.IsConfigured)
             return CardFrame("近期消耗", new Grid { Height = Theme.CardBodyHeight });
         var figures = model.Figures(now);
-        var activity = model.Activity();
+        // Faded figures keep the active time of their own period (134r).
+        var activity = figures.State == FiguresState.Faded ? model.ActivityForShown() : model.Activity();
         var body = new Grid { Height = Theme.CardBodyHeight };
         var hero = model.Panel.Hero;
         var units = model.Panel;
@@ -422,7 +423,7 @@ internal sealed partial class PanelWindow
             if (chart.HoverPoints.Count > 0 && nearest != hoveredSlot)
             {
                 Show(nearest);
-                Note("hover", "curve-slot");
+                Note("hover curve-slot", "");
             }
         };
         area.PointerExited += (_, _) => Show(null);

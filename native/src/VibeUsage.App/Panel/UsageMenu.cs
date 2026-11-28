@@ -409,7 +409,7 @@ internal sealed partial class PanelWindow
             Text = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             FontFamily = family, FontWeight = weight, FontSize = 11,
             Foreground = Theme.Text, Background = Theme.Solid(Theme.TextC(0.08)),
-            BorderThickness = new Thickness(0), Padding = new Thickness(7, 3, 7, 0), MinHeight = 0, MinWidth = 0,
+            BorderThickness = new Thickness(0), Padding = new Thickness(5, 3, 2, 0), MinHeight = 0, MinWidth = 0,
             Width = 64 + 14, Height = 22, CornerRadius = new CornerRadius(6), IsTextScaleFactorEnabled = false,
             IsSpellCheckEnabled = false, TextWrapping = TextWrapping.NoWrap,
         };

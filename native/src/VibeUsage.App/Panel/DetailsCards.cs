@@ -213,25 +213,32 @@ internal sealed partial class PanelWindow
         return name;
     }
 
+    /// <summary>Fits <paramref name="text"/> in the column by cutting its middle, keeping as much of the head and tail (equally) as fits.</summary>
     private static void Fit(TextBlock tb, string text)
     {
         if (tb.Parent is not FrameworkElement parent || parent.ActualWidth <= 0) return;
         double room = parent.ActualWidth;
-        var probe = Theme.T(text, 13, Face.Text, Wt.Medium);
-        probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        if (probe.DesiredSize.Width <= room + 0.5) return;
-        const int tail = 6;
-        for (int head = text.Length - tail - 1; head > 0; head--)
+        static double Width(string t)
         {
-            string candidate = text[..head] + "…" + text[^tail..];
-            probe = Theme.T(candidate, 13, Face.Text, Wt.Medium);
+            var probe = Theme.T(t, 13, Face.Text, Wt.Medium);
             probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            if (probe.DesiredSize.Width <= room)
+            return probe.DesiredSize.Width;
+        }
+        string shown = text;
+        if (Width(text) > room + 0.5)
+        {
+            int low = 0, high = text.Length - 1;
+            shown = "…";
+            while (low <= high)
             {
-                if (tb.Inlines.Count == 1 && tb.Inlines[0] is Microsoft.UI.Xaml.Documents.Run run && run.Text != candidate) run.Text = candidate;
-                return;
+                int keep = (low + high) / 2;
+                int head = (keep + 1) / 2, tail = keep / 2;
+                string candidate = text[..head] + "…" + text[^tail..];
+                if (Width(candidate) <= room) { shown = candidate; low = keep + 1; }
+                else high = keep - 1;
             }
         }
+        if (tb.Inlines.Count == 1 && tb.Inlines[0] is Microsoft.UI.Xaml.Documents.Run run && run.Text != shown) run.Text = shown;
     }
 
     /// <summary>「其余 N 个」: opens the rest of the ranking in a raised list under the row.</summary>

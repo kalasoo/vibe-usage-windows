@@ -32,6 +32,7 @@ function Elements([int]$ProcessId) {
     })
 }
 function Find($List, [string]$Pattern) { return $List | Where-Object { $_.Name -match $Pattern } | Select-Object -First 1 }
+function FindButton($List, [string]$Pattern) { return $List | Where-Object { $_.Type -eq 'Button' -and $_.Name -match $Pattern } | Select-Object -First 1 }
 function Center($E) { return @([int]($E.X + $E.W / 2), [int]($E.Y + $E.H / 2)) }
 function Tap($E) { if ($E) { $c = Center $E; Click $c[0] $c[1]; Pump 700 } }
 function Shot([string]$Name) {
@@ -60,7 +61,7 @@ $texts = @($ui | Where-Object { $_.Type -eq 'Text' } | ForEach-Object { $_.Name 
 Add-Result 'U2 当日数字照 Mac 样例：$ 41.20、65.5M、3h 12m、4h 28m，坐标 9:00 和「现在」' ((@('$ 41.20', '65.5M', '3h 12m', '4h 28m', '现在', '$9.4') | Where-Object { $texts -notcontains $_ }).Count -eq 0) ($texts | Select-Object -First 30)
 
 # The curve's hover.
-$tokenRow = Find $ui '^Token 65\.5M$'
+$tokenRow = FindButton $ui '^Token 65\.5M$'
 $hero = Find $ui '^预估费用 '
 if ($hero) {
     Move-Cursor ($hero.X + 520 * 0.55) ($hero.Y + 60)
@@ -74,12 +75,12 @@ Tap $hero
 $l = New-LogLines
 $ui = Elements $proc.Id
 Add-Result 'U4 点大数字：费用换成人民币' ((Any $l 'usage unit cny=True') -and [bool](Find $ui '^预估费用 ¥288\.40$')) $l
-Tap (Find $ui '^Token 65\.5M$')
+Tap (FindButton $ui '^Token 65\.5M$')
 $l = New-LogLines
 $ui = Elements $proc.Id
 Add-Result 'U5 点小数字 Token：Token 当大数字' ((Any $l 'usage hero Token') -and [bool](Find $ui '^总 Token 65\.5M$')) $l
 # A period.
-Tap (Find $ui '^7D$')
+Tap (FindButton $ui '^7D$')
 Pump 600
 $l = New-LogLines
 $ui = Elements $proc.Id
@@ -87,11 +88,11 @@ Add-Result 'U6 点 7D：读 7 天，数字换成这 7 天的' ((Any $l 'usage pe
 Shot 'period-7d'
 
 # The filter menu: a tool, then Esc closes only the menu.
-Tap (Find $ui '^筛选$')
+Tap (FindButton $ui '^筛选$')
 $ui = Elements $proc.Id
-Tap (Find $ui '^工具 全部$')
+Tap (FindButton $ui '^工具 全部$')
 $ui = Elements $proc.Id
-Tap (Find $ui '^Codex$')
+Tap (FindButton $ui '^Codex$')
 $l = New-LogLines
 Shot 'menu-tool-codex'
 Add-Result 'U7 筛选菜单：工具里选 Codex，标题行出现 Codex' ((Any $l 'filter menu open main') -and (Any $l 'filter menu tool') -and (Any $l 'usage filters terminal=0 tool=1 model=0')) $l
@@ -99,23 +100,23 @@ Key 0x1B
 Pump 700
 $l = New-LogLines
 $ui = Elements $proc.Id
-Add-Result 'U8 按 Esc：只收起菜单，面板还在' (-not (Find $ui '^清除筛选$') -and -not (Any $l 'hide reason=esc') -and [bool](Find $ui '^Codex$')) $l
+Add-Result 'U8 按 Esc：只收起菜单，面板还在' (-not (Find $ui '^清除筛选$') -and -not (Any $l 'hide reason=esc') -and [bool](FindButton $ui '^Codex$')) $l
 # Custom dates.
-Tap (Find $ui '^筛选$')
+Tap (FindButton $ui '^筛选$')
 $ui = Elements $proc.Id
-Tap (Find $ui '^时间 ')
+Tap (FindButton $ui '^时间 ')
 $ui = Elements $proc.Id
-Tap (Find $ui '^自定义日期$')
+Tap (FindButton $ui '^自定义日期$')
 $ui = Elements $proc.Id
 Shot 'menu-custom'
-Tap (Find $ui '^应用$')
+Tap (FindButton $ui '^应用$')
 $l = New-LogLines
 Add-Result 'U9 自定义日期：点应用，按所选日期读' (Any $l 'usage period 自定义日期') $l
 Shot 'custom-applied'
 
 # 展开详情, a card's switch.
 $ui = Elements $proc.Id
-Tap (Find $ui '^展开详情$')
+Tap (FindButton $ui '^展开详情$')
 Pump 600
 $ui = Elements $proc.Id
 $cards = @('^模型分布$', '^Token 构成$', '^终端分布$', '^工具分布$') | Where-Object { $texts2 = $ui | Where-Object { $_.Type -eq 'Text' }; Find $texts2 $_ }
@@ -144,7 +145,7 @@ $proc = Start-Scene '131a'
 $ui = Elements $proc.Id
 Tap (Find $ui '^Codex Plus · ')
 $ui = Elements $proc.Id
-Tap (Find $ui '^筛选$')
+Tap (FindButton $ui '^筛选$')
 $ui = Elements $proc.Id
 $tool = Find $ui '^工具 Codex$'
 Add-Result 'U14 点进 Codex：工具一行锁在 Codex，点不了' ([bool]$tool -and -not $tool.Enabled) @()
