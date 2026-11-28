@@ -22,6 +22,7 @@ on:
     branches: [main, 'feat/native-**']
     paths:
       - 'native/**'
+      - '!native/installer/**'
       - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -32,6 +33,7 @@ on:
   pull_request:
     paths:
       - 'native/**'
+      - '!native/installer/**'
       - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'

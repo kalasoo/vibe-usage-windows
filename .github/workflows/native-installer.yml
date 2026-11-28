@@ -1,59 +1,177 @@
+# The native app's installer (#93, native/installer). build publishes the app
+# as native-app.yml does and makes the installers: the release identity and
+# the external-test identity (LZMA, as shipped; the size goes to the run
+# summary), plus CI-only test builds: the next patch version with one extra
+# file, two that exit halfway (after unpacking, after half the files), and
+# one that demands a Windows build no computer has. Unsigned (signing is not
+# wired up in this step; see native/README.md).
+#
+# scenarios runs native/installer/ci/scenarios.ps1 on separate Windows 2022
+# runners: upgrades from the Tauri 0.7.x GitHub releases through every way
+# the installer is started, first install, repair, native upgrade and
+# downgrade, a file held open, interrupted installs, refusal on an
+# unsupported Windows, and the external-test build next to the release.
+# Made-up settings, sign-in and credentials only; the installed apps' and
+# their Node's outbound traffic is blocked by the firewall.
 name: Native installer
 
 on:
   push:
-    branches: ['feat/native-installer']
+    branches: [main, 'feat/native-**']
+    paths:
+      - 'native/installer/**'
+      - 'native/ci/common.ps1'
+      - 'native/src/VibeUsage.App/VibeUsage.App.csproj'
+      - '.github/workflows/native-installer.yml'
+  pull_request:
+    paths:
+      - 'native/installer/**'
+      - 'native/ci/common.ps1'
+      - 'native/src/VibeUsage.App/VibeUsage.App.csproj'
+      - '.github/workflows/native-installer.yml'
   workflow_dispatch:
+    inputs:
+      installers-from-run:
+        description: Reuse the native-installers artifact of this earlier run id (skips build; for script-only changes)
+        required: false
+        default: ''
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: native-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
 
 jobs:
-  tauri-layout:
-    runs-on: windows-2022
-    timeout-minutes: 20
+  build:
+    if: ${{ !inputs.installers-from-run }}
+    runs-on: windows-2025
+    timeout-minutes: 60
     steps:
-      - name: Install Tauri 0.7.10 and 0.7.2 silently and dump the layout
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-ffi
+      - name: Backend DLL (vibe_ffi.dll, release)
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: ./scripts/cargo-windows.ps1 build --locked --release -p vibe-ffi
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Bundled Node runtime
+        run: node scripts/fetch-node.mjs
+      - name: Publish (self-contained, full trimming, x64)
+        shell: pwsh
+        run: |
+          dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 "-p:VibeFfiDll=${{ github.workspace }}\target\release\vibe_ffi.dll" -o out/app
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & 'C:\Program Files (x86)\NSIS\makensis.exe' /VERSION; Write-Host ''
+          $version = ([xml](Get-Content native/src/VibeUsage.App/VibeUsage.App.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $v = [version]$version
+          $next = "$($v.Major).$($v.Minor).$($v.Build + 1)"
+          $files = @(Get-ChildItem out/app -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path out/app).Path.Length + 1) })
+          # The next version carries one more file, which a downgrade must remove.
+          Copy-Item out/app out/app-next -Recurse
+          New-Item -ItemType Directory -Force out/app-next/vu-ci-extra | Out-Null
+          'only in the next version (CI)' | Set-Content out/app-next/vu-ci-extra/only-in-next.txt
+          $dest = 'out/installers'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          $release = "VibeUsage-$version-Windows-Setup.exe"
+          $test = "VibeUsage-Test-$version-Windows-Setup.exe"
+          $builds = @(
+            @{ Name = $release; Args = @('--app', 'out/app', '--kind', 'release') },
+            @{ Name = $test; Args = @('--app', 'out/app', '--kind', 'external-test') },
+            @{ Name = 'ci-next-version.exe'; Args = @('--app', 'out/app-next', '--version', $next, '--define', 'FAST_COMPRESSION=1') },
+            @{ Name = 'ci-exit-after-unpack.exe'; Args = @('--app', 'out/app', '--define', 'TEST_EXIT_AFTER_UNPACK=1', '--define', 'FAST_COMPRESSION=1') },
+            @{ Name = 'ci-exit-after-moves.exe'; Args = @('--app', 'out/app', '--define', "TEST_EXIT_AFTER_MOVES=$([math]::Floor($files.Count / 2))", '--define', 'FAST_COMPRESSION=1') },
+            @{ Name = 'ci-min-build.exe'; Args = @('--app', 'out/app', '--define', 'MIN_BUILD=99999', '--define', 'FAST_COMPRESSION=1') }
+          )
+          $t = Get-Date
+          $running = foreach ($b in $builds) {
+            $log = "out/build-$($b.Name).log"
+            $p = Start-Process node -ArgumentList (@('native/installer/build.mjs', '--out', "$dest/$($b.Name)") + $b.Args) -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -NoNewWindow
+            @{ Build = $b; Proc = $p; Log = $log }
+          }
+          $failed = 0
+          foreach ($r in $running) {
+            $r.Proc.WaitForExit()
+            Write-Host "===== $($r.Build.Name): exit $($r.Proc.ExitCode)"
+            Get-Content $r.Log, "$($r.Log).err"
+            if ($r.Proc.ExitCode -ne 0) { $failed++ }
+          }
+          if ($failed) { throw "$failed installer build(s) failed" }
+          Write-Host ("all built in {0:N0} s" -f ((Get-Date) - $t).TotalSeconds)
+          $sha = { param($p) (Get-FileHash $p -Algorithm SHA256).Hash }
+          [ordered]@{
+            version = $version; nextVersion = $next; release = $release; externalTest = $test
+            exeSha256 = & $sha 'out/app/vibe-usage-app.exe'; ffiSha256 = & $sha 'out/app/vibe_ffi.dll'; files = $files
+          } | ConvertTo-Json | Set-Content "$dest/expected.json" -Encoding utf8
+          $unpacked = (Get-ChildItem out/app -Recurse -File | Measure-Object Length -Sum).Sum
+          $summary = @('### Native installer', '', '| file | size |', '|---|---|')
+          foreach ($f in Get-ChildItem $dest -Filter *.exe) { $summary += "| $($f.Name) | {0:N1} MB ($($f.Length) bytes) |" -f ($f.Length / 1MB) }
+          $summary += '', ("Payload: {0} files, {1:N1} MB unpacked. The two VibeUsage-* installers use LZMA (as shipped); ci-* test builds use zlib." -f $files.Count, ($unpacked / 1MB))
+          $summary | Add-Content $env:GITHUB_STEP_SUMMARY
+          $summary | Write-Host
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-installers
+          path: out/installers/
+          retention-days: 14
+
+  scenarios:
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.installers-from-run)) }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+          - tauri-app-update
+          - tauri-no-args
+          - tauri-silent
+          - tauri-0.7.2
+          - fresh
+          - repair
+          - native-upgrade-downgrade
+          - file-in-use
+          - interrupted
+          - old-windows
+          - external-test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-installers
+          path: C:\vu\installers
+          run-id: ${{ inputs.installers-from-run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: ${{ matrix.scenario }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Get-Command makensis -ErrorAction SilentlyContinue | Format-List
-          Get-ChildItem 'C:\Program Files (x86)\NSIS' -ErrorAction SilentlyContinue | Select-Object -First 5
-          Get-Command 7z -ErrorAction SilentlyContinue | Format-List
-          New-Item -ItemType Directory -Force C:\probe | Out-Null
-          foreach ($v in '0.7.10', '0.7.2') {
-            Write-Host "===== v$v ====="
-            $dir = "C:\probe\$v"
-            New-Item -ItemType Directory -Force $dir | Out-Null
-            gh release download "v$v" -R vibe-cafe/vibe-usage-windows -D $dir
-            $exe = Get-ChildItem $dir -Filter '*Setup.exe' | Select-Object -First 1
-            $manifest = Get-Content (Join-Path $dir 'latest.json') -Raw | ConvertFrom-Json
-            $sha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
-            Write-Host "sha256 $sha manifest $($manifest.sha256) size $($exe.Length)"
-            & 7z x -y "-o$dir\x" $exe.FullName | Out-Null
-            Get-ChildItem "$dir\x" -Recurse -File | ForEach-Object { "{0,10} {1}" -f $_.Length, $_.FullName.Substring("$dir\x".Length) }
-            $nsi = Get-ChildItem "$dir\x" -Filter '*.nsi' -Recurse | Select-Object -First 1
-            if ($nsi) { Write-Host "----- $($nsi.Name) -----"; Get-Content $nsi.FullName }
-            $p = Start-Process $exe.FullName -ArgumentList '/S' -PassThru -Wait
-            Write-Host "install exit $($p.ExitCode)"
-            $inst = Join-Path $env:LOCALAPPDATA 'Vibe Usage'
-            Get-ChildItem $inst -Recurse -Force | ForEach-Object { "{0,10} {1}" -f $(if ($_.PSIsContainer) { '<dir>' } else { $_.Length }), $_.FullName }
-            (Get-Item (Join-Path $inst 'vibe-usage-app.exe')).VersionInfo | Format-List
-            foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vibe Usage', 'HKCU:\Software\vibecafe', 'HKCU:\Software\vibecafe\Vibe Usage', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run') {
-              Write-Host "--- $k"
-              if (Test-Path $k) { Get-ItemProperty $k | Format-List; Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } }
-            }
-            Get-ChildItem 'HKCU:\Software' | ForEach-Object { $_.Name }
-            $sh = New-Object -ComObject WScript.Shell
-            foreach ($lnk in Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", ([Environment]::GetFolderPath('Desktop')) -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'Vibe*' }) {
-              $s = $sh.CreateShortcut($lnk.FullName)
-              Write-Host "lnk $($lnk.FullName) -> $($s.TargetPath) args=[$($s.Arguments)] wd=$($s.WorkingDirectory) icon=$($s.IconLocation)"
-            }
-            $u = Start-Process (Join-Path $inst 'uninstall.exe') -ArgumentList '/S' -PassThru -Wait
-            Write-Host "uninstall exit $($u.ExitCode)"
-            Start-Sleep -Seconds 8
-            Write-Host "after uninstall exists=$(Test-Path $inst)"
-            if (Test-Path $inst) { Get-ChildItem $inst -Recurse -Force | ForEach-Object { $_.FullName } }
-          }
+        run: ./native/installer/ci/scenarios.ps1 -Scenario ${{ matrix.scenario }} -Installers C:\vu\installers -OutDir C:\vu\out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installer-${{ matrix.scenario }}
+          path: C:\vu\out\
+          retention-days: 14
