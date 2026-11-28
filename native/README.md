@@ -37,7 +37,7 @@ Windows 按总票 #85 决定 1 只提供新版，筛选和分布的维度为终�
 
 `src/VibeUsage.App` 是 WinUI 3 托盘程序（Windows App SDK、.NET 10），自包含、免安装、完整裁剪（#86 的结论，不用预编译成本机代码），只出 x64。主程序名 `vibe-usage-app.exe`。
 
-外壳默认加载随包的 Rust 后端 `vibe_ffi.dll`（`State/BackendHost.cs`）：传入漫游配置目录（`%APPDATA%\ai.vibecafe.vibe-usage.windows`）、本地数据目录（`%LOCALAPPDATA%\ai.vibecafe.vibe-usage.windows`）、安装目录、版本号和是否开机自启，启动顺序由后端自己做（#85）。发布产物的安装根目录里有后端 DLL、CLI 启动器 `cli-bootstrap.mjs` 和内置 Node `node\node.exe`，和 Tauri 版布局相同，后端按这个位置找。DLL 缺失或拒绝启动时外壳照常运行，但所有命令都失败，面板留空，不显示假数据。带 `--fake-backend`（或任一 `--test-demo=`）时改用内存假后端（`State/DemoBackend.cs`，数据是 Mac 面板离屏渲染的样例数，场景见 `State/DemoScenes.cs`），不联网、不读写凭据和用户数据，供开发、截图和托盘冒烟用；假后端里「刷新额度」只是转两秒再回到同一组数，拖动圆钮的顺序存在内存里。
+外壳默认加载随包的 Rust 后端 `vibe_ffi.dll`（`State/BackendHost.cs`）：传入漫游配置目录（`%APPDATA%\ai.vibecafe.vibe-usage.windows`）、本地数据目录（`%LOCALAPPDATA%\ai.vibecafe.vibe-usage.windows`）、安装目录、版本号和是否开机自启，启动顺序由后端自己做（#85）。发布产物的安装根目录里有后端 DLL、CLI 启动器 `cli-bootstrap.mjs` 和内置 Node `node\node.exe`，和 Tauri 版布局相同，后端按这个位置找。DLL 缺失或拒绝启动时外壳照常运行，但所有命令都失败，面板留空，不显示假数据。带 `--fake-backend`（或任一 `--test-demo=`）时改用内存假后端（`State/DemoBackend.cs`，数据是 Mac 面板离屏渲染的样例数，场景见 `State/DemoScenes.cs`），不联网、不读写凭据和用户数据，供开发、截图和托盘冒烟用；假后端里「刷新额度」只是转两秒再回到同一组数，拖动圆钮的顺序存在内存里；用量读取和活跃时长按场景回答（`State/DemoUsage.cs`，时钟固定在今天 15:42，可以让某个周期一直读不回来或读失败）。
 
 本机要打出带后端的包：先在仓库根目录 `cargo build --release -p vibe-ffi`、`node scripts/fetch-node.mjs`，再发布；工程默认从 `target\release\vibe_ffi.dll` 取 DLL，也可用 `-p:VibeFfiDll=<路径>` 指定。
 
@@ -48,6 +48,7 @@ Windows 按总票 #85 决定 1 只提供新版，筛选和分布的维度为终�
 3. 另一台机器下载产物，`ci/screenshot.ps1` 用 PrintWindow 存原尺寸面板截图，`ci/tray-smoke.ps1` 真实点击托盘图标，从 App 自己的日志判每一项；切到 150% 后（`ci/dpi-icon.ps1` 同时检查托盘图标重载）再各跑一轮。这两步用假后端。截图、日志和逐项结果在产物 `native-ui-results` 里。
 4. 第三台机器跑 `ci/chain.ps1`：真后端读本机假 VibeCafé 服务（`ci/fake_vibecafe.py`，App 经自定义服务地址 `http://vibecafe-fake.test:18080` 找到它），画到面板再退出。途中验证开机自启时代理就绪前不读不同步；用会记录进程的测试代理（`ci/logging_proxy.py`）做总票的「测试二」，再在没有代理、「暂停」和「自动但出口检测得不到答复」两种设置下核对不发厂商请求（直连尝试由 `ci/tls_service.py` 接住并记下）；带着托管的 node 退出后立刻删除安装目录。要看的 HTTPS 站点（chatgpt.com、github.com、registry.npmjs.org）由本机 HTTPS 服务（`ci/tls_service.py`，一次性测试 CA 签发证书，只在这一轮信任）接住，能看到每个请求的路径和是否带认证头、账号头（只记有没有，不记值）。每一轮都把预期之外的目的地和防火墙审计里主程序、node 的外连判为失败。防火墙拦下主程序和 node 的所有外连（本机回环不受影响），测试代理只转发到本机服务，账号和 Codex 令牌都是编的。结果在产物 `native-chain-results` 里。
 5. 再两台机器分别在 100% 和 150% 下用 `ci/quota-screens.ps1` 给订阅配额卡的每个场景（`src/VibeUsage.App/State/DemoScenes.cs`：Mac `PanelSnapshotTests` 的 131–133 和特殊状态表用同一编号，`win-*` 是 Windows 才有的状态和 `docs/SUBSCRIPTION_QUOTAS.md`「空态判定」的每一行）存原尺寸截图（`--test-demo=<编号>` 即假后端）；100% 那台再用 `ci/quota-smoke.ps1` 以真实指针和键盘操作圆钮、悬停提示、额度行提示、刷新额度、拖动排序和「另有 N 项」，从日志和 UI 自动化（`ci/ui-elements.ps1`，即讲述人读到的名字）判每一项。产物是 `native-quota-100`、`native-quota-150`。
+6. 近期消耗和展开详情同样做法：`usage` 作业用 `ci/quota-screens.ps1 -Match '^13[45]' -Name usage` 给场景 134（近期消耗）、135（展开详情）存 100% 和 150% 原尺寸截图，100% 那台再跑 `ci/usage-smoke.ps1`（周期、大数字单位、小数字换成大数字、曲线悬停、筛选菜单与 Esc、自定义日期、展开详情、分布卡切费用、「其余 N 个」及点外面收起、点进一家锁工具）。产物是 `native-usage-100`、`native-usage-150`。
 
 这些脚本会往运行机注入模拟的鼠标键盘、改主题和缩放，只在 Actions 上跑，不要在真机上运行。
 
