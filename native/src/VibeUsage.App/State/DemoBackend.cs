@@ -439,6 +439,7 @@ internal sealed class DemoData
                 lock (gate)
                 {
                     linked = false;
+                    roots.Clear();
                     history = [];
                     syncStatus = "idle";
                 }

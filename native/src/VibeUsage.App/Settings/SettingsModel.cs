@@ -80,7 +80,7 @@ internal sealed class SettingsModel : IDisposable
     public ExtraRoots? Roots { get; private set; }
     public bool RootsBusy { get; private set; }
     public string? RootsError { get; private set; }
-    private Task? initialRootsRead;
+    private Task<ExtraRoots>? pendingRootsRead;
 
     // -- 关于 ---------------------------------------------------------------------------------------
     public UpdateInfo? UpdateOffer { get; private set; }
@@ -126,7 +126,8 @@ internal sealed class SettingsModel : IDisposable
         switch (e)
         {
             case BackendEvent.CursorLoginUpdated c:
-                SetCursor(c.Value);
+                // A failed CLI capability check also publishes this event, with support still unknown.
+                SetCursor(c.Value, checkFinished: true);
                 break;
             case BackendEvent.CursorLoginChanged:
                 if (Visible && Page == SettingsPage.Quotas) _ = ReadCursorAsync();
@@ -221,7 +222,11 @@ internal sealed class SettingsModel : IDisposable
                 _ = ReadHistoryAsync();
                 break;
             case SettingsPage.Directories:
-                initialRootsRead ??= ReadRootsAsync();
+                if (Roots == null && pendingRootsRead == null && !RootsBusy)
+                {
+                    RootsError = null;
+                    _ = ReadRootsAsync();
+                }
                 break;
         }
     }
@@ -281,16 +286,18 @@ internal sealed class SettingsModel : IDisposable
     {
         // Whether the CLI the app runs offers `login cursor` (the Cursor row's
         // sign-in appears once it does). The backend asks it in the background.
+        bool checkFailed = false;
         try
         {
             await backend.SettingsShownAsync();
         }
         catch (Exception ex)
         {
+            checkFailed = true;
             Failed("settings_shown", ex);
         }
         await Task.WhenAll(ReadProductsAsync(), ReadZCodeAsync(), ReadCursorAsync());
-        if (pendingFocus?.Focus != null) Set(ApplyFocus);
+        if (pendingFocus?.Focus != null) Set(() => ApplyFocus(checkFailed));
     }
 
     private async Task ReadProductsAsync()
@@ -337,21 +344,21 @@ internal sealed class SettingsModel : IDisposable
         }
     }
 
-    private void SetCursor(CursorLogin login)
+    private void SetCursor(CursorLogin login, bool checkFinished = false)
     {
         cursorRevision++;
         Set(() =>
         {
             Cursor = login;
-            if (pendingFocus?.Focus == Provider.Cursor) ApplyFocus();
+            if (pendingFocus?.Focus == Provider.Cursor) ApplyFocus(checkFinished);
         });
     }
 
     /// <summary>Arriving from the panel: the row flashes, and opens when its configuration is what stands between the user and a card.</summary>
-    private void ApplyFocus()
+    private void ApplyFocus(bool cursorCheckFinished)
     {
         if (pendingFocus is not { Focus: { } provider } focus) return;
-        if (provider == Provider.Cursor && focus.SignIn && Cursor?.Supported == null && !SettingsRules.CursorConfigurable(Cursor))
+        if (provider == Provider.Cursor && focus.SignIn && !cursorCheckFinished && Cursor?.Supported == null && !SettingsRules.CursorConfigurable(Cursor))
             return;
         pendingFocus = null;
         var cursorSnapshot = app.Quotas?.Snapshots.FirstOrDefault(q => q.Provider == Provider.Cursor);
@@ -590,8 +597,19 @@ internal sealed class SettingsModel : IDisposable
         ShellLog.Write("settings: reset");
         try
         {
+            if (Relinking)
+            {
+                await backend.CancelDeviceLinkAsync();
+                ClearRelink();
+            }
             await backend.ResetConfigAsync();
-            ClearRelink();
+            Set(() =>
+            {
+                pendingRootsRead = null;
+                Roots = null;
+                RootsError = null;
+                RelinkError = null;
+            });
         }
         catch (Exception ex)
         {
@@ -609,18 +627,25 @@ internal sealed class SettingsModel : IDisposable
 
     // -- 数据目录 -----------------------------------------------------------------------------------
 
-    private async Task ReadRootsAsync()
+    private async Task<bool> ReadRootsAsync()
     {
+        var read = pendingRootsRead ??= backend.GetExtraRootsAsync();
+        ExtraRoots? roots = null;
+        string? error = null;
         try
         {
-            var roots = await backend.GetExtraRootsAsync();
-            Set(() => { Roots = roots; RootsError = null; });
+            roots = await read;
         }
         catch (Exception ex)
         {
-            Set(() => RootsError = Message(ex));
+            error = Message(ex);
             Failed("get_extra_roots", ex);
         }
+        // Reset may have discarded this listing while the CLI was running.
+        if (pendingRootsRead != read) return false;
+        pendingRootsRead = null;
+        Set(() => { Roots = roots; RootsError = error; });
+        return roots != null;
     }
 
     public static readonly (RootSource Source, string Name, Provider Provider)[] RootSources =
@@ -645,12 +670,10 @@ internal sealed class SettingsModel : IDisposable
         try
         {
             // Finish the initial listing before the edit so its older paths cannot replace the new ones.
-            if (initialRootsRead != null) await initialRootsRead;
+            if (pendingRootsRead != null) await ReadRootsAsync();
             if (add) await backend.AddExtraRootAsync(source, path);
             else await backend.RemoveExtraRootAsync(source, path);
-            var roots = await backend.GetExtraRootsAsync();
-            Set(() => { Roots = roots; RootsError = null; });
-            await backend.TriggerSyncAsync();
+            if (await ReadRootsAsync()) await backend.TriggerSyncAsync();
         }
         catch (Exception ex)
         {

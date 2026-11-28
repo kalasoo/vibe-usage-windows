@@ -319,16 +319,59 @@ public class SettingsModelTests
         Assert.Equal(3, sent.Count(n => n == "get_extra_roots"));
     }
 
-    [Fact]
-    public void FailedDirectoryReadRemainsVisibleOnReopenWithoutStartingTheCliAgain()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedDirectoryReadRetriesOnReopenAndReusesTheSuccessfulResult(bool afterEdit)
     {
-        var (_, settings, sent) = Start("directories-roots-error");
+        var (app, settings, sent) = Start("directories");
+        var fake = (FakeBackend)app.Backend;
+        var respond = fake.Respond!;
+        bool failRead = !afterEdit;
+        fake.Respond = async (name, args) =>
+        {
+            var result = await respond(name, args);
+            if (name == "get_extra_roots" && failRead) throw new BackendException(new("backend", "CLI 配置操作超时"));
+            return result;
+        };
         settings.Shown(new SettingsDestination.OnPage(SettingsPage.Directories));
-        WaitFor(() => settings.RootsError != null);
+        const string path = @"C:\fixture\grok";
+        if (afterEdit)
+        {
+            WaitFor(() => settings.Roots != null);
+            failRead = true;
+            settings.EditRoot(RootSource.Grok, path, add: true);
+        }
+        WaitFor(() => settings.RootsError == "CLI 配置操作超时");
+        int reads = afterEdit ? 2 : 1;
+        Assert.Equal(reads, sent.Count(n => n == "get_extra_roots"));
+        failRead = false;
         settings.Hidden();
         settings.Shown(SettingsDestination.Last);
-        Assert.Equal("CLI 配置操作超时", settings.RootsError);
+        WaitFor(() => settings.Roots != null && settings.RootsError == null);
+        Assert.Single(settings.RootsOf(RootSource.Codex));
+        if (afterEdit) Assert.Contains(path, settings.RootsOf(RootSource.Grok));
+        settings.ShowPage(SettingsPage.About);
+        settings.ShowPage(SettingsPage.Directories);
+        Assert.Equal(reads + 1, sent.Count(n => n == "get_extra_roots"));
+    }
+
+    [Fact]
+    public void ResetDiscardsListedDirectoriesAndReadsAgainOnTheNextVisit()
+    {
+        var (app, settings, sent) = Start("directories");
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.Directories));
+        WaitFor(() => settings.Roots != null);
+        Assert.Single(settings.RootsOf(RootSource.Codex));
+        settings.ShowPage(SettingsPage.Sync);
+        settings.ResetConfig();
+        WaitFor(() => !app.IsConfigured);
+        Assert.Null(settings.Roots);
         Assert.Single(sent, n => n == "get_extra_roots");
+        settings.ShowPage(SettingsPage.Directories);
+        WaitFor(() => settings.Roots != null);
+        Assert.Empty(settings.RootsOf(RootSource.Codex));
+        Assert.Equal(2, sent.Count(n => n == "get_extra_roots"));
     }
 
     [Fact]
@@ -367,7 +410,8 @@ public class SettingsModelTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void CursorArrivalWaitsForTheCapabilityResult(bool supported)
+    [InlineData(null)]
+    public void CursorArrivalWaitsForTheCapabilityResult(bool? supported)
     {
         var (app, settings, _) = Start("quotas");
         var fake = (FakeBackend)app.Backend;
@@ -381,7 +425,7 @@ public class SettingsModelTests
         Assert.Null(settings.Flash);
         fake.Publish(new BackendEvent.CursorLoginUpdated(new CursorLogin("signedOut", supported)));
         WaitFor(() => settings.Flash == Provider.Cursor);
-        Assert.Equal(supported, settings.Expanded.Contains(Provider.Cursor));
+        Assert.Equal(supported == true, settings.Expanded.Contains(Provider.Cursor));
         fake.Publish(new BackendEvent.CursorLoginUpdated(new CursorLogin("signedOut", true)));
         Assert.Equal(1, settings.FlashRequest);
     }
@@ -448,7 +492,7 @@ public class SettingsModelTests
     [Fact]
     public void ResetUnlinksAndClearsTheRecords()
     {
-        var (app, settings, _) = Start("sync");
+        var (app, settings, sent) = Start("sync");
         settings.Shown(new SettingsDestination.OnPage(SettingsPage.Sync));
         WaitFor(() => settings.History.Length == 10);
         Assert.True(app.IsConfigured);
@@ -456,16 +500,29 @@ public class SettingsModelTests
         WaitFor(() => !app.IsConfigured && settings.History.Length == 0);
         Assert.Equal(new SyncLine(null, "—"), settings.SyncLine);
         Assert.Empty(settings.Bars);
+        Assert.DoesNotContain("cancel_device_link", sent);
     }
 
     [Fact]
-    public void ResetWhileRelinkingClearsTheInvalidatedCode()
+    public void ResetWhileRelinkingWaitsForCancellationAndClearsTheCode()
     {
-        var (app, settings, _) = Start("sync");
+        var (app, settings, sent) = Start("sync");
+        var fake = (FakeBackend)app.Backend;
+        var respond = fake.Respond!;
+        var cancelled = new TaskCompletionSource();
+        fake.Respond = async (name, args) =>
+        {
+            var result = await respond(name, args);
+            if (name == "cancel_device_link") await cancelled.Task;
+            return result;
+        };
         settings.Shown(new SettingsDestination.OnPage(SettingsPage.Sync));
         settings.StartRelink();
         WaitFor(() => settings.RelinkCode != null);
         settings.ResetConfig();
+        Assert.Contains("cancel_device_link", sent);
+        Assert.DoesNotContain("reset_config", sent);
+        cancelled.SetResult();
         WaitFor(() => !app.IsConfigured);
         Assert.False(settings.Relinking);
         Assert.Null(settings.RelinkCode);
