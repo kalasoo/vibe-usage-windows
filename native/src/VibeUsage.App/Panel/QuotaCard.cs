@@ -641,6 +641,7 @@ internal sealed partial class PanelWindow
             retry.Margin = new Thickness(0, 10, 0, 0);
             // Like 「刷新额度」: no second full read while one is in flight.
             retry.IsEnabled = !model.QuotasBusy;
+            if (!retry.IsEnabled) retry.Opacity = 0.5;
             stack.Children.Add(retry);
         }
         g.Children.Add(stack);
