@@ -656,11 +656,13 @@ FunctionEnd
 ; relaunch, show $VuFailText (unless silent or empty), exit with $VuFailCode.
 Function VU_FailUnchanged
   ${VU_LOG} "failed with $VuFailCode; installation unchanged"
-  ; SetOutPath also made the last unpack folder this process's current
-  ; directory, which Windows won't delete; step out first.
-  SetOutPath "$TEMP"
-  RMDir /r "$VuStage"
-  RMDir "$INSTDIR"
+  ${If} $VuPhase == "unpack"
+    ; SetOutPath made the last unpack folder the current directory. Step
+    ; out before cleanup. A preflight refusal hasn't touched staging yet.
+    SetOutPath "$TEMP"
+    RMDir /r "$VuStage"
+    RMDir "$INSTDIR"
+  ${EndIf}
   ${If} $VuRegistered == 1
   ${AndIf} ${FileExists} "$INSTDIR\${MAINEXE}"
     ${If} $VuEnded > 0
@@ -677,37 +679,62 @@ Function VU_FailUnchanged
   Quit
 FunctionEnd
 
-; Room for the unpacked copy next to the installed one, plus a tenth. A
-; full disk is the likely way unpacking fails for real; NSIS would abort
-; with a misleading message and leave the window up.
-Function VU_CheckSpace
-  !ifndef TEST_NEED_EXTRA_KB
-    !define TEST_NEED_EXTRA_KB 0
-  !endif
-  StrCpy $0 "$INSTDIR"
-  System::Call 'kernel32::GetDiskFreeSpaceExW(w r0, *l .r1, *l .r2, *l .r3) i .r4'
-  ${If} $4 = 0
-    ${VU_LOG} "free space unknown; not checked"
-    Return
-  ${EndIf}
+; Resolve the mount point (also for a not-yet-created install folder), then
+; its volume GUID so two mount points on the same volume count together.
+!macro VU_VOLUME_SPACE _path _volume _free
+  System::Call 'kernel32::GetVolumePathNameW(w "${_path}", w .r0, i ${NSIS_MAX_STRLEN}) i .r1'
+  StrCmp $1 0 space_unknown
+  System::Call 'kernel32::GetVolumeNameForVolumeMountPointW(w r0, w .${_volume}, i ${NSIS_MAX_STRLEN}) i .r1'
+  StrCmp $1 0 space_unknown
+  System::Call 'kernel32::GetDiskFreeSpaceExW(w r0, *l .${_free}, p 0, p 0) i .r1'
+  StrCmp $1 0 space_unknown
+!macroend
+
+; $0 describes the allocation, $1 is available bytes, $2 is payload KB.
+Function VU_RequireSpace
   System::Int64Op $1 / 1024
   Pop $1
-  System::Int64Op ${ESTIMATED_KB} * 11
+  System::Int64Op $2 * 11
   Pop $2
   System::Int64Op $2 / 10
   Pop $2
-  System::Int64Op $2 + ${TEST_NEED_EXTRA_KB}
-  Pop $2
+  !ifdef TEST_NEED_EXTRA_KB
+    System::Int64Op $2 + ${TEST_NEED_EXTRA_KB}
+    Pop $2
+  !endif
   System::Int64Op $1 < $2
   Pop $3
   ${If} $3 == 1
-    ${VU_LOG} "not enough space: $1 KB free, $2 KB needed"
+    ${VU_LOG} "not enough space for $0: $1 KB free, $2 KB needed"
     System::Int64Op $2 / 1024
     Pop $VuNeedMb
     StrCpy $VuFailText "$(VU_NO_SPACE)"
     StrCpy $VuFailCode 15
     Call VU_FailUnchanged
   ${EndIf}
+FunctionEnd
+
+Function VU_CheckSpace
+  !insertmacro VU_VOLUME_SPACE "$INSTDIR" r4 r5
+  !insertmacro VU_VOLUME_SPACE "$TEMP" r6 r7
+  ; Solid decompression writes a copy to TEMP while File writes staging.
+  ${If} $4 == $6
+    StrCpy $0 "temp and staging"
+    System::Int64Op ${ESTIMATED_KB} * 2
+    Pop $2
+  ${Else}
+    StrCpy $0 "staging"
+    StrCpy $1 $5
+    StrCpy $2 ${ESTIMATED_KB}
+    Call VU_RequireSpace
+    StrCpy $0 "temp"
+    StrCpy $2 ${ESTIMATED_KB}
+  ${EndIf}
+  StrCpy $1 $7
+  Call VU_RequireSpace
+  Return
+space_unknown:
+  ${VU_LOG} "free space unknown; not checked"
 FunctionEnd
 
 Function VU_VerifyOne
@@ -832,10 +859,8 @@ Function VU_Shortcuts
 FunctionEnd
 
 Section "-Install"
-  SetOutPath "$INSTDIR"
   StrCpy $VuStage "$INSTDIR\${STAGING}"
   StrCpy $VuMoved 0
-  StrCpy $VuPhase "unpack"
 
   ; The wizard asks before closing a running copy.
   ${If} $VuPassive != 1
@@ -856,6 +881,7 @@ Section "-Install"
   ;    A file that can't be written is skipped (SetOverwrite try: no NSIS
   ;    Abort/Retry/Ignore box, no abort) and the check below catches it.
   Call VU_CheckSpace
+  StrCpy $VuPhase "unpack"
   RMDir /r "$VuStage"
   SetDetailsPrint none
   SetOverwrite try

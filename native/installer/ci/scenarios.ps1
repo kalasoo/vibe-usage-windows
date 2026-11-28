@@ -162,7 +162,11 @@ function Set-FakeUserData([string]$RunForm = 'plain', [string]$Exe = $RelExe, [s
 # The real format the backend writes is unquoted `<path> --autostart`; older
 # entries may be quoted.
 function Set-RunValue([string]$Name, [string]$Exe, [string]$Form = 'plain') {
-    $value = switch ($Form) { 'quoted' { "`"$Exe`" --autostart" } 'bare' { "$Exe " } default { "$Exe --autostart" } }
+    $value = switch ($Form) {
+        'quoted' { "`"$Exe`" --autostart" }
+        'bare'   { "$Exe " }
+        default  { "$Exe --autostart" }
+    }
     Set-ItemProperty $RunKey -Name $Name -Value $value
 }
 function Get-RunValue([string]$Name) { return (Get-ItemProperty $RunKey -Name $Name -ErrorAction SilentlyContinue).$Name }
@@ -238,36 +242,42 @@ function Get-LogMark([string]$Product) { return Get-FileMark $Logs[$Product] }
 
 # The native app's own log says whether its backend DLL loaded
 # (BackendHost: "backend: native interface ..." or "backend: native unavailable").
-function Wait-BackendLine([long]$From, [int]$TimeoutSec = 30) {
+function Wait-BackendLine([long]$From, [int]$AppProcessId, [int]$TimeoutSec = 30) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
-        $line = Read-FileFrom $ShellLog $From | Where-Object { $_ -match 'backend: native' } | Select-Object -First 1
+        $line = Read-FileFrom $ShellLog $From | Where-Object { $_ -match "\[$AppProcessId\] backend: native" } | Select-Object -First 1
         if ($line) { return $line }
         Start-Sleep -Milliseconds 500
     } while ((Get-Date) -lt $deadline)
     return $null
 }
 
-function Start-Setup([string]$Exe, [string]$Arguments) {
+function Start-Setup([string]$Exe, [string]$Arguments, [string]$TempDir) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($Exe, $Arguments)
     $psi.UseShellExecute = $false
+    if ($TempDir) {
+        $psi.Environment['TMP'] = $TempDir
+        $psi.Environment['TEMP'] = $TempDir
+    }
     return [System.Diagnostics.Process]::Start($psi)
 }
 
 # Runs the installer to the end. An empty $Arguments gives it a command line
 # with no arguments at all, as the 0.7.5-and-earlier updaters and a
 # double-click do.
-function Invoke-Setup([string]$Exe, [string]$Arguments = '', [string]$Product = 'Vibe Usage', [int]$TimeoutSec = 240) {
-    $mark = Get-LogMark $Product
+function Invoke-Setup([string]$Exe, [string]$Arguments = '', [string]$Product = 'Vibe Usage', [int]$TimeoutSec = 240, [string]$TempDir) {
+    $logPath = $Logs[$Product]
+    if ($TempDir) { $logPath = Join-Path $TempDir (Split-Path $logPath -Leaf) }
+    $mark = Get-FileMark $logPath
     $t = Get-Date
-    $p = Start-Setup $Exe $Arguments
+    $p = Start-Setup $Exe $Arguments $TempDir
     if (-not $p.WaitForExit($TimeoutSec * 1000)) {
         Save-Screen (Join-Path $OutDir "timeout-$(Split-Path $Exe -LeafBase).png")
         $p.Kill()
         throw "setup $Exe [$Arguments] did not finish in $TimeoutSec s"
     }
     $secs = [math]::Round(((Get-Date) - $t).TotalSeconds, 1)
-    $lines = Read-NewLog $Product $mark
+    $lines = Read-FileFrom $logPath $mark
     Write-Host "----- $(Split-Path $Exe -Leaf) [$Arguments]: exit $($p.ExitCode) after $secs s; setup log:"
     $lines | ForEach-Object { Write-Host "      $_" }
     return [pscustomobject]@{ Code = $p.ExitCode; Seconds = $secs; Log = $lines }
@@ -449,6 +459,40 @@ function Install-Tauri([string]$V) {
     Add-Result "基线：Tauri $V 正式安装包（sha256 与 latest.json 一致）静默安装，退出码 $($p.ExitCode)，登记 $($reg.DisplayVersion)，文件 $((Get-RelFiles $Rel) -join ', ')" ($p.ExitCode -eq 0 -and $reg.DisplayVersion -eq $V)
 }
 
+# A small NTFS volume mounted under C:\vu: TEMP and staging even share a
+# drive letter, but only TEMP lacks room. Run the shipping installer.
+function Assert-LowTempSpace {
+    $fixture = New-Item -ItemType Directory -Path (Join-Path 'C:\vu' ([IO.Path]::GetRandomFileName()))
+    $mount = (New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'mount')).FullName
+    $image = Join-Path $fixture.FullName 'temp.vhd'
+    $plan = Join-Path $fixture.FullName 'diskpart.txt'
+    try {
+        @(
+            "create vdisk file=`"$image`" maximum=64 type=expandable"
+            "select vdisk file=`"$image`""
+            'attach vdisk'
+            'create partition primary'
+            'format fs=ntfs quick'
+            "assign mount=`"$mount`""
+        ) | Set-Content $plan -Encoding ascii
+        diskpart.exe /s $plan | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "diskpart failed ($LASTEXITCODE)" }
+        $tempDir = (New-Item -ItemType Directory -Path (Join-Path $mount 'temp')).FullName
+        # A previous interrupted run may have left files in staging.
+        $stale = New-Item -ItemType Directory -Path (Join-Path $Rel '.install-staging')
+        'previous run' | Set-Content (Join-Path $stale.FullName 'leftover.txt')
+        $before = Get-InstallFingerprint 'Vibe Usage'
+        $r = Invoke-Setup $Setup '/S' -TempDir $tempDir
+        Add-Result '只有临时卷空间不足：正式包解压前以 15 退出' ($r.Code -eq 15 -and (Any $r.Log '^not enough space for temp:') -and -not (Any $r.Log '^unpacked$'))
+        Add-Result '临时卷不足：安装文件、登记和上次留下的暂存文件都原样保留' ((Get-InstallFingerprint 'Vibe Usage') -eq $before)
+    } finally {
+        if ((Test-Path $image) -and (Get-DiskImage -ImagePath $image).Attached) {
+            Dismount-DiskImage -ImagePath $image | Out-Null
+        }
+        Remove-Item -LiteralPath $fixture.FullName -Recurse -Force
+    }
+}
+
 # --- scenarios ----------------------------------------------------------------------
 Write-Host "installer $Setup ($((Get-Item $Setup).Length) bytes), version $Version; scenario $Scenario"
 Write-Host "Windows $([Environment]::OSVersion.Version), UI culture $((Get-UICulture).Name)"
@@ -534,6 +578,8 @@ switch ($Scenario) {
         Start-Sleep -Seconds 5
         Assert-UserData $before '0.7.2 升级（不带参数的旧 Run 值；任务管理器里禁用的仍禁用）' -RunMayGainAutostart
         Stop-ProcsAt $RelExe
+        Set-RunValue 'Vibe Usage' $RelExe 'bare'
+        Add-Result '卸载前：App 已停，读回的 Run 值只有旧程序路径和末尾空格' (-not (Get-ProcsAt $RelExe).Count -and (Get-RunValue 'Vibe Usage') -ceq "$RelExe ")
         $log = Invoke-Uninstall 'Vibe Usage'
         Assert-Uninstalled '卸载' 'Vibe Usage' $log
         Assert-UserData $before '卸载后（不带参数的旧 Run 值也认出是本安装）' -RunRemoved
@@ -639,7 +685,7 @@ switch ($Scenario) {
         Add-Result '占用时 /P：第一轮结束了开着的 App，重试那轮已没有可结束的' ((Any $lines 'stop: app 1') -and (Any $lines 'stop: app 0'))
         $back = Wait-ProcAt $RelExe 20
         Add-Result "占用时 /P（不带 /R）：取消后把本次结束的 App 重新打开（原 pid $appPid，现 pid $($back.ProcessId)）" ((Any $lines 'start the installed app again') -and $back -and $back.ProcessId -ne $appPid)
-        $ready = Wait-BackendLine $shellMark 30
+        $ready = if ($back -and $back.ProcessId -ne $appPid) { Wait-BackendLine $shellMark $back.ProcessId }
         Add-Result "占用时 /P：重新打开的 App 后端可用（shell.log：$ready）" ($ready -match 'backend: native interface')
         Add-Result '占用时 /P：安装目录、登记一点没变' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
         Stop-ProcsAt $RelExe
@@ -719,6 +765,7 @@ switch ($Scenario) {
         $p.WaitForExit(30000) | Out-Null
         $lines = Read-NewLog 'Vibe Usage' $mark
         $lines | ForEach-Object { Write-Host "      $_" }
+        $spaceLog = $lines
         Add-Result "空间不足：解压前就说明（$($w.Text)），退出码 15，没建暂存目录" ($w -and $p.ExitCode -eq 15 -and (Any $lines 'not enough space') -and -not (Test-Path $stage))
         Add-Result "空间不足：把原来的 Tauri App 拉起来（pid $($app.ProcessId)）" ((Any $lines 'start the installed app again') -and $app)
         Add-Result '空间不足：安装一点没变' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
@@ -734,6 +781,10 @@ switch ($Scenario) {
         $r = Invoke-Setup $Setup '/S'
         Add-Result '之后再跑一次：退出码 0' ($r.Code -eq 0)
         Assert-Installed '之后再跑一次' 'Vibe Usage' $Version
+        $payloadKb = (Get-ItemProperty "$UninstRoot\Vibe Usage").EstimatedSize
+        $combinedKb = 2000000000L + [long][math]::Floor(2 * $payloadKb * 11 / 10)
+        Add-Result '同卷预检合计两份解压大小及一成余量' (Any $spaceLog "^not enough space for temp and staging: \d+ KB free, $combinedKb KB needed$")
+        Assert-LowTempSpace
         Assert-UserData $before '解压失败前后'
         $log = Invoke-Uninstall 'Vibe Usage'
         Assert-Uninstalled '卸载' 'Vibe Usage' $log
@@ -762,14 +813,16 @@ switch ($Scenario) {
         $old = (Get-ProcsAt $RelExe | Select-Object -First 1).ProcessId
         $mark = Get-LogMark 'Vibe Usage'
         $p = Start-Setup $MinBuildSetup '/P /UPDATE /R'
+        $w = Wait-SetupWindow $p 30 '(requires 64-bit Windows|需要 Windows)'
         Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "Start-Sleep -Seconds 4; Stop-Process -Id $old -Force" -WindowStyle Hidden | Out-Null
-        $w = Wait-SetupWindow $p 30
         if ($w) { Close-MessageBox $w.Hwnd $p }
         $p.WaitForExit(30000) | Out-Null
         $lines = Read-NewLog 'Vibe Usage' $mark
         $lines | ForEach-Object { Write-Host "      $_" }
         $now = @(Get-ProcsAt $RelExe)
-        Add-Result "低于拒装线、旧 App 4 秒后才退出：退出码 10，旧进程 $old 退出后拉起新的（现 pid $($now.ProcessId -join ',')）" ($p.ExitCode -eq 10 -and (Any $lines 'start the installed app again') -and $now.Count -eq 1 -and $now[0].ProcessId -ne $old)
+        $stillRunning = [array]::IndexOf($lines, 'the installed app is still running; left as it is')
+        $restarted = [array]::IndexOf($lines, 'start the installed app again')
+        Add-Result "低于拒装线、旧 App 延迟退出：先记录仍在运行，再记录重新启动；退出码 10，原 pid $old，现 pid $($now.ProcessId -join ',')" ($w -and $p.ExitCode -eq 10 -and $stillRunning -ge 0 -and $restarted -gt $stillRunning -and $now.Count -eq 1 -and $now[0].ProcessId -ne $old)
         # 3. A copy the user keeps open (double-click while it runs): left alone, no second copy.
         $keep = (Get-ProcsAt $RelExe | Select-Object -First 1).ProcessId
         $mark = Get-LogMark 'Vibe Usage'
