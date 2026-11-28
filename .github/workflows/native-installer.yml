@@ -1,0 +1,59 @@
+name: Native installer
+
+on:
+  push:
+    branches: ['feat/native-installer']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tauri-layout:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Install Tauri 0.7.10 and 0.7.2 silently and dump the layout
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Command makensis -ErrorAction SilentlyContinue | Format-List
+          Get-ChildItem 'C:\Program Files (x86)\NSIS' -ErrorAction SilentlyContinue | Select-Object -First 5
+          Get-Command 7z -ErrorAction SilentlyContinue | Format-List
+          New-Item -ItemType Directory -Force C:\probe | Out-Null
+          foreach ($v in '0.7.10', '0.7.2') {
+            Write-Host "===== v$v ====="
+            $dir = "C:\probe\$v"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            gh release download "v$v" -R vibe-cafe/vibe-usage-windows -D $dir
+            $exe = Get-ChildItem $dir -Filter '*Setup.exe' | Select-Object -First 1
+            $manifest = Get-Content (Join-Path $dir 'latest.json') -Raw | ConvertFrom-Json
+            $sha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+            Write-Host "sha256 $sha manifest $($manifest.sha256) size $($exe.Length)"
+            & 7z x -y "-o$dir\x" $exe.FullName | Out-Null
+            Get-ChildItem "$dir\x" -Recurse -File | ForEach-Object { "{0,10} {1}" -f $_.Length, $_.FullName.Substring("$dir\x".Length) }
+            $nsi = Get-ChildItem "$dir\x" -Filter '*.nsi' -Recurse | Select-Object -First 1
+            if ($nsi) { Write-Host "----- $($nsi.Name) -----"; Get-Content $nsi.FullName }
+            $p = Start-Process $exe.FullName -ArgumentList '/S' -PassThru -Wait
+            Write-Host "install exit $($p.ExitCode)"
+            $inst = Join-Path $env:LOCALAPPDATA 'Vibe Usage'
+            Get-ChildItem $inst -Recurse -Force | ForEach-Object { "{0,10} {1}" -f $(if ($_.PSIsContainer) { '<dir>' } else { $_.Length }), $_.FullName }
+            (Get-Item (Join-Path $inst 'vibe-usage-app.exe')).VersionInfo | Format-List
+            foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vibe Usage', 'HKCU:\Software\vibecafe', 'HKCU:\Software\vibecafe\Vibe Usage', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run') {
+              Write-Host "--- $k"
+              if (Test-Path $k) { Get-ItemProperty $k | Format-List; Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } }
+            }
+            Get-ChildItem 'HKCU:\Software' | ForEach-Object { $_.Name }
+            $sh = New-Object -ComObject WScript.Shell
+            foreach ($lnk in Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", ([Environment]::GetFolderPath('Desktop')) -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'Vibe*' }) {
+              $s = $sh.CreateShortcut($lnk.FullName)
+              Write-Host "lnk $($lnk.FullName) -> $($s.TargetPath) args=[$($s.Arguments)] wd=$($s.WorkingDirectory) icon=$($s.IconLocation)"
+            }
+            $u = Start-Process (Join-Path $inst 'uninstall.exe') -ArgumentList '/S' -PassThru -Wait
+            Write-Host "uninstall exit $($u.ExitCode)"
+            Start-Sleep -Seconds 8
+            Write-Host "after uninstall exists=$(Test-Path $inst)"
+            if (Test-Path $inst) { Get-ChildItem $inst -Recurse -Force | ForEach-Object { $_.FullName } }
+          }
