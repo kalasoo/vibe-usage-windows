@@ -9,15 +9,18 @@
 # scenarios runs native/installer/ci/scenarios.ps1 on separate Windows 2022
 # runners: upgrades from the Tauri 0.7.x GitHub releases through every way
 # the installer is started, first install, repair, native upgrade and
-# downgrade, a file held open, interrupted installs, refusal on an
-# unsupported Windows, and the external-test build next to the release.
+# downgrade, a file held open, a real write failure while unpacking,
+# interrupted installs, refusal on an unsupported Windows (also while the old
+# app is still quitting), and the external-test build next to the release.
 # Made-up settings, sign-in and credentials only; the installed apps' and
 # their Node's outbound traffic is blocked by the firewall.
 name: Native installer
 
+# Pushes to main and pull requests; a branch without a PR runs it by hand
+# (workflow_dispatch), so a PR doesn't run every scenario twice.
 on:
   push:
-    branches: [main, 'feat/native-**']
+    branches: [main]
     paths:
       - 'native/installer/**'
       - 'native/ci/common.ps1'
@@ -155,6 +158,7 @@ jobs:
           - repair
           - native-upgrade-downgrade
           - file-in-use
+          - unpack-failure
           - interrupted
           - old-windows
           - external-test

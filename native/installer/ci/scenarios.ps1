@@ -118,6 +118,7 @@ $LocalData = Join-Path $env:LOCALAPPDATA 'ai.vibecafe.vibe-usage.windows'
 $CliConfig = Join-Path $env:USERPROFILE '.vibe-usage\config.json'
 $StartMenu = [Environment]::GetFolderPath('Programs')
 $Desktop = [Environment]::GetFolderPath('Desktop')
+$ShellLog = Join-Path $LocalData 'logs\shell.log'
 $Logs = @{ 'Vibe Usage' = (Join-Path $env:TEMP 'VibeUsage-Setup.log'); 'Vibe Usage Test' = (Join-Path $env:TEMP 'VibeUsage-Test-Setup.log') }
 $Marker = [guid]::NewGuid().ToString()
 $CredTargets = @('ai.vibecafe.vibe-usage.windows/zcode/bigmodel', 'ai.vibecafe.vibe-usage.windows/zcode/zai')
@@ -134,7 +135,9 @@ function Block-Outbound {
     Write-Host 'outbound blocked for both installations (app and node)'
 }
 
-function Set-FakeUserData([string]$RunForm = 'plain', [string]$Exe = $RelExe, [string]$RunName = 'Vibe Usage') {
+# $RunForm: plain (what the backend writes), quoted, or bare (`<path> `, from
+# before the --autostart argument). $Approved: the Task Manager on/off entry.
+function Set-FakeUserData([string]$RunForm = 'plain', [string]$Exe = $RelExe, [string]$RunName = 'Vibe Usage', [string]$Approved = 'enabled') {
     New-Item -ItemType Directory -Force -Path $Roaming, $LocalData, (Split-Path $CliConfig) | Out-Null
     [ordered]@{
         showCostInTray = $false; showTokensInTray = $true; codexRateLimitEnabled = $false; claudeRateLimitEnabled = $true
@@ -149,14 +152,15 @@ function Set-FakeUserData([string]$RunForm = 'plain', [string]$Exe = $RelExe, [s
     [VuInst]::CredWrite($CredTargets[1], 'fake-zai-key-installer-ci')
     Set-RunValue $RunName $Exe $RunForm
     if (-not (Test-Path $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
-    Set-ItemProperty $ApprovedKey -Name $RunName -Value ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -Type Binary
-    Write-Host "fake settings, CLI sign-in, two credentials, Run '$RunName' ($RunForm) written"
+    $bytes = if ($Approved -eq 'disabled') { [byte[]](3, 0, 0, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0xd0, 0x01) } else { [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) }
+    Set-ItemProperty $ApprovedKey -Name $RunName -Value $bytes -Type Binary
+    Write-Host "fake settings, CLI sign-in, two credentials, Run '$RunName' ($RunForm, $Approved in Task Manager) written"
 }
 
 # The real format the backend writes is unquoted `<path> --autostart`; older
 # entries may be quoted.
 function Set-RunValue([string]$Name, [string]$Exe, [string]$Form = 'plain') {
-    $value = if ($Form -eq 'quoted') { "`"$Exe`" --autostart" } else { "$Exe --autostart" }
+    $value = switch ($Form) { 'quoted' { "`"$Exe`" --autostart" } 'bare' { "$Exe " } default { "$Exe --autostart" } }
     Set-ItemProperty $RunKey -Name $Name -Value $value
 }
 function Get-RunValue([string]$Name) { return (Get-ItemProperty $RunKey -Name $Name -ErrorAction SilentlyContinue).$Name }
@@ -177,12 +181,16 @@ function Get-UserData {
     }
 }
 
-function Assert-UserData($Before, [string]$Label, [switch]$RunRemoved) {
+# -RunMayGainAutostart: the native backend adds --autostart to an older Run
+# value when it starts (and touches nothing else, not the Task Manager entry).
+function Assert-UserData($Before, [string]$Label, [switch]$RunRemoved, [switch]$RunMayGainAutostart) {
     $after = Get-UserData
     foreach ($key in $Before.Keys) {
         $want = if ($RunRemoved -and $key -eq '开机自启 Run') { $null } else { $Before[$key] }
         $what = if ($RunRemoved -and $key -eq '开机自启 Run') { '已删除' } else { '保留' }
-        Add-Result "$Label：$key $what（$($after[$key])）" ($after[$key] -eq $want)
+        $ok = $after[$key] -eq $want
+        if ($RunMayGainAutostart -and $key -eq '开机自启 Run' -and $want) { $ok = $ok -or $after[$key] -eq "$($want.TrimEnd()) --autostart" }
+        Add-Result "$Label：$key $what（$($after[$key])）" $ok
     }
 }
 
@@ -214,16 +222,29 @@ function Start-AppAt([string]$Exe, [string]$Label) {
 }
 
 # --- running the installer --------------------------------------------------------
-function Read-NewLog([string]$Product, [long]$From) {
-    $log = $Logs[$Product]
-    if (-not (Test-Path $log)) { return @() }
-    # The setup keeps the log open for writing while it runs.
-    $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+# Lines appended to a log since $From (the writer keeps it open, hence the sharing).
+function Read-FileFrom([string]$Path, [long]$From) {
+    if (-not (Test-Path $Path)) { return @() }
+    $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
     try { $bytes = New-Object byte[] $fs.Length; [void]$fs.Read($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
     if ($bytes.Length -le $From) { return @() }
     return ([Text.Encoding]::Default.GetString($bytes, [int]$From, $bytes.Length - [int]$From)) -split "`r?`n" | Where-Object { $_ }
 }
-function Get-LogMark([string]$Product) { $log = $Logs[$Product]; if (Test-Path $log) { return (Get-Item $log).Length } else { return 0 } }
+function Get-FileMark([string]$Path) { if (Test-Path $Path) { return (Get-Item $Path).Length } else { return 0 } }
+function Read-NewLog([string]$Product, [long]$From) { return Read-FileFrom $Logs[$Product] $From }
+function Get-LogMark([string]$Product) { return Get-FileMark $Logs[$Product] }
+
+# The native app's own log says whether its backend DLL loaded
+# (BackendHost: "backend: native interface ..." or "backend: native unavailable").
+function Wait-BackendLine([long]$From, [int]$TimeoutSec = 30) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        $line = Read-FileFrom $ShellLog $From | Where-Object { $_ -match 'backend: native' } | Select-Object -First 1
+        if ($line) { return $line }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+    return $null
+}
 
 function Start-Setup([string]$Exe, [string]$Arguments) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($Exe, $Arguments)
@@ -257,11 +278,12 @@ function Save-Dialog([IntPtr]$Hwnd, [string]$Name) {
 }
 
 # Waits for a visible window of the setup process; returns its handle and text.
-function Wait-SetupWindow([System.Diagnostics.Process]$Proc, [int]$TimeoutSec = 30, [string]$Must = $null) {
+function Wait-SetupWindow([System.Diagnostics.Process]$Proc, [int]$TimeoutSec = 30, [string]$Must = $null, [IntPtr]$Except = [IntPtr]::Zero) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
         if ($Proc.HasExited) { return $null }
         foreach ($h in [VuInst]::Windows($Proc.Id)) {
+            if ($h -eq $Except) { continue }
             $text = [VuInst]::AllText($h)
             if (-not $Must -or $text -match $Must) { return [pscustomobject]@{ Hwnd = $h; Text = $text } }
         }
@@ -300,12 +322,12 @@ function Get-RelFiles([string]$Dir) {
     if (-not (Test-Path $Dir)) { return @() }
     return @(Get-ChildItem $Dir -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Dir.Length + 1) })
 }
-function Get-InstallFingerprint([string]$Product) {
+function Get-InstallFingerprint([string]$Product, [switch]$SkipStaging) {
     $dir = if ($Product -eq 'Vibe Usage') { $Rel } else { $Tst }
     $reg = Get-ItemProperty "$UninstRoot\$Product" -ErrorAction SilentlyContinue
     # Size and modification time: a file replaced by the installer gets the
     # unpacked copy's time. (Reading contents would fail on a file held open on purpose.)
-    $files = Get-RelFiles $dir | Sort-Object | ForEach-Object { $i = Get-Item -LiteralPath (Join-Path $dir $_) -Force; "$_=$($i.Length):$($i.LastWriteTimeUtc.Ticks)" }
+    $files = Get-RelFiles $dir | Where-Object { -not ($SkipStaging -and $_.StartsWith('.install-staging\')) } | Sort-Object | ForEach-Object { $i = Get-Item -LiteralPath (Join-Path $dir $_) -Force; "$_=$($i.Length):$($i.LastWriteTimeUtc.Ticks)" }
     return "$($reg.DisplayVersion)|$($files -join ';')"
 }
 
@@ -437,10 +459,20 @@ switch ($Scenario) {
         Install-Tauri '0.7.10'
         Set-FakeUserData 'plain'
         $old = Start-AppAt $RelExe 'Tauri 0.7.10'
+        # A node from this installation and a copy elsewhere (same file name):
+        # only the first may be ended.
+        $other = 'C:\vu\othernode\node.exe'
+        New-Item -ItemType Directory -Force -Path (Split-Path $other) | Out-Null
+        Copy-Item (Join-Path $Rel 'node\node.exe') $other
+        $inNode = Start-Process (Join-Path $Rel 'node\node.exe') -ArgumentList '-e', 'setInterval(()=>{},1000)' -PassThru -WindowStyle Hidden
+        $outNode = Start-Process $other -ArgumentList '-e', 'setInterval(()=>{},1000)' -PassThru -WindowStyle Hidden
+        Start-Sleep -Seconds 2
         $before = Get-UserData
         $r = Invoke-Setup $Setup '/P /UPDATE /R'
         Add-Result "/P /UPDATE /R：退出码 0（$($r.Seconds) 秒）" ($r.Code -eq 0)
         Add-Result '/P /UPDATE /R：按完整路径结束了正在运行的 Tauri App' ((Any $r.Log 'stop: app 1') -and -not (Get-Process -Id $old -ErrorAction SilentlyContinue))
+        Add-Result "/P /UPDATE /R：结束了安装目录里的 node（pid $($inNode.Id)），目录外同名的 node（pid $($outNode.Id)）照常运行" ((Any $r.Log 'stop: app 1, node [1-9]') -and -not (Get-Process -Id $inNode.Id -ErrorAction SilentlyContinue) -and (Get-Process -Id $outNode.Id -ErrorAction SilentlyContinue))
+        Stop-Process -Id $outNode.Id -Force -ErrorAction SilentlyContinue
         $new = Wait-ProcAt $RelExe 20
         Add-Result "/P /UPDATE /R：装完从同一路径重开原生 App（pid $($new.ProcessId)）" ((Any $r.Log 'start .*vibe-usage-app.exe') -and $new)
         Assert-Installed '/P /UPDATE /R' 'Vibe Usage' $Version
@@ -478,7 +510,8 @@ switch ($Scenario) {
         Add-Result "单独 /S：退出码 0（$($r.Seconds) 秒）" ($r.Code -eq 0)
         Add-Result '单独 /S：结束了运行中的 Tauri App' (-not (Get-Process -Id $old -ErrorAction SilentlyContinue))
         Start-Sleep -Seconds 3
-        Add-Result "单独 /S：不要求重开（实际 $((Get-ProcsAt $RelExe).Count) 个进程，日志 relaunch 0）" (Any $r.Log 'relaunch 0')
+        $left = (Get-ProcsAt $RelExe).Count
+        Add-Result "单独 /S：不重开 App（3 秒后 $left 个进程，日志 relaunch 0）" ($left -eq 0 -and (Any $r.Log 'relaunch 0'))
         Assert-Installed '单独 /S' 'Vibe Usage' $Version
         Assert-Shortcuts '单独 /S（升级不动快捷方式）' 'Vibe Usage' $true $true
         Assert-UserData $before '单独 /S'
@@ -489,16 +522,19 @@ switch ($Scenario) {
         # 0.7.2 bundled the CLI under cli\ and started the installer without arguments.
         Install-Tauri '0.7.2'
         $cliFiles = (Get-RelFiles (Join-Path $Rel 'cli')).Count
-        Set-FakeUserData 'plain'
+        # A Run value from before --autostart, switched off in Task Manager.
+        Set-FakeUserData 'bare' -Approved 'disabled'
         $before = Get-UserData
         $r = Invoke-Setup $Setup ''
         Add-Result "0.7.2 不带参数：退出码 0，被接管（$($r.Seconds) 秒）" ($r.Code -eq 0 -and (Any $r.Log 'takeover 1'))
         Add-Result "0.7.2：旧的 cli\ 目录（$cliFiles 个文件）已删除" ((Any $r.Log 'removed the 0.7.2 CLI folder') -and -not (Test-Path (Join-Path $Rel 'cli')))
         Assert-Installed '0.7.2 升级' 'Vibe Usage' $Version
-        Assert-UserData $before '0.7.2 升级'
+        Start-Sleep -Seconds 5
+        Assert-UserData $before '0.7.2 升级（不带参数的旧 Run 值；任务管理器里禁用的仍禁用）' -RunMayGainAutostart
         Stop-ProcsAt $RelExe
         $log = Invoke-Uninstall 'Vibe Usage'
         Assert-Uninstalled '卸载' 'Vibe Usage' $log
+        Assert-UserData $before '卸载后（不带参数的旧 Run 值也认出是本安装）' -RunRemoved
     }
     'fresh' {
         Assert-Wizard $Setup '首次安装' '(将安装|This will install)'
@@ -580,16 +616,27 @@ switch ($Scenario) {
         $r = Invoke-Setup $NextSetup '/S'
         Add-Result "占用时 /S：退出码 11（$($r.Seconds) 秒），日志记下被占用的文件" ($r.Code -eq 11 -and (Any $r.Log 'in use: vibe_ffi.dll'))
         Add-Result '占用时 /S：安装目录、登记一点没变（缺文件时不报成功）' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
-        # Passive (what the app's update does): the dialog says which file; Cancel restores the app.
+        # Passive (what the app's update does) with the app open and without /R:
+        # the dialog says which file; Retry once (the app is gone by then, so
+        # that round ends nothing), then Cancel: the app this setup ended
+        # comes back, and its backend loads.
+        $appPid = Start-AppAt $RelExe "原生 $Version（占用时开着）"
+        $shellMark = Get-FileMark $ShellLog
         $mark = Get-LogMark 'Vibe Usage'
-        $p = Start-Setup $NextSetup '/P /UPDATE /R'
+        $p = Start-Setup $NextSetup '/P /UPDATE'
         $w = Wait-SetupWindow $p 60 'vibe_ffi\.dll'
-        if ($w) { Save-Dialog $w.Hwnd 'file-in-use'; Close-Dialog $w.Hwnd 2 }
-        $p.WaitForExit(30000) | Out-Null
+        if ($w) { Save-Dialog $w.Hwnd 'file-in-use'; Close-Dialog $w.Hwnd 4 } # IDRETRY
+        $w2 = if ($w) { Wait-SetupWindow $p 60 'vibe_ffi\.dll' $w.Hwnd } else { $null }
+        if ($w2) { Close-Dialog $w2.Hwnd 2 } # IDCANCEL
+        $p.WaitForExit(60000) | Out-Null
         $lines = Read-NewLog 'Vibe Usage' $mark
         $lines | ForEach-Object { Write-Host "      $_" }
-        Add-Result "占用时 /P：弹出说明（$($w.Text)），点取消退出码 11" ($w -and $p.ExitCode -eq 11)
-        Add-Result '占用时 /P：取消后把原来的 App 重新打开' ((Any $lines 'start the installed app again') -and (Wait-ProcAt $RelExe 20))
+        Add-Result "占用时 /P：弹出说明（$($w.Text)），重试一次仍被占用、再点取消，退出码 11" ($w -and $w2 -and $p.ExitCode -eq 11 -and (Count $lines 'in use: vibe_ffi\.dll') -eq 2)
+        Add-Result '占用时 /P：第一轮结束了开着的 App，重试那轮已没有可结束的' ((Any $lines 'stop: app 1') -and (Any $lines 'stop: app 0'))
+        $back = Wait-ProcAt $RelExe 20
+        Add-Result "占用时 /P（不带 /R）：取消后把本次结束的 App 重新打开（原 pid $appPid，现 pid $($back.ProcessId)）" ((Any $lines 'start the installed app again') -and $back -and $back.ProcessId -ne $appPid)
+        $ready = Wait-BackendLine $shellMark 30
+        Add-Result "占用时 /P：重新打开的 App 后端可用（shell.log：$ready）" ($ready -match 'backend: native interface')
         Add-Result '占用时 /P：安装目录、登记一点没变' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
         Stop-ProcsAt $RelExe
         Stop-Process -Id $holder.Id -Force
@@ -620,6 +667,47 @@ switch ($Scenario) {
         $log = Invoke-Uninstall 'Vibe Usage'
         Assert-Uninstalled '卸载' 'Vibe Usage' $log
     }
+    'unpack-failure' {
+        # A real write failure while unpacking: a folder sits where
+        # vibe_ffi.dll has to be written in the staging folder, with a file in
+        # it held open, so the installer can neither clear it nor write the DLL.
+        Install-Tauri '0.7.10'
+        Set-FakeUserData 'plain'
+        $before = Get-UserData
+        $fingerprint = Get-InstallFingerprint 'Vibe Usage' -SkipStaging
+        $stage = Join-Path $Rel '.install-staging'
+        $held = Join-Path $stage 'vibe_ffi.dll\held.txt'
+        New-Item -ItemType Directory -Force -Path (Split-Path $held) | Out-Null
+        $holder = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "`$f = [IO.File]::Open('$held', 'OpenOrCreate', 'ReadWrite', 'None'); Start-Sleep 600" -PassThru -WindowStyle Hidden
+        Start-Sleep -Seconds 3
+        # Passive, as the app's update runs it (the old app has quit already).
+        $mark = Get-LogMark 'Vibe Usage'
+        $p = Start-Setup $Setup '/P /UPDATE /R'
+        $w = Wait-SetupWindow $p 120 'vibe_ffi\.dll'
+        if ($w) { Save-Dialog $w.Hwnd 'unpack-failure'; Close-Dialog $w.Hwnd 3 } # IDABORT
+        $p.WaitForExit(60000) | Out-Null
+        $lines = Read-NewLog 'Vibe Usage' $mark
+        $lines | ForEach-Object { Write-Host "      $_" }
+        $left = @(Get-RelFiles $stage)
+        Add-Result "解压时写入失败（/P /UPDATE /R）：NSIS 报错（$($w.Text)），点中止后退出码 13" ($w -and $p.ExitCode -eq 13 -and (Any $lines 'unpacking failed'))
+        Add-Result "解压时写入失败：已解出的文件都清掉了（暂存目录只剩占位的 $($left -join ', ')）" ($left.Count -eq 1 -and $left[0] -eq 'vibe_ffi.dll\held.txt')
+        $app = Wait-ProcAt $RelExe 20
+        Add-Result "解压时写入失败：把原来的 Tauri App 拉起来（pid $($app.ProcessId)）" ((Any $lines 'start the installed app again') -and $app)
+        Add-Result '解压时写入失败：安装目录（暂存目录以外）和登记一点没变' ((Get-InstallFingerprint 'Vibe Usage' -SkipStaging) -eq $fingerprint)
+        Stop-ProcsAt $RelExe
+        $r = Invoke-Setup $Setup '/S'
+        $left = @(Get-RelFiles $stage)
+        Add-Result "解压时写入失败（/S）：不弹窗，退出码 13，暂存目录只剩占位文件（$($left.Count) 个）" ($r.Code -eq 13 -and $left.Count -eq 1)
+        Add-Result '解压时写入失败（/S）：安装一点没变' ((Get-InstallFingerprint 'Vibe Usage' -SkipStaging) -eq $fingerprint)
+        Stop-Process -Id $holder.Id -Force
+        Start-Sleep -Seconds 2
+        $r = Invoke-Setup $Setup '/S'
+        Add-Result '去掉占位后再跑一次：退出码 0' ($r.Code -eq 0)
+        Assert-Installed '去掉占位后' 'Vibe Usage' $Version
+        Assert-UserData $before '解压失败前后'
+        $log = Invoke-Uninstall 'Vibe Usage'
+        Assert-Uninstalled '卸载' 'Vibe Usage' $log
+    }
     'old-windows' {
         # The test build demands a build number above any Windows, as on a
         # computer below 1809.
@@ -627,22 +715,42 @@ switch ($Scenario) {
         Set-FakeUserData 'plain'
         $before = Get-UserData
         $fingerprint = Get-InstallFingerprint 'Vibe Usage'
+        # 1. The updater has quit already: the app comes back at once, while the message is still up.
         $mark = Get-LogMark 'Vibe Usage'
         $p = Start-Setup $MinBuildSetup '/P /UPDATE /R'
         $w = Wait-SetupWindow $p 30
+        $app = Wait-ProcAt $RelExe 15
         if ($w) { Save-Dialog $w.Hwnd 'refused'; Close-MessageBox $w.Hwnd $p }
         $p.WaitForExit(30000) | Out-Null
         $lines = Read-NewLog 'Vibe Usage' $mark
         $lines | ForEach-Object { Write-Host "      $_" }
-        Add-Result "低于拒装线（/P /UPDATE /R）：一句话说明（$($w.Text)），退出码 10" ($w -and $p.ExitCode -eq 10 -and (Any $lines 'refused'))
-        $app = Wait-ProcAt $RelExe 15
-        Add-Result "低于拒装线：把原来的 Tauri App 拉起来（pid $($app.ProcessId)）" ([bool]$app)
+        Add-Result "低于拒装线（/P /UPDATE /R，旧 App 已退出）：一句话说明（$($w.Text)），退出码 10" ($w -and $p.ExitCode -eq 10 -and (Any $lines 'refused'))
+        Add-Result "低于拒装线：提示还开着时就把原来的 Tauri App 拉起来（pid $($app.ProcessId)）" ([bool]$app)
         Add-Result '低于拒装线：安装目录、登记一点没变' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
+        # 2. The old app is still on its way out (the 0.7.x updaters quit after
+        #    starting the installer, up to about 5 s): it comes back once gone.
+        $old = (Get-ProcsAt $RelExe | Select-Object -First 1).ProcessId
+        $mark = Get-LogMark 'Vibe Usage'
+        $p = Start-Setup $MinBuildSetup '/P /UPDATE /R'
+        Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "Start-Sleep -Seconds 4; Stop-Process -Id $old -Force" -WindowStyle Hidden | Out-Null
+        $w = Wait-SetupWindow $p 30
+        if ($w) { Close-MessageBox $w.Hwnd $p }
+        $p.WaitForExit(30000) | Out-Null
+        $lines = Read-NewLog 'Vibe Usage' $mark
+        $lines | ForEach-Object { Write-Host "      $_" }
+        $now = @(Get-ProcsAt $RelExe)
+        Add-Result "低于拒装线、旧 App 4 秒后才退出：退出码 10，旧进程 $old 退出后拉起新的（现 pid $($now.ProcessId -join ',')）" ($p.ExitCode -eq 10 -and (Any $lines 'start the installed app again') -and $now.Count -eq 1 -and $now[0].ProcessId -ne $old)
+        # 3. A copy the user keeps open (double-click while it runs): left alone, no second copy.
+        $keep = (Get-ProcsAt $RelExe | Select-Object -First 1).ProcessId
+        $mark = Get-LogMark 'Vibe Usage'
         $p = Start-Setup $MinBuildSetup ''
         $w = Wait-SetupWindow $p 30
         if ($w) { Close-MessageBox $w.Hwnd $p }
         $p.WaitForExit(30000) | Out-Null
-        Add-Result "低于拒装线（不带参数，App 开着）：退出码 10，不再多开一个（现有 $((Get-ProcsAt $RelExe).Count) 个）" ($p.ExitCode -eq 10 -and (Get-ProcsAt $RelExe).Count -eq 1)
+        $lines = Read-NewLog 'Vibe Usage' $mark
+        $lines | ForEach-Object { Write-Host "      $_" }
+        $now = @(Get-ProcsAt $RelExe)
+        Add-Result "低于拒装线（不带参数，App 正常开着）：退出码 10，等过仍在运行就保留，不多开（pid $keep → $($now.ProcessId -join ',')）" ($p.ExitCode -eq 10 -and (Any $lines 'still running; left as it is') -and $now.Count -eq 1 -and $now[0].ProcessId -eq $keep)
         Stop-ProcsAt $RelExe
         $r = Invoke-Setup $MinBuildSetup '/S'
         Start-Sleep -Seconds 3

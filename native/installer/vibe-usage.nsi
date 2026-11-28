@@ -126,6 +126,10 @@ Var VuCarryFh
 Var VuMoved
 Var VuTry
 Var VuReboot
+Var VuAppHits
+Var VuWait
+Var VuBack
+Var VuPhase
 Var VuDeleteData
 Var VuDeleteDataBox
 
@@ -309,15 +313,17 @@ Function ${UN}VU_FindProcesses
 FunctionEnd
 
 ; Ends the app and the bundled Node started from this installation.
-; $VuEnded: how many app processes were ended.
+; $VuEnded counts every app process this run has ended; it only grows, so
+; a retry that finds nothing left still knows the app has to come back.
 Function ${UN}VU_StopApp
   StrCpy $VuKill 1
   StrCpy $VuTarget "$INSTDIR\${MAINEXE}"
   Call ${UN}VU_FindProcesses
-  StrCpy $VuEnded $VuHits
+  StrCpy $VuAppHits $VuHits
+  IntOp $VuEnded $VuEnded + $VuHits
   StrCpy $VuTarget "$INSTDIR\node\node.exe"
   Call ${UN}VU_FindProcesses
-  ${VU_LOG} "stop: app $VuEnded, node $VuHits"
+  ${VU_LOG} "stop: app $VuAppHits, node $VuHits"
 FunctionEnd
 
 ; $VuLine -> $VuEntry: one manifest line, trimmed. "" for blank lines,
@@ -452,6 +458,7 @@ Function .onInit
   StrCpy $VuNoShortcuts 0
   StrCpy $VuTakeover 0
   StrCpy $VuEnded 0
+  StrCpy $VuPhase ""
   ClearErrors
   ${GetOptions} $VuArgs "/P" $0
   ${IfNot} ${Errors}
@@ -544,28 +551,59 @@ Function .onInit
   ${VU_LOG} "mode $VuMode, registered $VuRegistered [$VuRegVersion], passive $VuPassive, update $VuUpdate, relaunch $VuRelaunch, takeover $VuTakeover, folder $INSTDIR"
 FunctionEnd
 
-; Unsupported Windows: change nothing, bring the installed app back (the
-; updaters of 0.7.x exit right after starting the installer), say why, exit.
+; Starts the installed app unless a copy is running. A running copy may be
+; on its way out: the 0.7.x updaters start the installer and then quit,
+; which can take about 5 s while they end their child processes. So wait up
+; to $VuWait ticks of 250 ms for it to go; one still running after that is
+; a copy the user keeps open and is left alone (no second copy).
+; $VuBack: 1 once started.
+Function VU_BringBack
+  StrCpy $VuBack 0
+  ${Do}
+    StrCpy $VuKill 0
+    StrCpy $VuTarget "$INSTDIR\${MAINEXE}"
+    Call VU_FindProcesses
+    ${If} $VuHits = 0
+      ${VU_LOG} "start the installed app again"
+      Exec '"$INSTDIR\${MAINEXE}"'
+      StrCpy $VuBack 1
+      Return
+    ${EndIf}
+    ${If} $VuWait <= 0
+      ${VU_LOG} "the installed app is still running; left as it is"
+      Return
+    ${EndIf}
+    IntOp $VuWait $VuWait - 1
+    Sleep 250
+  ${Loop}
+FunctionEnd
+
+; Unsupported Windows: change nothing, bring the installed app back, say why,
+; exit. The app comes back at once if it is gone already; if it is still
+; there, it is checked again after the message (it may have been quitting).
 Function VU_Refuse
+  StrCpy $1 0
   ${If} $VuRegistered == 1
   ${AndIf} ${FileExists} "$INSTDIR\${MAINEXE}"
+    StrCpy $1 1
     ${If} $VuRelaunch == 1
     ${OrIf} $VuArgs == ""
-      StrCpy $VuKill 0
-      StrCpy $VuTarget "$INSTDIR\${MAINEXE}"
-      Call VU_FindProcesses
-      ${If} $VuHits = 0
-        ${VU_LOG} "start the installed app again"
-        Exec '"$INSTDIR\${MAINEXE}"'
-      ${EndIf}
+      StrCpy $1 2
+      StrCpy $VuWait 0
+      Call VU_BringBack
     ${EndIf}
-    ${IfNot} ${Silent}
+  ${EndIf}
+  ${IfNot} ${Silent}
+    ${If} $1 == 0
+      MessageBox MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND "$(VU_TOO_OLD)"
+    ${Else}
       MessageBox MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND "$(VU_TOO_OLD_KEPT)"
     ${EndIf}
-  ${Else}
-    ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND "$(VU_TOO_OLD)"
-    ${EndIf}
+  ${EndIf}
+  ${If} $1 == 2
+  ${AndIf} $VuBack == 0
+    StrCpy $VuWait 40
+    Call VU_BringBack
   ${EndIf}
   SetErrorLevel 10
   Quit
@@ -618,13 +656,8 @@ Function VU_FailUnchanged
   ${AndIf} ${FileExists} "$INSTDIR\${MAINEXE}"
     ${If} $VuEnded > 0
     ${OrIf} $VuRelaunch == 1
-      StrCpy $VuKill 0
-      StrCpy $VuTarget "$INSTDIR\${MAINEXE}"
-      Call VU_FindProcesses
-      ${If} $VuHits = 0
-        ${VU_LOG} "start the installed app again"
-        Exec '"$INSTDIR\${MAINEXE}"'
-      ${EndIf}
+      StrCpy $VuWait 40
+      Call VU_BringBack
     ${EndIf}
   ${EndIf}
   SetErrorLevel $VuFailCode
@@ -633,6 +666,7 @@ FunctionEnd
 
 Function VU_VerifyOne
   ${IfNot} ${FileExists} "$VuStage\$VuEntry"
+  ${OrIf} ${FileExists} "$VuStage\$VuEntry\*.*"
     StrCpy $VuMissing $VuEntry
     StrCpy $VuStop 1
   ${EndIf}
@@ -755,6 +789,7 @@ Section "-Install"
   SetOutPath "$INSTDIR"
   StrCpy $VuStage "$INSTDIR\${STAGING}"
   StrCpy $VuMoved 0
+  StrCpy $VuPhase "unpack"
 
   ; The wizard asks before closing a running copy.
   ${If} $VuPassive != 1
@@ -845,6 +880,7 @@ Section "-Install"
   FileClose $VuPlanFh
 
   ; 4. Move the new files in (a rename on the same disk, file by file).
+  StrCpy $VuPhase "replace"
   ${Do}
     StrCpy $VuFailed ""
     StrCpy $VuList "$VuStage\${MANIFEST}"
@@ -934,8 +970,20 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
+; NSIS aborts the section itself when unpacking fails for real (a file that
+; can't be written: disk full, a folder in the way; Abort on its message, or
+; the silent default). Before the first file is moved nothing was changed,
+; so recover as for any other failure then: clean up the staging folder and
+; bring the app back.
 Function .onInstFailed
-  ${VU_LOG} "setup ended without installing"
+  ${If} $VuPhase == "replace"
+    ${VU_LOG} "setup aborted while replacing files; run setup again to finish"
+    SetErrorLevel 12
+  ${Else}
+    ${VU_LOG} "unpacking failed"
+    StrCpy $VuFailCode 13
+    Call VU_FailUnchanged
+  ${EndIf}
 FunctionEnd
 
 Function VU_OnAbort
@@ -949,6 +997,7 @@ Function un.onInit
   SetShellVarContext current
   InitPluginsDir
   StrCpy $VuDeleteData 0
+  StrCpy $VuEnded 0
   Call un.VU_OpenLog
   ${VU_LOG} "${PRODUCT} ${VERSION} uninstall from $INSTDIR"
 FunctionEnd
