@@ -270,6 +270,13 @@ function Wait-SetupWindow([System.Diagnostics.Process]$Proc, [int]$TimeoutSec = 
     return $null
 }
 function Close-Dialog([IntPtr]$Hwnd, [int]$Id) { [VuInst]::PostMessageW($Hwnd, 0x0111, [IntPtr]$Id, [IntPtr]::Zero) | Out-Null } # WM_COMMAND IDOK=1 IDCANCEL=2
+# The single OK button of an MB_OK message box has the IDCANCEL id.
+function Close-MessageBox([IntPtr]$Hwnd, [System.Diagnostics.Process]$Proc) {
+    foreach ($id in 2, 1) {
+        Close-Dialog $Hwnd $id
+        if ($Proc.WaitForExit(3000)) { return }
+    }
+}
 
 # A run that must stop at the wizard (not be taken over): the setup is still
 # running with its window up after a few seconds and nothing was installed.
@@ -623,7 +630,7 @@ switch ($Scenario) {
         $mark = Get-LogMark 'Vibe Usage'
         $p = Start-Setup $MinBuildSetup '/P /UPDATE /R'
         $w = Wait-SetupWindow $p 30
-        if ($w) { Save-Dialog $w.Hwnd 'refused'; Close-Dialog $w.Hwnd 1 }
+        if ($w) { Save-Dialog $w.Hwnd 'refused'; Close-MessageBox $w.Hwnd $p }
         $p.WaitForExit(30000) | Out-Null
         $lines = Read-NewLog 'Vibe Usage' $mark
         $lines | ForEach-Object { Write-Host "      $_" }
@@ -633,7 +640,7 @@ switch ($Scenario) {
         Add-Result '低于拒装线：安装目录、登记一点没变' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
         $p = Start-Setup $MinBuildSetup ''
         $w = Wait-SetupWindow $p 30
-        if ($w) { Close-Dialog $w.Hwnd 1 }
+        if ($w) { Close-MessageBox $w.Hwnd $p }
         $p.WaitForExit(30000) | Out-Null
         Add-Result "低于拒装线（不带参数，App 开着）：退出码 10，不再多开一个（现有 $((Get-ProcsAt $RelExe).Count) 个）" ($p.ExitCode -eq 10 -and (Get-ProcsAt $RelExe).Count -eq 1)
         Stop-ProcsAt $RelExe
