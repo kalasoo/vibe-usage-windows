@@ -14,6 +14,8 @@ public enum DemoQuotas
     CursorLoading, CursorReadFailed, ClaudeLoginExpired, CursorNotEntitled, ClaudeStale, Dots,
     CursorSignIn, CursorSignInExpired, CodexPausedKept, CodexPausedEmpty, ClaudePolicy, ClaudePolicyKept,
     ClaudeNonSubscription, CodexExhaustedNoWindow, GrokExpired, ClaudeWeeklyFable, ClaudePro, AgyCrowded,
+    /// <summary>Nothing read yet: every snapshot without a time (the start-up wait for the proxy).</summary>
+    NeverRead,
     /// <summary>One provider replaced by <see cref="DemoScene.Reading"/> (the Windows state scenes).</summary>
     Custom,
 }
@@ -34,6 +36,8 @@ public sealed record DemoScene(string Id, string Title)
     public (string Provider, Func<DemoReadings, JsonObject> Read)? Reading { get; init; }
     public Provider? Selected { get; init; }
     public string[] Refreshing { get; init; } = [];
+    /// <summary>The backend waits for the proxy at a sign-in start: refreshing, with no providers named.</summary>
+    public bool StartupWait { get; init; }
     /// <summary>Providers the app did not detect (「未检测到安装」).</summary>
     public string[] NotDetected { get; init; } = [];
     public Provider? HoveredOverviewRow { get; init; }
@@ -95,7 +99,7 @@ public static class DemoScenes
         new("132f", "还没有订阅") { Subscriptions = [] },
         new("132g", "只有一个订阅：没有概览那一排") { Subscriptions = ["claudeCode"] },
         new("132h", "Fable 快用完：概览里多一个红色的 Fable") { Quotas = DemoQuotas.FableAlert },
-        new("132i", "点进 Claude：中间是最紧的 Fable") { Selected = Provider.ClaudeCode, Quotas = DemoQuotas.FableAlert },
+        new("132i", "点进 Claude：Fable 快用完，环中间仍是 5h") { Selected = Provider.ClaudeCode, Quotas = DemoQuotas.FableAlert },
         new("132j", "三个额度：OpenCode Go") { Subscriptions = ["claudeCode", "codex", "cursor", "opencode-go"], Selected = Provider.OpenCodeGo },
         new("132k", "四个额度：另有 1 项") { Selected = Provider.ClaudeCode, Quotas = DemoQuotas.ClaudeExtra },
         new("132l", "点另有 1 项：全部列出") { Selected = Provider.ClaudeCode, Quotas = DemoQuotas.ClaudeExtra, Expanded = true },
@@ -140,6 +144,13 @@ public static class DemoScenes
         new("claude-no5h-fable-detail", "Claude 没有 5h、有 Fable：只画外圈") { Selected = Provider.ClaudeCode, Quotas = DemoQuotas.ClaudeWeeklyFable },
         new("claude-pro-detail", "Claude Pro：没有 Fable") { Selected = Provider.ClaudeCode, Quotas = DemoQuotas.ClaudePro },
         new("claude-pro-single", "只开 Claude Pro 一家") { Subscriptions = ["claudeCode"], Quotas = DemoQuotas.ClaudePro },
+
+        // A read in flight elsewhere: the backend only reads everything, so 「刷新额度」 and 「重试」 wait (#109 review).
+        new("win-refresh-other", "Codex 在读、看的是 Grok：刷新额度转圈不可点") { Selected = Provider.Grok, Refreshing = ["codex"] },
+        new("win-retry-busy", "Codex 在读、Cursor 读取失败：重试不可点") { Selected = Provider.Cursor, Refreshing = ["codex"], Quotas = DemoQuotas.CursorReadFailed },
+        // Sign-in start, waiting for the proxy: refreshing without providers.
+        new("win-starting", "开机等代理：每家都写正在读取，刷新不可点") { StartupWait = true, Quotas = DemoQuotas.NeverRead },
+        new("win-starting-detail", "开机等代理：点进 Codex，环中间转圈") { StartupWait = true, Quotas = DemoQuotas.NeverRead, Selected = Provider.Codex },
 
         // docs/SUBSCRIPTION_QUOTAS.md 「空态判定（不猜）」, row by row.
         State("win-empty-nowindow", "没有生效的额度窗口", "codex", b => b.Empty("codex", reason: "noWindow")),
@@ -448,6 +459,9 @@ public sealed class DemoReadings(DateTimeOffset now)
                 Set(Snapshot("codex", null, Window(53, 168, 64), "Pro"));
                 Set(Snapshot("claudeCode", Window(99, 5, 88), Window(39, 168, 21), "Max"));
                 Set(Snapshot("antigravity", new JsonObject { ["utilization"] = 0 }, Window(100, 168, 91)));
+                break;
+            case DemoQuotas.NeverRead:
+                foreach (var id in all.Keys.ToArray()) all[id] = Bare(id);
                 break;
             case DemoQuotas.Custom when scene.Reading is { } reading:
                 Set(reading.Read(this));

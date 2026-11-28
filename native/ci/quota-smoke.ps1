@@ -149,7 +149,48 @@ if ($overview) {
     Pump 800
     $l = New-LogLines
     Add-Result 'Q9 键盘：从概览按 Tab 到第一个圆钮，回车打开' (Any $l 'click sub-') $l
+
+    # The 30 s redraw keeps the keyboard where the user moved it, not on the last clicked control.
+    $ui = Elements $proc.Id
+    $overview = Find $ui '^概览$'
+    if ($overview) {
+        $o = Center $overview
+        Click $o[0] $o[1]
+        Pump 600
+        Key 0x09
+        Pump 300
+        New-LogLines | Out-Null
+        Pump 32000
+        Key 0x0D
+        Pump 800
+        $l = New-LogLines
+        Add-Result 'Q12 键盘停在圆钮上过了 30 秒重绘：回车仍打开这个圆钮，不跳回概览' ((Any $l 'click sub-') -and -not (Any $l 'click overview')) $l
+    }
 }
+
+# --- A read in flight elsewhere: the backend only reads everything ----------------------------
+$proc = Start-Scene 'win-refresh-other'
+$ui = Elements $proc.Id
+$refresh = Find $ui '^刷新额度$'
+if ($refresh) {
+    $f = Center $refresh
+    Click $f[0] $f[1]
+    Pump 800
+}
+$l = New-LogLines
+Add-Result 'Q13 Codex 在读、看的是 Grok：刷新额度不可点，点了也不发全量刷新' ([bool]$refresh -and -not $refresh.Enabled -and -not (Any $l 'quota refresh requested')) $l
+$proc = Start-Scene 'win-retry-busy'
+$ui = Elements $proc.Id
+$retry = Find $ui '^重试$'
+Add-Result 'Q14 Codex 在读、Cursor 读取失败：重试不可点' ([bool]$retry -and -not $retry.Enabled -and -not (Find $ui '^刷新额度$').Enabled) @()
+
+# --- Sign-in start waiting for the proxy: refreshing with no providers named -----------------
+$proc = Start-Scene 'win-starting'
+$ui = Elements $proc.Id
+$reading = @($ui | Where-Object { $_.Type -eq 'Button' -and $_.Name -match ' · 正在读取…$' })
+$refresh = Find $ui '^刷新额度$'
+Add-Result "Q15 开机等代理：$($reading.Count) 个圆钮写正在读取（应为 4），刷新额度不可点" ($reading.Count -eq 4 -and [bool]$refresh -and -not $refresh.Enabled) ($reading | ForEach-Object { $_.Name })
+Shot 'starting'
 
 # --- 132k: 另有 1 项 ------------------------------------------------------------------------
 $proc = Start-Scene '132k'
@@ -169,6 +210,6 @@ if ($fold) {
 Stop-App
 $all = if (Test-Path $log) { @(Get-Content $log -Encoding utf8) } else { @() }
 $bad = @($all | Where-Object { $_ -match 'unhandled|launch failed|backend: native' })
-Add-Result 'Q11 整个过程走假后端、没有未处理的异常' ($bad.Count -eq 0 -and [bool]($all | Where-Object { $_ -match 'backend: fake \(131a\)' })) $bad
+Add-Result 'Q16 整个过程走假后端、没有未处理的异常' ($bad.Count -eq 0 -and [bool]($all | Where-Object { $_ -match 'backend: fake \(131a\)' })) $bad
 Write-Summary (Join-Path $OutDir 'quota-smoke-results.json')
 if ($script:Results | Where-Object { -not $_.Pass }) { exit 1 }

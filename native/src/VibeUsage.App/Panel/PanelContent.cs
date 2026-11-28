@@ -26,7 +26,7 @@ namespace VibeUsage.App.Panel;
 /// </summary>
 internal sealed partial class PanelWindow
 {
-    private readonly Dictionary<string, Button> focusables = [];
+    private readonly Dictionary<string, Control> focusables = [];
     private string? focusKey;
     private bool focusByKeyboard;
     private string? lastSyncKind;
@@ -64,7 +64,23 @@ internal sealed partial class PanelWindow
         RestoreFocus();
     }
 
-    /// <summary>After a rebuild, the control the user just used keeps the keyboard, if the panel has it.</summary>
+    /// <summary>
+    /// Registers a control that keeps the keyboard across a rebuild (the
+    /// 30 s redraw, a backend event): the key names it by what it is (a
+    /// product, an allowance), not by its place, so the same control gets
+    /// the focus back.
+    /// </summary>
+    private void Focusable(Control c, string key)
+    {
+        focusables[key] = c;
+        c.GotFocus += (_, _) =>
+        {
+            focusKey = key;
+            focusByKeyboard = c.FocusState == FocusState.Keyboard;
+        };
+    }
+
+    /// <summary>After a rebuild, the control the user just used or moved to keeps the keyboard, if the panel has it.</summary>
     private void RestoreFocus()
     {
         if (focusKey is not string key || !focusables.TryGetValue(key, out var b)) return;
@@ -443,7 +459,7 @@ internal sealed partial class PanelWindow
             b.PointerExited += (_, _) => hover(false);
             b.PointerCanceled += (_, _) => hover(false);
         }
-        focusables[key] = b;
+        Focusable(b, key);
         return b;
     }
 

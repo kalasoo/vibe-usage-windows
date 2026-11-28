@@ -77,7 +77,7 @@ public class DemoSceneTests
         var cache = await backend.GetCachedRateLimitsAsync();
         var products = await backend.GetQuotaProductsAsync();
         var enabled = settings.SelectedQuotaProductIds.Select(DisplayMapping.Provider).ToArray();
-        var refreshing = cache.Refreshing ? cache.Providers.Select(DisplayMapping.Provider).ToHashSet() : null;
+        var refreshing = QuotaRefresh.Reading(cache, settings.SelectedQuotaProductIds)?.Select(DisplayMapping.Provider).ToHashSet();
         var detected = products.Where(p => p.IsDetected).Select(p => DisplayMapping.Provider(p.Provider)).ToHashSet();
         var display = new QuotaPanelDisplay(cache.Snapshots.Select(DisplayMapping.Quota).ToArray(), enabled, scene.Selected,
             DateTimeOffset.Now, refreshing, detected);
@@ -133,6 +133,28 @@ public class DemoSceneTests
         using var __ = b2;
         Assert.Equal("另有 1 项", claude.Detail!.FoldLabel);
         Assert.Equal("额外", claude.Detail.Rows[^1].Label);
+    }
+
+    [Fact]
+    public async Task StartUpWaitReadsAsLoadingEverywhere()
+    {
+        var (backend, display) = await Load("win-starting");
+        using var _ = backend;
+        Assert.True((await backend.GetCachedRateLimitsAsync()) is { Refreshing: true, Providers.Length: 0 });
+        Assert.True(display.IsRefreshing);
+        Assert.All(display.Overview.Rows, r => Assert.True(r.ShowsSkeleton));
+        Assert.All(display.Buttons, b => Assert.Equal("正在读取…", b.ButtonStatus));
+    }
+
+    [Fact]
+    public async Task AReadElsewhereStillHoldsTheFullRefresh()
+    {
+        var (backend, display) = await Load("win-refresh-other");
+        using var _ = backend;
+        // Not in Grok's own scope, yet the only refresh there is reads everything.
+        Assert.Equal(D.Provider.Grok, display.Detail!.Provider);
+        Assert.False(display.IsRefreshing);
+        Assert.True(QuotaRefresh.Busy(await backend.GetCachedRateLimitsAsync()));
     }
 
     [Fact]
@@ -197,4 +219,26 @@ public class SubscriptionOrderTests
     public void EnabledProductsMissingFromTheStoredOrderJoinIt() =>
         Assert.Equal([B.Provider.Codex, B.Provider.ClaudeCode],
             SubscriptionOrder.Move([], [B.Provider.ClaudeCode, B.Provider.Codex], B.Provider.Codex, B.Provider.ClaudeCode));
+}
+
+public class QuotaRefreshTests
+{
+    private static readonly B.Provider[] Enabled = [B.Provider.Codex, B.Provider.Grok];
+
+    [Fact]
+    public void AnyReadInFlightHoldsTheRefresh()
+    {
+        Assert.False(QuotaRefresh.Busy(null));
+        Assert.False(QuotaRefresh.Busy(new QuotaCache([], false, [])));
+        Assert.True(QuotaRefresh.Busy(new QuotaCache([], true, [B.Provider.Codex])));
+        Assert.True(QuotaRefresh.Busy(new QuotaCache([], true, [])));
+    }
+
+    [Fact]
+    public void TheStartUpWaitReadsEveryEnabledSubscription()
+    {
+        Assert.Null(QuotaRefresh.Reading(new QuotaCache([], false, [B.Provider.Codex]), Enabled));
+        Assert.Equal([B.Provider.Codex], QuotaRefresh.Reading(new QuotaCache([], true, [B.Provider.Codex]), Enabled)!.ToArray());
+        Assert.Equal(Enabled.ToHashSet(), QuotaRefresh.Reading(new QuotaCache([], true, []), Enabled));
+    }
 }

@@ -79,8 +79,9 @@ internal sealed class DemoData
             case "get_cached_rate_limits":
                 lock (gate)
                 {
-                    string[] reading = refreshing ? Enabled : scene.Refreshing;
-                    return Element(Cache(reading));
+                    if (refreshing) return Element(Cache(Enabled));
+                    // The start-up wait: refreshing, no providers named yet.
+                    return Element(scene.StartupWait ? Cache([], refreshingFlag: true) : Cache(scene.Refreshing));
                 }
             case "get_rate_limits":
                 StartRefresh(fake);
@@ -110,10 +111,10 @@ internal sealed class DemoData
         }
     }
 
-    private JsonObject Cache(string[] reading) => new()
+    private JsonObject Cache(string[] reading, bool? refreshingFlag = null) => new()
     {
         ["snapshots"] = Quotas(),
-        ["refreshing"] = reading.Length > 0,
+        ["refreshing"] = refreshingFlag ?? reading.Length > 0,
         ["providers"] = Strings(reading),
     };
 

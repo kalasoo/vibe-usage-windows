@@ -57,11 +57,13 @@ internal sealed partial class PanelWindow
 
     /// <summary>
     /// 「刷新额度」 (132s–132u): quotas only. It spins and takes no clicks while
-    /// a read in its scope is in flight, including the reads an open starts.
+    /// a read is in flight, including the reads an open starts and the
+    /// start-up wait. Any read, not only one in its scope: the backend can
+    /// only read everything (<see cref="State.QuotaRefresh"/>).
     /// </summary>
     private Button RefreshButton(QuotaPanelDisplay quota)
     {
-        bool spinning = quota.IsRefreshing;
+        bool spinning = model.QuotasBusy || quota.IsRefreshing;
         var box = new Grid { Width = 14, Height = 14, Background = Theme.Transparent };
         Canvas? icon = null;
         if (spinning)
@@ -73,7 +75,7 @@ internal sealed partial class PanelWindow
             icon = QuotaIcons.Refresh(Theme.Secondary);
             box.Children.Add(icon);
         }
-        var b = Bare(box, "refresh", "刷新额度", () => model.RefreshQuotas(quota),
+        var b = Bare(box, "refresh", "刷新额度", () => model.RefreshQuotas(quota.Detail?.Provider),
             icon == null ? null : Lights(Theme.Secondary, brush => QuotaIcons.Paint(icon, brush)), "刷新额度");
         b.HorizontalAlignment = HorizontalAlignment.Right;
         b.IsEnabled = !spinning;
@@ -485,6 +487,7 @@ internal sealed partial class PanelWindow
         // Not a button (a click does nothing): a focus stop that reads the row and shows its tooltip.
         var holder = new InfoRow { Content = g, IsTabStop = true, UseSystemFocusVisuals = true };
         AutomationProperties.SetName(holder, spoken);
+        Focusable(holder, $"allowance-{provider}-{m.Id}");
         var tip = QuotaFormat.Tooltip(m);
         void Light(bool on)
         {
@@ -634,8 +637,10 @@ internal sealed partial class PanelWindow
             var inside = new Grid { Height = 22 };
             inside.Children.Add(Theme.AtBaseline(label, Theme.BaselineIn(22, (11, Face.Text))));
             var capsule = new Border { Height = 22, CornerRadius = new CornerRadius(11), Padding = new Thickness(11, 0, 11, 0), Background = Theme.Chip, Child = inside };
-            var retry = Bare(capsule, "retry", "重试", () => model.RefreshQuotas(quota));
+            var retry = Bare(capsule, "retry", "重试", () => model.RefreshQuotas(d.Provider));
             retry.Margin = new Thickness(0, 10, 0, 0);
+            // Like 「刷新额度」: no second full read while one is in flight.
+            retry.IsEnabled = !model.QuotasBusy;
             stack.Children.Add(retry);
         }
         g.Children.Add(stack);
