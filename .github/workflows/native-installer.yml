@@ -2,8 +2,9 @@
 # as native-app.yml does and makes the installers: the release identity and
 # the external-test identity (LZMA, as shipped; the size goes to the run
 # summary), plus CI-only test builds: the next patch version with one extra
-# file, two that exit halfway (after unpacking, after half the files), and
-# one that demands a Windows build no computer has. Unsigned (signing is not
+# file, two that exit halfway (after unpacking, after half the files), one
+# that demands a Windows build no computer has, one that NSIS aborts while
+# unpacking, and one that asks for 2 TB of free space. Unsigned (signing is not
 # wired up in this step; see native/README.md).
 #
 # scenarios runs native/installer/ci/scenarios.ps1 on separate Windows 2022
@@ -107,7 +108,9 @@ jobs:
             @{ Name = 'ci-next-version.exe'; Args = @('--app', 'out/app-next', '--version', $next, '--define', 'FAST_COMPRESSION=1') },
             @{ Name = 'ci-exit-after-unpack.exe'; Args = @('--app', 'out/app', '--define', 'TEST_EXIT_AFTER_UNPACK=1', '--define', 'FAST_COMPRESSION=1') },
             @{ Name = 'ci-exit-after-moves.exe'; Args = @('--app', 'out/app', '--define', "TEST_EXIT_AFTER_MOVES=$([math]::Floor($files.Count / 2))", '--define', 'FAST_COMPRESSION=1') },
-            @{ Name = 'ci-min-build.exe'; Args = @('--app', 'out/app', '--define', 'MIN_BUILD=99999', '--define', 'FAST_COMPRESSION=1') }
+            @{ Name = 'ci-min-build.exe'; Args = @('--app', 'out/app', '--define', 'MIN_BUILD=99999', '--define', 'FAST_COMPRESSION=1') },
+            @{ Name = 'ci-unpack-abort.exe'; Args = @('--app', 'out/app', '--define', 'TEST_ABORT_IN_UNPACK=1', '--define', 'FAST_COMPRESSION=1') },
+            @{ Name = 'ci-no-space.exe'; Args = @('--app', 'out/app', '--define', 'TEST_NEED_EXTRA_KB=2000000000', '--define', 'FAST_COMPRESSION=1') }
           )
           $t = Get-Date
           $running = foreach ($b in $builds) {

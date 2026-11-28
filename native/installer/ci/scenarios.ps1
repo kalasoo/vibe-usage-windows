@@ -104,6 +104,8 @@ $NextSetup = Join-Path $Installers 'ci-next-version.exe'
 $ExitAfterUnpack = Join-Path $Installers 'ci-exit-after-unpack.exe'
 $ExitAfterMoves = Join-Path $Installers 'ci-exit-after-moves.exe'
 $MinBuildSetup = Join-Path $Installers 'ci-min-build.exe'
+$UnpackAbortSetup = Join-Path $Installers 'ci-unpack-abort.exe'
+$NoSpaceSetup = Join-Path $Installers 'ci-no-space.exe'
 $Extra = 'vu-ci-extra\only-in-next.txt'
 
 $Rel = Join-Path $env:LOCALAPPDATA 'Vibe Usage'
@@ -609,9 +611,11 @@ switch ($Scenario) {
         Set-FakeUserData 'plain'
         $before = Get-UserData
         $fingerprint = Get-InstallFingerprint 'Vibe Usage'
-        # Another process holds the backend DLL open exclusively (not ours, so not ended).
+        # Another process (not ours, so not ended) holds the backend DLL open
+        # the way a scanner does: reading, others may read too. Replacing it
+        # fails; the app can still load it.
         $dll = Join-Path $Rel 'vibe_ffi.dll'
-        $holder = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "`$f = [IO.File]::Open('$dll', 'Open', 'Read', 'None'); Start-Sleep 600" -PassThru -WindowStyle Hidden
+        $holder = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "`$f = [IO.File]::Open('$dll', 'Open', 'Read', 'Read'); Start-Sleep 600" -PassThru -WindowStyle Hidden
         Start-Sleep -Seconds 3
         $r = Invoke-Setup $NextSetup '/S'
         Add-Result "占用时 /S：退出码 11（$($r.Seconds) 秒），日志记下被占用的文件" ($r.Code -eq 11 -and (Any $r.Log 'in use: vibe_ffi.dll'))
@@ -668,14 +672,17 @@ switch ($Scenario) {
         Assert-Uninstalled '卸载' 'Vibe Usage' $log
     }
     'unpack-failure' {
-        # A real write failure while unpacking: a folder sits where
-        # vibe_ffi.dll has to be written in the staging folder, with a file in
-        # it held open, so the installer can neither clear it nor write the DLL.
+        # Unpacking fails before anything is replaced; each time the staging
+        # folder is cleared, the old app comes back when it should, and the
+        # installation stays as it was.
         Install-Tauri '0.7.10'
         Set-FakeUserData 'plain'
         $before = Get-UserData
         $fingerprint = Get-InstallFingerprint 'Vibe Usage' -SkipStaging
         $stage = Join-Path $Rel '.install-staging'
+        # 1. A real write failure: a folder sits where vibe_ffi.dll has to be
+        #    written in the staging folder, with a file in it held open, so the
+        #    installer can neither clear it nor write the DLL.
         $held = Join-Path $stage 'vibe_ffi.dll\held.txt'
         New-Item -ItemType Directory -Force -Path (Split-Path $held) | Out-Null
         $holder = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "`$f = [IO.File]::Open('$held', 'OpenOrCreate', 'ReadWrite', 'None'); Start-Sleep 600" -PassThru -WindowStyle Hidden
@@ -683,16 +690,16 @@ switch ($Scenario) {
         # Passive, as the app's update runs it (the old app has quit already).
         $mark = Get-LogMark 'Vibe Usage'
         $p = Start-Setup $Setup '/P /UPDATE /R'
-        $w = Wait-SetupWindow $p 120 'vibe_ffi\.dll'
-        if ($w) { Save-Dialog $w.Hwnd 'unpack-failure'; Close-Dialog $w.Hwnd 3 } # IDABORT
-        $p.WaitForExit(60000) | Out-Null
+        $w = Wait-SetupWindow $p 120 "(couldn't unpack|没能完整解压)"
+        $app = Wait-ProcAt $RelExe 5
+        if ($w) { Save-Dialog $w.Hwnd 'unpack-failure'; Close-MessageBox $w.Hwnd $p }
+        $p.WaitForExit(30000) | Out-Null
         $lines = Read-NewLog 'Vibe Usage' $mark
         $lines | ForEach-Object { Write-Host "      $_" }
         $left = @(Get-RelFiles $stage)
-        Add-Result "解压时写入失败（/P /UPDATE /R）：NSIS 报错（$($w.Text)），点中止后退出码 13" ($w -and $p.ExitCode -eq 13 -and (Any $lines 'unpacking failed'))
+        Add-Result "解压时写入失败（/P /UPDATE /R）：没有 NSIS 的中止/重试框，只说一句（$($w.Text)），退出码 13" ($w -and $p.ExitCode -eq 13 -and (Any $lines 'unpacked files incomplete: vibe_ffi\.dll'))
         Add-Result "解压时写入失败：已解出的文件都清掉了（暂存目录只剩占位的 $($left -join ', ')）" ($left.Count -eq 1 -and $left[0] -eq 'vibe_ffi.dll\held.txt')
-        $app = Wait-ProcAt $RelExe 20
-        Add-Result "解压时写入失败：把原来的 Tauri App 拉起来（pid $($app.ProcessId)）" ((Any $lines 'start the installed app again') -and $app)
+        Add-Result "解压时写入失败：提示弹出前就把原来的 Tauri App 拉起来（pid $($app.ProcessId)）" ((Any $lines 'start the installed app again') -and $app)
         Add-Result '解压时写入失败：安装目录（暂存目录以外）和登记一点没变' ((Get-InstallFingerprint 'Vibe Usage' -SkipStaging) -eq $fingerprint)
         Stop-ProcsAt $RelExe
         $r = Invoke-Setup $Setup '/S'
@@ -701,9 +708,32 @@ switch ($Scenario) {
         Add-Result '解压时写入失败（/S）：安装一点没变' ((Get-InstallFingerprint 'Vibe Usage' -SkipStaging) -eq $fingerprint)
         Stop-Process -Id $holder.Id -Force
         Start-Sleep -Seconds 2
+        Remove-Item $stage -Recurse -Force
+        # 2. Not enough disk space (the test build asks for 2 TB more): said
+        #    before unpacking anything.
+        $mark = Get-LogMark 'Vibe Usage'
+        $p = Start-Setup $NoSpaceSetup '/P /UPDATE /R'
+        $w = Wait-SetupWindow $p 60 '(Not enough disk space|磁盘空间不够)'
+        $app = Wait-ProcAt $RelExe 5
+        if ($w) { Save-Dialog $w.Hwnd 'no-space'; Close-MessageBox $w.Hwnd $p }
+        $p.WaitForExit(30000) | Out-Null
+        $lines = Read-NewLog 'Vibe Usage' $mark
+        $lines | ForEach-Object { Write-Host "      $_" }
+        Add-Result "空间不足：解压前就说明（$($w.Text)），退出码 15，没建暂存目录" ($w -and $p.ExitCode -eq 15 -and (Any $lines 'not enough space') -and -not (Test-Path $stage))
+        Add-Result "空间不足：把原来的 Tauri App 拉起来（pid $($app.ProcessId)）" ((Any $lines 'start the installed app again') -and $app)
+        Add-Result '空间不足：安装一点没变' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
+        Stop-ProcsAt $RelExe
+        # 3. NSIS aborts the section itself while unpacking (a write failing
+        #    halfway); silent runs recover at once.
+        $r = Invoke-Setup $UnpackAbortSetup '/S /R'
+        Add-Result "NSIS 中止解压（/S /R）：退出码 13，走恢复（$(($r.Log | Select-Object -Last 2) -join ' / ')）" ($r.Code -eq 13 -and (Any $r.Log 'test build: abort while unpacking') -and (Any $r.Log 'unpacking failed'))
+        Add-Result 'NSIS 中止解压：暂存目录清掉了' (-not (Test-Path $stage))
+        Add-Result "NSIS 中止解压：带 /R 时把原来的 Tauri App 拉起来" ((Any $r.Log 'start the installed app again') -and (Wait-ProcAt $RelExe 20))
+        Add-Result 'NSIS 中止解压：安装一点没变' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
+        Stop-ProcsAt $RelExe
         $r = Invoke-Setup $Setup '/S'
-        Add-Result '去掉占位后再跑一次：退出码 0' ($r.Code -eq 0)
-        Assert-Installed '去掉占位后' 'Vibe Usage' $Version
+        Add-Result '之后再跑一次：退出码 0' ($r.Code -eq 0)
+        Assert-Installed '之后再跑一次' 'Vibe Usage' $Version
         Assert-UserData $before '解压失败前后'
         $log = Invoke-Uninstall 'Vibe Usage'
         Assert-Uninstalled '卸载' 'Vibe Usage' $log

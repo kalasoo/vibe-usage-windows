@@ -130,6 +130,9 @@ Var VuAppHits
 Var VuWait
 Var VuBack
 Var VuPhase
+Var VuFailText
+Var VuNeedMb
+Var VuUnpackError
 Var VuDeleteData
 Var VuDeleteDataBox
 
@@ -198,6 +201,8 @@ LangString VU_WRITE_FAILED ${LANG_SIMPCHINESE} "安装没完成，这个文件�
 LangString VU_WRITE_FAILED ${LANG_ENGLISH} "Setup didn't finish; this file couldn't be written:$\r$\n$VuFailed$\r$\n$\r$\nRetry, or run the installer again later."
 LangString VU_UNPACK_FAILED ${LANG_SIMPCHINESE} "安装包没能完整解压，没有做任何改动。"
 LangString VU_UNPACK_FAILED ${LANG_ENGLISH} "The installer couldn't unpack all files. Nothing was changed."
+LangString VU_NO_SPACE ${LANG_SIMPCHINESE} "磁盘空间不够，需要约 $VuNeedMb MB。没有做任何改动。"
+LangString VU_NO_SPACE ${LANG_ENGLISH} "Not enough disk space; about $VuNeedMb MB is needed. Nothing was changed."
 LangString VU_ANOTHER ${LANG_SIMPCHINESE} "另一个 $(^NameDA) 安装程序正在运行。"
 LangString VU_ANOTHER ${LANG_ENGLISH} "Another $(^NameDA) setup is running."
 LangString VU_DESKTOP_SHORTCUT ${LANG_SIMPCHINESE} "创建桌面快捷方式"
@@ -459,6 +464,7 @@ Function .onInit
   StrCpy $VuTakeover 0
   StrCpy $VuEnded 0
   StrCpy $VuPhase ""
+  StrCpy $VuFailText ""
   ClearErrors
   ${GetOptions} $VuArgs "/P" $0
   ${IfNot} ${Errors}
@@ -645,9 +651,9 @@ Function VU_DesktopShortcut
   CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${MAINEXE}"
 FunctionEnd
 
-; Nothing in the installation was changed: start the old app again if this
-; setup ended it or the caller asked for a relaunch, then exit with
-; $VuFailCode.
+; Nothing in the installation was changed: clear the staging folder, start
+; the old app again if this setup ended it or the caller asked for a
+; relaunch, show $VuFailText (unless silent or empty), exit with $VuFailCode.
 Function VU_FailUnchanged
   ${VU_LOG} "failed with $VuFailCode; installation unchanged"
   RMDir /r "$VuStage"
@@ -660,8 +666,45 @@ Function VU_FailUnchanged
       Call VU_BringBack
     ${EndIf}
   ${EndIf}
+  ${IfNot} ${Silent}
+  ${AndIf} $VuFailText != ""
+    MessageBox MB_OK|MB_ICONSTOP "$VuFailText"
+  ${EndIf}
   SetErrorLevel $VuFailCode
   Quit
+FunctionEnd
+
+; Room for the unpacked copy next to the installed one, plus a tenth. A
+; full disk is the likely way unpacking fails for real; NSIS would abort
+; with a misleading message and leave the window up.
+Function VU_CheckSpace
+  !ifndef TEST_NEED_EXTRA_KB
+    !define TEST_NEED_EXTRA_KB 0
+  !endif
+  StrCpy $0 "$INSTDIR"
+  System::Call 'kernel32::GetDiskFreeSpaceExW(w r0, *l .r1, *l .r2, *l .r3) i .r4'
+  ${If} $4 = 0
+    ${VU_LOG} "free space unknown; not checked"
+    Return
+  ${EndIf}
+  System::Int64Op $1 / 1024
+  Pop $1
+  System::Int64Op ${ESTIMATED_KB} * 11
+  Pop $2
+  System::Int64Op $2 / 10
+  Pop $2
+  System::Int64Op $2 + ${TEST_NEED_EXTRA_KB}
+  Pop $2
+  System::Int64Op $1 < $2
+  Pop $3
+  ${If} $3 == 1
+    ${VU_LOG} "not enough space: $1 KB free, $2 KB needed"
+    System::Int64Op $2 / 1024
+    Pop $VuNeedMb
+    StrCpy $VuFailText "$(VU_NO_SPACE)"
+    StrCpy $VuFailCode 15
+    Call VU_FailUnchanged
+  ${EndIf}
 FunctionEnd
 
 Function VU_VerifyOne
@@ -807,11 +850,24 @@ Section "-Install"
   ${EndIf}
 
   ; 1. Unpack next to the installed files; the running app is not touched yet.
+  ;    A file that can't be written is skipped (SetOverwrite try: no NSIS
+  ;    Abort/Retry/Ignore box, no abort) and the check below catches it.
+  Call VU_CheckSpace
   RMDir /r "$VuStage"
   SetDetailsPrint none
-  SetOverwrite on
+  SetOverwrite try
+  ClearErrors
   !include "${PAYLOAD}"
+  StrCpy $VuUnpackError 0
+  ${If} ${Errors}
+    StrCpy $VuUnpackError 1 ; a skipped file may be a stale leftover that exists
+  ${EndIf}
+  SetOverwrite on
   SetDetailsPrint both
+!ifdef TEST_ABORT_IN_UNPACK
+  ${VU_LOG} "test build: abort while unpacking"
+  Abort
+!endif
 
   StrCpy $VuMissing ""
   StrCpy $VuList "$VuStage\${MANIFEST}"
@@ -821,11 +877,13 @@ Section "-Install"
     GetFunctionAddress $VuCb VU_VerifyOne
     Call VU_ForEach
   ${EndIf}
+  ${If} $VuMissing == ""
+  ${AndIf} $VuUnpackError == 1
+    StrCpy $VuMissing "(a file could not be written)"
+  ${EndIf}
   ${If} $VuMissing != ""
     ${VU_LOG} "unpacked files incomplete: $VuMissing"
-    ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONSTOP "$(VU_UNPACK_FAILED)"
-    ${EndIf}
+    StrCpy $VuFailText "$(VU_UNPACK_FAILED)"
     StrCpy $VuFailCode 13
     Call VU_FailUnchanged
   ${EndIf}
@@ -858,6 +916,7 @@ Section "-Install"
     ${EndIf}
     ${VU_LOG} "in use: $VuBusy (error $VuBusyError)"
     StrCpy $VuFailCode 11
+    StrCpy $VuFailText ""
     ${If} ${Silent}
       Call VU_FailUnchanged
     ${EndIf}
@@ -970,17 +1029,17 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
-; NSIS aborts the section itself when unpacking fails for real (a file that
-; can't be written: disk full, a folder in the way; Abort on its message, or
-; the silent default). Before the first file is moved nothing was changed,
-; so recover as for any other failure then: clean up the staging folder and
-; bring the app back.
+; NSIS still aborts the section by itself when writing an unpacked file
+; fails halfway (it shows its own message; silent runs get here at once,
+; others when the window is closed). Before the first file is moved nothing
+; was changed, so recover as for any other failure then.
 Function .onInstFailed
   ${If} $VuPhase == "replace"
     ${VU_LOG} "setup aborted while replacing files; run setup again to finish"
     SetErrorLevel 12
   ${Else}
     ${VU_LOG} "unpacking failed"
+    StrCpy $VuFailText ""
     StrCpy $VuFailCode 13
     Call VU_FailUnchanged
   ${EndIf}
