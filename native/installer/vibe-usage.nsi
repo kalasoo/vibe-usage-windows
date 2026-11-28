@@ -656,6 +656,9 @@ FunctionEnd
 ; relaunch, show $VuFailText (unless silent or empty), exit with $VuFailCode.
 Function VU_FailUnchanged
   ${VU_LOG} "failed with $VuFailCode; installation unchanged"
+  ; SetOutPath also made the last unpack folder this process's current
+  ; directory, which Windows won't delete; step out first.
+  SetOutPath "$TEMP"
   RMDir /r "$VuStage"
   RMDir "$INSTDIR"
   ${If} $VuRegistered == 1

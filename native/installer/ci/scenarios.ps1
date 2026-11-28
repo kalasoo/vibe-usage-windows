@@ -696,15 +696,15 @@ switch ($Scenario) {
         $p.WaitForExit(30000) | Out-Null
         $lines = Read-NewLog 'Vibe Usage' $mark
         $lines | ForEach-Object { Write-Host "      $_" }
-        $left = @(Get-RelFiles $stage)
+        $left = @(Get-ChildItem $stage -Recurse -Force | ForEach-Object { $_.FullName.Substring($stage.Length + 1) })
         Add-Result "解压时写入失败（/P /UPDATE /R）：没有 NSIS 的中止/重试框，只说一句（$($w.Text)），退出码 13" ($w -and $p.ExitCode -eq 13 -and (Any $lines 'unpacked files incomplete: vibe_ffi\.dll'))
-        Add-Result "解压时写入失败：已解出的文件都清掉了（暂存目录只剩占位的 $($left -join ', ')）" ($left.Count -eq 1 -and $left[0] -eq 'vibe_ffi.dll\held.txt')
+        Add-Result "解压时写入失败：已解出的文件和目录都清掉了（暂存目录只剩占位的 $($left -join ', ')）" ($left.Count -eq 2 -and $left -contains 'vibe_ffi.dll' -and $left -contains 'vibe_ffi.dll\held.txt')
         Add-Result "解压时写入失败：提示弹出前就把原来的 Tauri App 拉起来（pid $($app.ProcessId)）" ((Any $lines 'start the installed app again') -and $app)
         Add-Result '解压时写入失败：安装目录（暂存目录以外）和登记一点没变' ((Get-InstallFingerprint 'Vibe Usage' -SkipStaging) -eq $fingerprint)
         Stop-ProcsAt $RelExe
         $r = Invoke-Setup $Setup '/S'
-        $left = @(Get-RelFiles $stage)
-        Add-Result "解压时写入失败（/S）：不弹窗，退出码 13，暂存目录只剩占位文件（$($left.Count) 个）" ($r.Code -eq 13 -and $left.Count -eq 1)
+        $left = @(Get-ChildItem $stage -Recurse -Force | ForEach-Object { $_.FullName.Substring($stage.Length + 1) })
+        Add-Result "解压时写入失败（/S）：不弹窗，退出码 13，暂存目录只剩占位的目录和文件（$($left -join ', ')）" ($r.Code -eq 13 -and $left.Count -eq 2)
         Add-Result '解压时写入失败（/S）：安装一点没变' ((Get-InstallFingerprint 'Vibe Usage' -SkipStaging) -eq $fingerprint)
         Stop-Process -Id $holder.Id -Force
         Start-Sleep -Seconds 2
