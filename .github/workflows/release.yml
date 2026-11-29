@@ -68,21 +68,25 @@ jobs:
           pnpm test
           cargo test --workspace
 
-      - name: Build signed NSIS installer
+      # Releases are not code-signed for now. The SignPath account signed with a
+      # self-signed certificate that Windows never trusted (SmartScreen treats it
+      # the same as no signature), and its free yearly artifact-size quota ran
+      # out during the v0.7.11 release. The app's own updater checks the
+      # installer's SHA-256 from latest.json, not the Authenticode signature.
+      # build-tauri-windows.ps1 still signs through SignPath when
+      # SIGNPATH_API_TOKEN is passed, so re-enabling is a one-line change once
+      # there is a certificate Windows trusts.
+      - name: Build NSIS installer
         shell: pwsh
         env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_ALLOW_UNTRUSTED_SIGNATURE: "true"
           VIBE_USAGE_APP_COMMIT: ${{ github.sha }}
           VIBE_USAGE_APP_BUILD: ${{ github.run_number }}
           TAURI_FEATURES: ${{ env.VIBE_USAGE_BUILD_KIND == 'external-test' && 'external-test-diagnostics' || '' }}
         run: ./scripts/build-tauri-windows.ps1
 
-      - name: Collect signed artifacts
+      - name: Collect artifacts
         id: artifacts
         shell: pwsh
-        env:
-          SIGNPATH_ALLOW_UNTRUSTED_SIGNATURE: "true"
         run: |
           $version = (Get-Content package.json | ConvertFrom-Json).version
           $installer = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*$version*setup.exe" |
@@ -91,23 +95,6 @@ jobs:
 
           if (-not $installer) {
             throw "NSIS installer not found."
-          }
-
-          foreach ($artifact in @($installer.FullName)) {
-            $signature = Get-AuthenticodeSignature -FilePath $artifact
-            $signatureStatus = $signature.Status.ToString()
-            if ($signatureStatus -eq "NotSigned" -or $signatureStatus -eq "HashMismatch") {
-              throw "Invalid Authenticode signature for ${artifact}: $($signature.Status). $($signature.StatusMessage)"
-            }
-            if ($signatureStatus -ne "Valid") {
-              $message = "Untrusted Authenticode signature for ${artifact}: $($signature.Status). $($signature.StatusMessage)"
-              if ($env:SIGNPATH_ALLOW_UNTRUSTED_SIGNATURE -match '^(1|true|yes|on)$') {
-                Write-Warning $message
-              } else {
-                throw $message
-              }
-            }
-            Write-Host "Verified Authenticode signature: $artifact"
           }
 
           if ($env:VIBE_USAGE_BUILD_KIND -eq "release-candidate") {
