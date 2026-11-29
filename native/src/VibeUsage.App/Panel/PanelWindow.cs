@@ -167,6 +167,11 @@ internal sealed partial class PanelWindow : Window
         return Math.Ceiling(root.DesiredSize.Height);
     }
 
+    // Render creates a new header and two main cards. Their hosts keep the
+    // previous open's size, so check the current children after arrangement.
+    public bool HasOpeningLayout => headerHost.Children[0].ActualSize.Y > 0
+        && cards.Children[0].ActualSize.Y > 0 && cards.Children[1].ActualSize.Y > 0;
+
     /// <summary>
     /// Called on every real open, after the model reset the navigation. The
     /// CI switches (--test-expand, --test-scroll-end) apply to the first open only.

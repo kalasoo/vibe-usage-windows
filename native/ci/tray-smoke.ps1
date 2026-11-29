@@ -291,7 +291,7 @@ try {
     # Add-Result writes to this script's $script:Results.
     . "$PSScriptRoot/panel-opening.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-tray-open")
 } finally { Set-DarkTheme }
-# Each open contributes a backdrop, brightness and title check to the final report.
+# Each open contributes backdrop, brightness and first-frame content checks.
 $openingChecks = $script:Results.Count - $beforeOpeningChecks
 Add-Result "F 三次打开的采样结果已记入汇总（$openingChecks / 9）" ($openingChecks -eq 9)
 Pump 800

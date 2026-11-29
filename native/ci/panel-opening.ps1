@@ -28,11 +28,11 @@ function Measure-Frame {
     return $blue, ($luma / 35)
 }
 
-function Test-HeaderAtOpen($FirstFrame, $SettledFrame) {
-    # The fixed "Vibe Usage" title begins at (28, 12) DIP. Compare its ink
-    # with the same open once settled, so a blank dark rectangle also fails.
+function Test-InkAtOpen($FirstFrame, $SettledFrame, [int]$TopDip, [int]$BottomDip) {
+    # The header and both cards align their text at x=28 DIP. Use the ink
+    # from this open once settled, so an empty dark surface fails.
     $ink = $present = 0
-    for ($y = [int](12 * $Scale); $y -lt [int](34 * $Scale); $y++) {
+    for ($y = [int]($TopDip * $Scale); $y -lt [int]($BottomDip * $Scale); $y++) {
         for ($x = [int](28 * $Scale); $x -lt [int](96 * $Scale); $x++) {
             if ($SettledFrame.GetPixel($x, $y).R -ge 155) {
                 $ink++
@@ -88,7 +88,12 @@ try {
             # Allow for text and charts, but fail on a light frame or no panel.
             Add-Result "F$open 打开时无浅色帧" ($first -and $peak -lt 110 -and $blue -eq 0 -and $mean -gt 5 -and $mean -lt 80) @(
                 "first sample showing panel at ${firstMs}ms, peak mean luma $([Math]::Round($peak,1)), final $([Math]::Round($mean,1))")
-            Add-Result "F$open 首张可见采样已有面板标题" ($first -and (Test-HeaderAtOpen $first $frame))
+            $header = $first -and (Test-InkAtOpen $first $frame 12 34)
+            # Large quota count and usage cost in the collapsed fake-backend scene.
+            $quota = $first -and (Test-InkAtOpen $first $frame 128 174)
+            $usage = $first -and (Test-InkAtOpen $first $frame 346 391)
+            Add-Result "F$open 首张可见采样已有面板标题和两张卡片" ($header -and $quota -and $usage) @(
+                "title=$header quota=$quota usage=$usage")
         } finally {
             if ($first) { $first.Dispose() }
             if ($brightest) { $brightest.Dispose() }

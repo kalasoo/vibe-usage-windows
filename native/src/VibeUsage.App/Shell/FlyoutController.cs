@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -53,6 +55,7 @@ internal sealed partial class FlyoutController : IDisposable
     private bool relayoutQueued;
     private (Win32.POINT? Anchor, OpenSource Source)? pendingShow;
     private (OpenSource Source, TaskbarEdge Edge, uint Dpi)? pendingReveal;
+    private Task<int>? pendingPresent;
     private long shownAt;
     private uint shownAtTick;
     private Win32.POINT? anchor;
@@ -201,7 +204,7 @@ internal sealed partial class FlyoutController : IDisposable
         }
 
         // PrepareForOpen rebuilt the XAML children. Show the HWND so WinUI
-        // can render them, keeping it off screen until it submits the frame.
+        // can render them while the desktop still shows the window below.
         if (!alreadyShown) Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 1);
         visible = true;
         shownAt = Now;
@@ -212,10 +215,20 @@ internal sealed partial class FlyoutController : IDisposable
         if (!alreadyShown) panel.AppWindow.Show(activate);
     }
 
-    private void RevealPanel(object? sender, RenderedEventArgs args)
+    private async void RevealPanel(object? sender, RenderedEventArgs args)
     {
-        if (pendingReveal is not { } pending) return;
+        if (pendingReveal == null || pendingPresent != null || !panel.HasOpeningLayout) return;
+        // Rendered reports XAML submission. Uncloaking here can expose the
+        // black client surface before DWM presents the submitted content.
+        long started = Stopwatch.GetTimestamp();
+        var present = pendingPresent = Task.Run(Win32.DwmFlush);
+        int hr = await present;
+        double presentWaitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        // A hide or a later open can supersede this wait. A keyboard request
+        // on the same open can also have updated the pending source.
+        if (pendingPresent != present || pendingReveal is not { } pending) return;
         CancelPendingReveal();
+        if (hr < 0) ShellLog.Write($"DwmFlush before reveal failed: 0x{hr:X8}");
         Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 0);
         var (source, edge, dpi) = pending;
         bool activate = OpenPolicy.Activates(source);
@@ -227,7 +240,8 @@ internal sealed partial class FlyoutController : IDisposable
         var actual = Win32.VisibleRect(panel.Hwnd);
         ShellLog.Write($"show source={source} anchor={(anchor?.ToString() ?? "none")} overflow={openedFromOverflow} " +
                        $"edge={edge} dpi={dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
-                       $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)}");
+                       $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)} " +
+                       $"presentWaitMs={presentWaitMs:F1}");
         WriteRectFile();
 
         // A mixed-DPI move can deliver WM_DPICHANGED after Show; check once more.
@@ -243,6 +257,7 @@ internal sealed partial class FlyoutController : IDisposable
     {
         if (pendingReveal == null) return;
         CompositionTarget.Rendered -= RevealPanel;
+        pendingPresent = null;
         pendingReveal = null;
     }
 
