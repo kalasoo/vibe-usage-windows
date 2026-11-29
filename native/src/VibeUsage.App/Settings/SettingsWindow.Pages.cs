@@ -320,8 +320,8 @@ internal sealed partial class SettingsWindow
             if (offer != null)
             {
                 bool installing = model.UpdatePhase == UpdatePhase.Installing;
-                right.Add(Pill(installing ? "正在安装…" : model.UpdatePhase == UpdatePhase.Failed ? "重试" : "安装更新", "update-install",
-                    model.InstallUpdate, enabled: !installing, name: "安装更新 " + offer.Version));
+                right.Add(Pill(installing ? "正在下载更新…" : model.UpdatePhase == UpdatePhase.Failed ? "重试" : "安装更新", "update-install",
+                    model.InstallUpdate, enabled: !installing && !model.CheckingUpdate, name: installing ? "正在下载更新…" : "安装更新 " + offer.Version));
             }
         }
         rows.Children.Add(Row(true, RowLabel("版本 " + version, message, captionBrush), right.ToArray(), tall: message != null));

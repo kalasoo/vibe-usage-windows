@@ -161,7 +161,7 @@ public class AppModelUsageTests
         return read(parser).GetAwaiter().GetResult();
     }
 
-    private static (AppModel Model, FakeBackend Backend) Start(Script script, Func<DateTimeOffset> clock)
+    private static (AppModel Model, FakeBackend Backend) Start(Script script, Func<DateTimeOffset> clock, bool autostart = false)
     {
         ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
         SynchronizationContext.SetSynchronizationContext(new Inline());
@@ -182,7 +182,7 @@ public class AppModelUsageTests
                 _ => Task.FromResult(J("null")),
             };
         };
-        var model = new AppModel(backend) { Clock = clock };
+        var model = new AppModel(backend, autostart) { Clock = clock };
         model.StartAsync().GetAwaiter().GetResult();
         return (model, backend);
 
@@ -232,6 +232,73 @@ public class AppModelUsageTests
     private static void WaitFor(Func<bool> done)
     {
         for (int i = 0; i < 200 && !done(); i++) Thread.Sleep(10);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TrayUsesStartupBucketsFromCacheOrEventAndFollowsTheSettings(bool alreadyCached)
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script();
+        const string query = """{"kind":"days","days":1}""";
+        var data = J($$"""{"buckets":[{{Bucket(Local(28, 23, 0), 99)}},{{Bucket(Local(29, 9, 0), 7.5)}}],"hasAnyData":true}""");
+        if (alreadyCached) script.Recent = (script.Key, query, data, now);
+        var (model, backend) = Start(script, () => now, autostart: true);
+        using var close = model;
+        if (!alreadyCached)
+        {
+            // Rust can announce syncing before its worker passes the proxy wait.
+            backend.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
+            Assert.Equal("Vibe Usage", model.TrayTooltip());
+            backend.Publish(new BackendEvent.UsageChanged(Typed(Snapshot(query, data), b => b.CachedUsageAsync())!));
+            Assert.EndsWith("同步中…", model.TrayTooltip());
+            backend.Publish(new BackendEvent.SyncChanged(new SyncState("idle")));
+        }
+        Assert.Equal("Vibe Usage · $7.50", model.TrayTooltip());
+        var settings = model.Settings!;
+        backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowCostInTray = false, ShowTokensInTray = true }));
+        Assert.Equal("Vibe Usage · 20 tokens", model.TrayTooltip());
+        backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowTokensInTray = true }));
+        Assert.Equal("Vibe Usage · $7.50 · 20 tokens", model.TrayTooltip());
+        backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowCostInTray = false }));
+        backend.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
+        Assert.Equal("Vibe Usage · 同步中…", model.TrayTooltip());
+        backend.Publish(new BackendEvent.SyncChanged(new SyncState("error", "同步失败：网络超时")));
+        Assert.EndsWith("同步失败：网络超时", model.TrayTooltip());
+        backend.Publish(new BackendEvent.SyncChanged(new SyncState("success", null, (ulong)now.AddMinutes(-3).ToUnixTimeMilliseconds())));
+        Assert.EndsWith("上次同步 3 分钟前", model.TrayTooltip());
+        Assert.False(script.Commands.ContainsKey("panel_opened"));
+        Assert.False(script.Commands.ContainsKey("fetch_usage"));
+        Assert.Equal(0, script.TotalReads);
+
+        backend.Publish(new BackendEvent.SettingsChanged(settings));
+        model.SetFilters(new UsageFilters(sources: ["cursor"]));
+        script.Usage = _ => Usage(Local(28, 12, 0), 19);
+        model.SelectPeriod(new UsageRange(Period.SevenDays));
+        Assert.Equal(0, model.Figures(now).Snapshot!.Total.Cost);
+        Assert.Contains("$19.00", model.TrayTooltip());
+        backend.Publish(new BackendEvent.UsageChanged(Typed(Snapshot("""{"kind":"days","days":7}""",
+            UsageJson(Local(28, 12, 0), 23)), b => b.CachedUsageAsync())!));
+        Assert.Contains("$23.00", model.TrayTooltip());
+    }
+
+    [Fact]
+    public void TrayCountsTheNewDayFromTheExistingSyncReadWhileThePanelStaysHidden()
+    {
+        var now = Local(28, 23, 50);
+        var script = new Script { Usage = _ => Usage(Local(28, 22, 0), 30) };
+        var (model, backend) = Start(script, () => now);
+        using var close = model;
+        model.PanelOpening();
+        Assert.Contains("$30.00", model.TrayTooltip());
+        var lastQuery = script.Recent!.Value.Query;
+        now = Local(29, 1, 20);
+        Assert.DoesNotContain("$30.00", model.TrayTooltip());
+        var data = J($$"""{"buckets":[{{Bucket(Local(28, 22, 0), 30)}},{{Bucket(Local(29, 1, 0), 4)}}],"hasAnyData":true}""");
+        backend.Publish(new BackendEvent.UsageChanged(Typed(Snapshot(lastQuery, data), b => b.CachedUsageAsync())!));
+        Assert.Equal("Vibe Usage · $4.00", model.TrayTooltip());
+        Assert.Equal(1, script.TotalReads);
     }
 
     [Theory]

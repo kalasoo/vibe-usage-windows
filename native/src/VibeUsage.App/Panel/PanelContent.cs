@@ -114,7 +114,23 @@ internal sealed partial class PanelWindow
     {
         var g = new Grid { Height = 40, Padding = new Thickness(Theme.TextInset, 12, Theme.TextInset, 8) };
         double baseline = Theme.BaselineIn(20, (13, Face.Text));
-        g.Children.Add(Theme.AtBaseline(Theme.T("Vibe Usage", 13, Face.Text, Wt.SemiBold, Theme.Text, -0.13), baseline));
+        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        title.Children.Add(Theme.AtBaseline(Theme.T("Vibe Usage", 13, Face.Text, Wt.SemiBold, Theme.Text, -0.13), baseline));
+        bool busy = model.UpdatePhase == Settings.UpdatePhase.Installing;
+        bool showUpdate = model.Status?.UpdatesAvailable == true && (model.UpdateOffer != null || busy);
+        if (showUpdate)
+        {
+            var (label, toolTip) = model.PanelUpdateButton;
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            content.Children.Add(busy ? Icons.Spinner(10) : Theme.T("↑", 10, weight: Wt.SemiBold));
+            content.Children.Add(Theme.T(label, 11, weight: Wt.Medium));
+            var chip = new Border { Background = Theme.Chip, Height = 18, CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(6, 0, 8, 0), Child = content };
+            var update = Bare(chip, "update", label, () => _ = model.InstallUpdateAsync(), tooltip: toolTip);
+            update.IsEnabled = !busy && !model.CheckingUpdate;
+            title.Children.Add(update);
+        }
+        g.Children.Add(title);
 
         var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, HorizontalAlignment = HorizontalAlignment.Right };
         links.Children.Add(WebLink("网页版", "web", "usage", baseline));

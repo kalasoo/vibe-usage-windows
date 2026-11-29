@@ -158,6 +158,14 @@ if (-not $ic) {
 }
 $ix = $ic[0]; $iy = $ic[1]
 Write-Host "tray icon at ($ix,$iy)"
+Move-Cursor $ix $iy
+Pump 1200
+$tipFile = Join-Path $OutDir "$Tag-tray-tip.txt"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/find-chevron.ps1" -UsageTipFile $tipFile
+$trayText = if (Test-Path $tipFile) { Get-Content $tipFile -Raw -Encoding utf8 } else { '' }
+Add-Result 'T2 首次打开前：Explorer 托盘提示带今天费用和上次同步时间，Token 开关关着' (
+    $trayText -match 'Vibe Usage · \$31\.50 · 上次同步' -and $trayText -notmatch ' tokens') @($trayText)
+Save-Screen (Join-Path $OutDir "$Tag-startup-tray-tip.png")
 Pump 1000
 New-LogLines | Out-Null
 
@@ -308,7 +316,7 @@ Check "G'' 鼠标右键打开的菜单认作鼠标入口" $l 'tray menu requeste
 # M: the menu's actions.
 Click $ix $iy -Right; Pump 1000; Key 0x28; Key 0x28; Key 0x0D; Pump 2500
 $l = New-LogLines
-Add-Result 'M1 菜单「立即同步」：只同步用量，不开面板' ((Any $l 'command=2') -and (Any $l 'sync requested') -and (Any $l 'sync label Syncing') -and -not (Any $l 'show source=')) $l
+Add-Result 'M1 菜单「立即同步」：用量同步完成，不刷新额度、不开面板' ((Any $l 'command=2') -and (Any $l 'sync: syncing') -and (Any $l 'sync: success') -and -not (Any $l 'quota refresh requested|show source=')) $l
 Click $ix $iy -Right; Pump 1000; Key 0x28; Key 0x0D; Pump 1500
 $l = New-LogLines
 Add-Result 'M2 右键菜单「打开面板」：面板弹出，前台还给原处（不拿键盘）' (Any $l 'show source=Menu .*activate=no isForeground=False') $l

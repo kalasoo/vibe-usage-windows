@@ -38,9 +38,10 @@ internal sealed partial class AppModel : IDisposable
     /// <summary>The backend asked the host to quit (an update is being installed).</summary>
     public event Action? ExitRequested;
 
-    public AppModel(IBackend backend)
+    public AppModel(IBackend backend, bool autostart = false)
     {
         this.backend = backend;
+        waitingForStartupUsage = autostart;
         // The demo clock and report are fixed for reproducible screenshots.
         if (DemoBackend.Find(backend) is { } demo)
         {
@@ -65,12 +66,17 @@ internal sealed partial class AppModel : IDisposable
             if (e is BackendEvent.UsageFailed failed)
             {
                 ShellLog.Write("usage: read failed");
-                Set(() => UsageReadFailed(failed.Value.Query));
+                Set(() => { waitingForStartupUsage = false; UsageReadFailed(failed.Value.Query); });
             }
         }));
         watches.Add(await backend.WatchQuotasAsync(q => Set(() => { Quotas = q; LogQuotas(q); })));
         watches.Add(await backend.WatchAsync(backend.GetSyncStateAsync,
-            e => e is BackendEvent.SyncChanged s ? (true, s.Value) : (false, Sync), s => Set(() => { Sync = s; LogSync(s); })));
+            e => e is BackendEvent.SyncChanged s ? (true, s.Value) : (false, Sync), s => Set(() =>
+            {
+                Sync = s;
+                if (s.Status is "success" or "error") waitingForStartupUsage = false;
+                LogSync(s);
+            })));
         watches.Add(await backend.WatchAsync<AppSettings?>(async () => await backend.GetSettingsAsync(),
             e => e is BackendEvent.SettingsChanged s ? (true, s.Value) : (false, null),
             s => Set(() => { Settings = s; UpdateActivityFilters(); })));
@@ -80,6 +86,7 @@ internal sealed partial class AppModel : IDisposable
         ShellLog.Write($"status: linked={Status!.Configured}");
         Changed?.Invoke();
         ReadDetected();
+        watches.Add(await backend.WatchUpdatesAsync(u => Set(() => ReceiveOffer(u))));
     }
 
     /// <summary>The local product catalogue (no network): which products are installed.</summary>
@@ -264,6 +271,7 @@ internal sealed partial class AppModel : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        linkAttempt?.Dispose();
         foreach (var w in watches) w.Dispose();
         watches.Clear();
         backend.Dispose();

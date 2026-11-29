@@ -132,6 +132,10 @@ jobs:
         if: always()
         shell: pwsh
         run: ./native/ci/tray-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 100
+      - name: Sign-in and update actions at 100 %
+        if: always()
+        shell: pwsh
+        run: ./native/ci/actions-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 100
       - name: Scale to 150 % while running (tray icon reload)
         id: dpi
         if: always()
@@ -149,6 +153,10 @@ jobs:
         if: always() && steps.dpi.outputs.scaled == 'true'
         shell: pwsh
         run: ./native/ci/tray-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 150
+      - name: Sign-in and update actions at 150 %
+        if: always() && steps.dpi.outputs.scaled == 'true'
+        shell: pwsh
+        run: ./native/ci/actions-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 150
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -203,7 +211,7 @@ jobs:
       - name: 订阅配额 scenes at ${{ matrix.percent }} %
         if: matrix.percent == 100 || steps.dpi.outputs.scaled == 'true'
         shell: pwsh
-        run: ./native/ci/quota-screens.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag ${{ matrix.percent }} -Skip '^13[45]'
+        run: ./native/ci/quota-screens.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag ${{ matrix.percent }} -Skip '^13[456]'
       - name: 订阅配额 driven by pointer and keyboard
         if: always() && matrix.percent == 100
         shell: pwsh

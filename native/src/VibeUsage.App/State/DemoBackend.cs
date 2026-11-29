@@ -71,6 +71,9 @@ internal sealed class DemoData
 
     private readonly DemoUsage usage;
     private UsageQuery? firstUsageRead;
+    private JsonElement? cachedUsage;
+    private int linkStarts, installStarts;
+    private readonly TaskCompletionSource<JsonElement> delayedCode = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public DemoData(DemoScenario scenario, DateTimeOffset now, DemoSettingsScene? settings = null)
     {
@@ -82,7 +85,10 @@ internal sealed class DemoData
         settingsScene = settings;
         selected = settings?.Selected ?? scene.Subscriptions;
         order = settings?.Order ?? scene.Subscriptions;
-        linked = settings?.Linked ?? true;
+        linked = settings?.Linked ?? (scene.Id != "136j");
+        if (linked && !scene.StartupWait && !scene.UsageHangs && !scene.UsageFails)
+            cachedUsage = Element(new JsonObject { ["query"] = new JsonObject { ["kind"] = "days", ["days"] = 1 },
+                ["data"] = usage.Response(new UsageQuery.Days(1)) });
         bigModelKey = settings?.ZCodeKey ?? false;
         cursorState = settings?.Cursor ?? "signedOut";
         cursorEmail = cursorState is "signedIn" or "expired" ? "name@example.com" : null;
@@ -113,8 +119,29 @@ internal sealed class DemoData
     /// </summary>
     public Task<JsonElement> AnswerAsync(FakeBackend fake, string name, JsonElement args)
     {
+        if (name == "start_device_link" && scene.Id == "136j")
+        {
+            switch (++linkStarts)
+            {
+                case 1: return delayedCode.Task;
+                case 2:
+                    delayedCode.SetResult(Element(new JsonObject { ["userCode"] = "OLD-CODE" }));
+                    break;
+                case 3: fake.Publish(new BackendEvent.DeviceLink(new DeviceLinkState("expired"))); break;
+                case 4:
+                    linked = true;
+                    fake.Publish(new BackendEvent.DeviceLink(new DeviceLinkState("success")));
+                    break;
+            }
+        }
+        if (name == "install_update" && scene.Id == "136b")
+            return ++installStarts == 1
+                ? Task.FromException<JsonElement>(new BackendException(new("backend", "安装包校验失败")))
+                : new TaskCompletionSource<JsonElement>().Task;
         if (name is "fetch_usage" or "select_period" or "panel_opened")
         {
+            if (!linked) return name == "panel_opened" ? Task.FromResult(Element(null))
+                : Task.FromException<JsonElement>(new BackendException(new("backend", "未配置")));
             var query = Typed(new JsonObject { ["query"] = JsonNode.Parse(args.GetProperty("query").GetRawText()), ["data"] = EmptyUsage() },
                 b => b.CachedUsageAsync())!.Query;
             firstUsageRead ??= query;
@@ -127,10 +154,10 @@ internal sealed class DemoData
                 return Task.FromResult(Element(null));
             }
             var data = usage.Response(query);
+            var snapshot = new JsonObject { ["query"] = JsonNode.Parse(args.GetProperty("query").GetRawText()), ["data"] = data };
+            cachedUsage = Element(snapshot);
             if (name != "panel_opened") return Task.FromResult(Element(data));
-            var snapshot = Typed(new JsonObject { ["query"] = JsonNode.Parse(args.GetProperty("query").GetRawText()), ["data"] = data },
-                b => b.CachedUsageAsync());
-            PublishSafe(fake, new BackendEvent.UsageChanged(snapshot!));
+            PublishSafe(fake, new BackendEvent.UsageChanged(Typed(snapshot, b => b.CachedUsageAsync())!));
             return Task.FromResult(Element(null));
         }
         return Task.FromResult(Answer(fake, name, args));
@@ -192,12 +219,16 @@ internal sealed class DemoData
             case "update_setting":
                 return Element(UpdateSetting(fake, args));
             case "cached_usage":
-                // Nothing read before this start: the panel reads on its first open.
-                return Element(null);
+                return linked && cachedUsage is { } snapshot ? snapshot : Element(null);
             case "get_sync_state":
                 return Element(SyncState(syncStatus));
             case "get_update_info":
-                return Element(null);
+            case "check_for_update":
+                if (scene.Id != "136b") return Element(null);
+                var update = new JsonObject { ["version"] = "0.8.1", ["url"] = "https://example.invalid/update" };
+                if (name == "check_for_update")
+                    fake.Publish(new BackendEvent.UpdateAvailable(Typed(update, b => b.GetUpdateInfoAsync())!));
+                return Element(update);
             case "trigger_sync":
                 fake.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
                 _ = FinishSync(fake);
@@ -449,6 +480,7 @@ internal sealed class DemoData
                 lock (gate)
                 {
                     linked = false;
+                    cachedUsage = null;
                     roots.Clear();
                     history = [];
                     syncStatus = "idle";
@@ -457,8 +489,6 @@ internal sealed class DemoData
                 return Element(null);
             case "collect_diagnostics":
                 return Element(JsonValue.Create(DemoSettings.Diagnostics));
-            case "check_for_update":
-                return Element(null);
             default:
                 return null;
         }
