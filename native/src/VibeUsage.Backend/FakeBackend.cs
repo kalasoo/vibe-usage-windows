@@ -49,12 +49,20 @@ public sealed class FakeBackend(SynchronizationContext? context = null) : Backen
                         Wire.Read<UsageData>(Result(name)))));
                     break;
                 case "get_rate_limits":
+                case "refresh_quota":
                     var cached = Wire.Read<QuotaCache>(Result("get_cached_rate_limits"));
-                    var quotas = Wire.Read<Quota[]>(Result(name));
-                    var providers = quotas.Select(q => q.Provider).ToArray();
-                    Publish(new BackendEvent.QuotasChanged(new(cached.Snapshots, true, providers)));
-                    Publish(new BackendEvent.QuotasChanged(new(quotas, false, providers)));
-                    break;
+                    var scope = name == "refresh_quota" ? Wire.Read<Provider?>(args.GetProperty("provider")) : null;
+                    var quotas = Wire.Read<Quota[]>(Result("get_rate_limits"));
+                    if (scope is { } one)
+                        quotas = cached.Snapshots.Select(q => q.Provider == one
+                            ? quotas.FirstOrDefault(fresh => fresh.Provider == one) ?? q : q).ToArray();
+                    var providers = quotas.Where(q => scope == null || q.Provider == scope).Select(q => q.Provider).ToArray();
+                    if (!cached.Refreshing && providers.Length > 0)
+                    {
+                        Publish(new BackendEvent.QuotasChanged(new(cached.Snapshots, true, providers, scope)));
+                        Publish(new BackendEvent.QuotasChanged(new(quotas, false, providers, scope)));
+                    }
+                    return Task.FromResult(Wire.Element(cached.Refreshing ? cached.Snapshots : quotas));
             }
             return Task.FromResult(Result(name));
         }
@@ -69,7 +77,7 @@ public sealed class FakeBackend(SynchronizationContext? context = null) : Backen
             {
                 case BackendEvent.SettingsChanged e: current["get_settings"] = Wire.Element(e.Value); break;
                 case BackendEvent.QuotasChanged e:
-                    current["get_cached_rate_limits"] = Wire.Element(e.Value.Refreshing ? e.Value : e.Value with { Providers = [] });
+                    current["get_cached_rate_limits"] = Wire.Element(e.Value.Refreshing ? e.Value : e.Value with { Providers = [], Scope = null });
                     break;
                 case BackendEvent.UpdateAvailable e: current["get_update_info"] = Wire.Element(e.Value); break;
                 case BackendEvent.UpdateCleared: current["get_update_info"] = Wire.Element<UpdateInfo?>(null); break;

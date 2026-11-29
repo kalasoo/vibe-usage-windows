@@ -560,6 +560,8 @@ async fn refresh_events_name_only_the_products_due_in_this_read() {
     let events = f.host.quota_events.lock().unwrap();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0], current);
+    assert_eq!(events[0].get("scope"), Some(&Value::Null));
+    assert_eq!(events[1].get("scope"), Some(&Value::Null));
     assert_eq!(events[1]["providers"], current["providers"]);
     assert_eq!(events[1]["refreshing"], false);
     assert_eq!(events[1]["snapshots"].as_array().unwrap().len(), 2);
@@ -593,6 +595,7 @@ async fn autostart_blocks_every_reader_and_manual_sync_but_not_updates() {
     commands::update_setting(app.clone(), Setting::ShowCostInTray(false)).unwrap();
     let doctor = tokio::spawn(commands::collect_diagnostics(app.clone()));
     let quota = tokio::spawn(commands::get_rate_limits(app.clone(), false));
+    let detail = tokio::spawn(commands::refresh_quota(app.clone(), Cursor));
     let usage = tokio::spawn(commands::fetch_usage(app.clone(), today()));
     f.advance(90).await;
     let calls = f.net.take();
@@ -601,10 +604,11 @@ async fn autostart_blocks_every_reader_and_manual_sync_but_not_updates() {
     assert!(calls
         .iter()
         .all(|c| matches!(c, Call::Proxy | Call::Update)));
-    assert!(!doctor.is_finished() && !quota.is_finished() && !usage.is_finished());
+    assert!(!doctor.is_finished() && !quota.is_finished() && !detail.is_finished() && !usage.is_finished());
     f.net.proxy.notify_one();
     doctor.await.unwrap();
     quota.await.unwrap();
+    assert_eq!(detail.await.unwrap()[0].status, RateLimitStatus::Ok);
     usage.await.unwrap().unwrap();
     settle().await;
     let calls = f.net.take();
@@ -678,27 +682,69 @@ async fn resume_after_a_missed_interval_syncs_once_at_the_next_heartbeat() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn forced_refresh_during_startup_runs_once_more_for_all_waiters() {
+async fn clicks_during_startup_join_the_read_without_another_round() {
     let f = Fixture::new(false, false, vec![Cursor]);
     f.net.hold_quotas.store(true, Ordering::SeqCst);
     settle().await;
     assert!(f.net.take().contains(&Call::Quotas(vec![Cursor])));
-    let refresh = || tokio::spawn(commands::get_rate_limits(f.app.clone(), true));
-    let first = refresh();
-    let second = refresh();
+    let first = tokio::spawn(commands::get_rate_limits(f.app.clone(), true));
+    let second = tokio::spawn(commands::refresh_quota(f.app.clone(), Cursor));
     settle().await;
     assert!(f.net.take().is_empty());
     f.net.finish_quotas.notify_one();
     settle().await;
-    assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor])]);
-    let third = refresh();
-    settle().await;
-    f.net.hold_quotas.store(false, Ordering::SeqCst);
-    f.net.finish_quotas.notify_one();
-    for waiter in [first, second, third] {
+    assert!(f.net.take().is_empty(), "a click queued a second read");
+    for waiter in [first, second] {
         assert_eq!(waiter.await.unwrap()[0].provider, Cursor);
     }
     assert!(f.net.take().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn detail_reads_only_its_provider_and_overview_still_reads_all() {
+    let f = Fixture::new(false, false, vec![Cursor, Grok]);
+    settle().await;
+    f.net.take();
+    f.host.quota_events.lock().unwrap().clear();
+    let cursor_time = || f.app.ctx().rate_limits.lock().unwrap().snapshots[&Cursor].1;
+    let before = cursor_time();
+    f.advance(301).await;
+    f.net.hold_quotas.store(true, Ordering::SeqCst);
+    let detail = tokio::spawn(commands::refresh_quota(f.app.clone(), Grok));
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Grok])]);
+    let current = serde_json::to_value(commands::get_cached_rate_limits(f.app.clone())).unwrap();
+    let other = tokio::spawn(commands::refresh_quota(f.app.clone(), Cursor));
+    let all = tokio::spawn(commands::get_rate_limits(f.app.clone(), true));
+    f.app.panel_opened(today(), Default::default());
+    settle().await;
+    f.net.hold_quotas.store(false, Ordering::SeqCst);
+    f.net.finish_quotas.notify_one();
+    for waiter in [detail, other, all] {
+        assert_eq!(waiter.await.unwrap().len(), 2);
+    }
+    assert_eq!(before, cursor_time());
+    assert!(f.net.take().is_empty());
+    // A stale detail for a disabled provider also leaves every reader alone.
+    commands::refresh_quota(f.app.clone(), RateLimitProvider::Codex).await;
+    assert!(f.net.take().is_empty());
+    commands::get_rate_limits(f.app.clone(), true).await;
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor, Grok])]);
+    settle().await;
+    let events = f.host.quota_events.lock().unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0], current);
+    for (pair, (scope, providers)) in events.chunks_exact(2).zip([
+        (serde_json::json!("grok"), serde_json::json!(["grok"])),
+        (Value::Null, serde_json::json!(["cursor", "grok"])),
+    ]) {
+        for (event, refreshing) in pair.iter().zip([true, false]) {
+            assert_eq!(event.get("scope"), Some(&scope));
+            assert_eq!(event["providers"], providers);
+            assert_eq!(event["refreshing"], refreshing);
+            assert_eq!(event["snapshots"].as_array().unwrap().len(), 2);
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -814,6 +860,29 @@ async fn changed_egress_selection_and_cursor_login_refresh_selected_cards() {
     assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor, Grok])]);
     commands::get_rate_limits(f.app.clone(), true).await;
     assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor, Grok])]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cursor_sign_in_ending_during_its_detail_read_does_not_read_another_stale_card() {
+    let f = Fixture::new(false, false, vec![Cursor, Grok]);
+    settle().await;
+    f.net.take();
+    f.advance(301).await;
+    f.net.hold_quotas.store(true, Ordering::SeqCst);
+    let read = tokio::spawn(commands::refresh_quota(f.app.clone(), Cursor));
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor])]);
+    cursor_login::after_change(&f.app, LoginStatus {
+        state: LoginState::Expired,
+        email: None,
+        error: None,
+        supported: Some(true),
+    });
+    f.net.hold_quotas.store(false, Ordering::SeqCst);
+    f.net.finish_quotas.notify_one();
+    read.await.unwrap();
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor])]);
 }
 
 #[tokio::test(start_paused = true)]

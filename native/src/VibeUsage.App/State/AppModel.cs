@@ -104,7 +104,7 @@ internal sealed partial class AppModel : IDisposable
     {
         var parts = cache.Snapshots.Select(q =>
             $"{q.Provider}={q.Status.Kind}{(q.LiveFailure is { } f ? "/" + f.Code : "")}{(q.EmptyReason is { } r ? "/" + r : "")}");
-        var line = $"quotas: refreshing={cache.Refreshing} {string.Join(" ", parts)}";
+        var line = $"quotas: refreshing={cache.Refreshing} scope={cache.Scope?.ToString() ?? "all"} {string.Join(" ", parts)}";
         if (line == lastQuotaLine) return;
         lastQuotaLine = line;
         ShellLog.Write(line);
@@ -188,14 +188,7 @@ internal sealed partial class AppModel : IDisposable
     /// <summary>A quota read is in flight (any subscription, or the start-up wait): 「刷新额度」 and 「重试」 wait.</summary>
     public bool QuotasBusy => QuotaRefresh.Busy(Quotas);
 
-    /// <summary>
-    /// 「刷新额度」 and 「重试」: quotas only, never a usage sync (Mac
-    /// <c>refreshQuotas</c>). The backend reads every enabled subscription:
-    /// reading only the one on screen (Mac <c>refreshRateLimit(for:)</c>) is
-    /// the backend's 「只刷一家」 (#95), which changes the requests and waits
-    /// for the maintainer's approval. So the click is ignored while any read
-    /// is in flight, checked against the latest cache, not the drawn one.
-    /// </summary>
+    /// <summary>The overview refreshes all enabled quotas. Detail and retry refresh that provider.</summary>
     public void RefreshQuotas(DisplayProvider? onScreen)
     {
         if (QuotasBusy)
@@ -204,7 +197,10 @@ internal sealed partial class AppModel : IDisposable
             return;
         }
         ShellLog.Write($"quota refresh requested scope={(onScreen?.ToString() ?? "all")}");
-        Run(() => backend.GetRateLimitsAsync(force: true), "get_rate_limits");
+        if (onScreen is { } provider)
+            Run(() => backend.RefreshQuotaAsync(DisplayMapping.Backend(provider)), "refresh_quota");
+        else
+            Run(() => backend.GetRateLimitsAsync(force: true), "get_rate_limits");
     }
 
     /// <summary>

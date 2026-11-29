@@ -67,7 +67,7 @@ internal sealed partial class SettingsWindow : Window
     {
         this.model = model;
         this.options = options;
-        Title = "Vibe Usage 设置";
+        Title = AppIdentity.Product + " 设置";
 
         root = new Grid { RequestedTheme = ElementTheme.Dark, Background = new SolidColorBrush(Theme.Panel), Language = "zh-CN" };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SidebarWidth - 1) });

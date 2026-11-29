@@ -49,7 +49,8 @@ internal sealed class DemoData
     private DateTimeOffset lastSync;
     private string[] order;
     private string[] selected;
-    private bool refreshing;
+    private string[]? readingProviders;
+    private string? refreshScope;
 
     // -- the settings window's state (made up, in memory) -------------------------------------
     private readonly DemoSettingsScene? settingsScene;
@@ -178,12 +179,13 @@ internal sealed class DemoData
             case "get_cached_rate_limits":
                 lock (gate)
                 {
-                    if (refreshing) return Element(Cache(Enabled));
+                    if (readingProviders != null) return Element(Cache(readingProviders, scope: refreshScope));
                     // The start-up wait: refreshing, no providers named yet.
                     return Element(scene.StartupWait ? Cache([], refreshingFlag: true) : Cache(scene.Refreshing));
                 }
             case "get_rate_limits":
-                StartRefresh(fake);
+            case "refresh_quota":
+                StartRefresh(fake, name == "refresh_quota" ? args.GetProperty("provider").GetString() : null);
                 return Element(Quotas());
             case "get_quota_products":
                 return Element(Products());
@@ -212,30 +214,37 @@ internal sealed class DemoData
         }
     }
 
-    private JsonObject Cache(string[] reading, bool? refreshingFlag = null) => new()
+    private JsonObject Cache(string[] reading, bool? refreshingFlag = null, string? scope = null) => new()
     {
         ["snapshots"] = Quotas(),
         ["refreshing"] = refreshingFlag ?? reading.Length > 0,
         ["providers"] = Strings(reading),
+        ["scope"] = scope,
     };
 
-    /// <summary>「刷新额度」: every enabled subscription reads for a moment, then the same numbers come back.</summary>
-    private void StartRefresh(FakeBackend fake)
+    private void StartRefresh(FakeBackend fake, string? scope)
     {
+        string[] reading;
         lock (gate)
         {
-            if (refreshing) return;
-            refreshing = true;
+            if (readingProviders != null || (scope != null && !selected.Contains(scope))) return;
+            reading = scope == null ? selected : [scope];
+            readingProviders = reading;
+            refreshScope = scope;
         }
-        Publish(fake, Cache(Enabled));
-        _ = FinishRefresh(fake);
+        Publish(fake, Cache(reading, scope: scope));
+        _ = FinishRefresh(fake, reading, scope);
     }
 
-    private async Task FinishRefresh(FakeBackend fake)
+    private async Task FinishRefresh(FakeBackend fake, string[] reading, string? scope)
     {
         await Task.Delay(2500).ConfigureAwait(false);
-        lock (gate) refreshing = false;
-        Publish(fake, Cache([]));
+        lock (gate)
+        {
+            readingProviders = null;
+            refreshScope = null;
+        }
+        Publish(fake, Cache(reading, refreshingFlag: false, scope: scope));
     }
 
     private static void Publish(FakeBackend fake, JsonObject cache)
