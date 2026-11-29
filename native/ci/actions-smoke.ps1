@@ -41,6 +41,13 @@ function Expect-Panel([string]$Scene, [string[]]$Names, [string[]]$Absent = @(),
     if (-not $n -or -not (Save-Window $n[0] $n[1..4] (Join-Path $shots "$Scene.png"))) { throw "Cannot capture $Scene" }
     Write-Host "PASS $Scene"
 }
+function Get-ButtonRect([string]$Name) {
+    foreach ($line in Get-Content $elements -Encoding utf8) {
+        $f = $line.Split([char]9)
+        if ($f[0] -eq 'Button' -and $f[1] -eq $Name) { return [int[]]($f[2..5]) }
+    }
+    throw "Missing button $Name"
+}
 try {
     $proc = Open-Scene '136j'
     Expect-Panel '136j' @('订阅配额', '近期消耗', '登录后可以看用量', '登录并链接数据', '退出 Vibe Usage') @('展开详情', '筛选')
@@ -62,10 +69,20 @@ try {
     Press '重新登录'
     Expect-Panel 'linked' @('展开详情', '筛选') @('重新登录')
 
+    Move-Cursor 0 0
     $proc = Open-Scene '136b'
     Expect-Panel '136b' @('发现更新')
+    $offerHeight = (Read-Numbers $rect)[4]
+    $offerButton = Get-ButtonRect '发现更新'
     Press '发现更新'
-    Expect-Panel 'update-failed' @('更新失败：安装包校验失败', '重试更新')
+    Expect-Panel 'update-failed' @('重试更新') @('发现更新', '更新失败：安装包校验失败')
+    $failedHeight = (Read-Numbers $rect)[4]
+    if ($failedHeight -ne $offerHeight) { throw "Panel height changed from $offerHeight to $failedHeight px" }
+    $retryButton = Get-ButtonRect '重试更新'
+    if (($retryButton -join ',') -ne ($offerButton -join ',')) { throw "Update button moved or resized: $offerButton -> $retryButton" }
+    Move-Cursor ($retryButton[0] + $retryButton[2] / 2) ($retryButton[1] + $retryButton[3] / 2)
+    if (-not (Wait-LogLine 'panel tooltip update')) { throw 'Retry button did not show its tooltip' }
+    Save-Screen (Join-Path $shots 'update-failed-tooltip.png')
     Press '重试更新'
     Expect-Panel 'update-busy' @('正在下载更新…') @('发现更新', '重试更新') '正在下载更新…'
 }

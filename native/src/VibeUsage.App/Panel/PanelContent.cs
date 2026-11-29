@@ -117,17 +117,16 @@ internal sealed partial class PanelWindow
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         title.Children.Add(Theme.AtBaseline(Theme.T("Vibe Usage", 13, Face.Text, Wt.SemiBold, Theme.Text, -0.13), baseline));
         bool busy = model.UpdatePhase == Settings.UpdatePhase.Installing;
-        bool failed = model.UpdatePhase == Settings.UpdatePhase.Failed;
         bool showUpdate = model.Status?.UpdatesAvailable == true && (model.UpdateOffer != null || busy);
         if (showUpdate)
         {
-            string label = busy ? "正在下载更新…" : failed ? "重试更新" : "发现更新";
+            var (label, toolTip) = model.PanelUpdateButton;
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             content.Children.Add(busy ? Icons.Spinner(10) : Theme.T("↑", 10, weight: Wt.SemiBold));
             content.Children.Add(Theme.T(label, 11, weight: Wt.Medium));
             var chip = new Border { Background = Theme.Chip, Height = 18, CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(6, 0, 8, 0), Child = content };
-            var update = Bare(chip, "update", label, () => _ = model.InstallUpdateAsync());
+            var update = Bare(chip, "update", label, () => _ = model.InstallUpdateAsync(), tooltip: toolTip);
             update.IsEnabled = !busy && !model.CheckingUpdate;
             title.Children.Add(update);
         }
@@ -140,19 +139,6 @@ internal sealed partial class PanelWindow
         links.Children.Add(Bare(Sized(Theme.AtBaseline(settings, baseline), 20), "settings", "设置",
             () => SettingsRequested?.Invoke(Settings.SettingsDestination.Last), Lights(Theme.Secondary, b => settings.Foreground = b)));
         g.Children.Add(links);
-        if (showUpdate && failed && model.InstallError is { } error)
-        {
-            var reason = Theme.T(error, 11, brush: Theme.RedBrush);
-            reason.TextWrapping = TextWrapping.Wrap;
-            reason.MaxLines = 2;
-            reason.TextTrimming = TextTrimming.CharacterEllipsis;
-            ToolTipService.SetToolTip(reason, error);
-            var stack = new StackPanel { Spacing = 2 };
-            stack.Children.Add(g);
-            reason.Margin = new Thickness(Theme.TextInset, 0, Theme.TextInset, 4);
-            stack.Children.Add(reason);
-            return stack;
-        }
         return g;
     }
 

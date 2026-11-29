@@ -627,6 +627,7 @@ public class SettingsModelTests
         Assert.Null(settings.UpdateOffer);
         Assert.Equal(0, installs);
         fake.Publish(new BackendEvent.UpdateAvailable(offer));
+        Assert.Equal(("发现更新", (string?)null), app.PanelUpdateButton);
         var pending = app.InstallUpdateAsync();
         settings.InstallUpdate();
         Assert.Equal(UpdatePhase.Installing, settings.UpdatePhase);
@@ -634,8 +635,10 @@ public class SettingsModelTests
         install.SetException(new BackendException(new("backend", "安装包校验失败")));
         await pending;
         Assert.Equal("更新失败：安装包校验失败", settings.UpdateMessage);
+        Assert.Equal(("重试更新", "更新失败：安装包校验失败"), app.PanelUpdateButton);
         Assert.Equal(UpdatePhase.Failed, app.UpdatePhase);
         settings.InstallUpdate();
+        Assert.Equal(("正在下载更新…", (string?)null), app.PanelUpdateButton);
         Assert.Equal(2, installs);
         Assert.DoesNotContain("check_for_update", sent);
     }

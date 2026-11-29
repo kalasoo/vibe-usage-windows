@@ -79,6 +79,12 @@ internal sealed partial class AppModel
     public string? UpdateCheckMessage { get; private set; }
     public string? InstallError { get; private set; }
     public UpdatePhase UpdatePhase { get; private set; }
+    public (string Label, string? ToolTip) PanelUpdateButton => UpdatePhase switch
+    {
+        UpdatePhase.Failed => ("重试更新", InstallError),
+        UpdatePhase.Installing => ("正在下载更新…", null),
+        _ => ("发现更新", null),
+    };
 
     private void ReceiveOffer(UpdateInfo? offer)
     {
