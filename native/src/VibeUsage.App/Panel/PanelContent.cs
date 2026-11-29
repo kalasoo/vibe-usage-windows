@@ -76,12 +76,22 @@ internal sealed partial class PanelWindow
             while (cards.Children.Count > 1) cards.Children.RemoveAt(cards.Children.Count - 1);
         }
         cards.Children.Add(UsageCard(now));
-        if (model.IsConfigured && model.Panel.DetailsExpanded) cards.Children.Add(Details(now));
-        else if (openRemainder != null)
+        if (model.IsConfigured && model.Panel.DetailsExpanded)
         {
-            openRemainder = null;
-            remainderLayer.Children.Clear();
-            remainderList = null;
+            detailHost.Children.Clear();
+            detailHost.Children.Add(Details(now));
+            cards.Children.Add(detailHost);
+        }
+        else
+        {
+            if (retainDetails) cards.Children.Add(detailHost);
+            else detailHost.Children.Clear();
+            if (openRemainder != null)
+            {
+                openRemainder = null;
+                remainderLayer.Children.Clear();
+                remainderList = null;
+            }
         }
         if (!model.Panel.FilterMenuOpen) menuLayer.Children.Clear();
         // A new period or filter can leave no 「其余 N 个」 on the card whose list is open: close it.
@@ -144,9 +154,11 @@ internal sealed partial class PanelWindow
 
     private UIElement Header()
     {
-        var g = new Grid { Height = 40, Padding = new Thickness(Theme.TextInset, 12, Theme.TextInset, 8) };
+        // The links keep their centre at y=22; the × uses the space above and below them.
+        var g = new Grid { Height = 40, Padding = new Thickness(Theme.TextInset, 6, Theme.CardInset, 2) };
         double baseline = Theme.BaselineIn(20, (13, Face.Text));
-        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Height = 20,
+            VerticalAlignment = VerticalAlignment.Center };
         title.Children.Add(Theme.AtBaseline(Theme.T("Vibe Usage", 13, Face.Text, Wt.SemiBold, Theme.Text, -0.13), baseline));
         bool busy = model.UpdatePhase == Settings.UpdatePhase.Installing;
         bool showUpdate = model.Status?.UpdatesAvailable == true && (model.UpdateOffer != null || busy);
@@ -170,6 +182,11 @@ internal sealed partial class PanelWindow
         var settings = Theme.T("设置", 13, Face.Text, Wt.Regular, Theme.Secondary);
         links.Children.Add(Bare(Sized(Theme.AtBaseline(settings, baseline), 20), "settings", "设置",
             () => SettingsRequested?.Invoke(Settings.SettingsDestination.Last), Lights(Theme.Secondary, b => settings.Foreground = b)));
+        var cancel = Icons.Fluent(Icons.Cancel, 12, Theme.Secondary);
+        var dismiss = Bare(cancel, "dismiss", "收起面板", DismissFromHeader,
+            Lights(Theme.Secondary, b => cancel.Foreground = b), "收起");
+        dismiss.Width = dismiss.Height = 32;
+        links.Children.Add(dismiss);
         g.Children.Add(links);
         return g;
     }
@@ -280,7 +297,7 @@ internal sealed partial class PanelWindow
             var left = new StackPanel { Orientation = Orientation.Horizontal };
             left.Children.Add(Theme.AtBaseline(label, Theme.BaselineIn(18, (13, Face.Text))));
             left.Children.Add(chevron);
-            var details = Bare(Sized(left, 18), "details", detailsText, model.ToggleDetails);
+            var details = Bare(Sized(left, 18), "details", detailsText, ToggleDetails);
             details.HorizontalAlignment = HorizontalAlignment.Left;
             g.Children.Add(details);
 
@@ -293,7 +310,7 @@ internal sealed partial class PanelWindow
         var power = Icons.Fluent(Icons.Power, 10, Theme.Secondary);
         var powerBox = new Grid { Width = 12, Height = 18, Background = Theme.Transparent };
         powerBox.Children.Add(power);
-        right.Children.Add(Bare(powerBox, "quit", "退出 Vibe Usage", () => QuitRequested?.Invoke(),
+        right.Children.Add(Bare(powerBox, "quit", "退出 Vibe Usage", QuitFromFooter,
             Lights(Theme.Secondary, b => power.Foreground = b), "退出 Vibe Usage"));
         g.Children.Add(right);
         return g;

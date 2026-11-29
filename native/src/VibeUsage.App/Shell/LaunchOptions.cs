@@ -78,6 +78,9 @@ public sealed class LaunchOptions
     /// <summary>Pretend the first N tray icon adds failed, to exercise the retry.</summary>
     public int TrayAddFailures { get; private set; }
 
+    // Stretch only the panel's animation clock for desktop frame sampling on the CI VM.
+    public int PanelMotionTimeScale { get; private set; } = 1;
+
     public static LaunchOptions Parse(IEnumerable<string> args)
     {
         var o = new LaunchOptions();
@@ -90,6 +93,11 @@ public sealed class LaunchOptions
             else if (a == "--test-expand") o.Expand = true;
             else if (a == "--test-scroll-end") o.ScrollEnd = true;
             else if (a == "--fake-backend") o.FakeBackend = true;
+            else if (a == "--test-slow-panel-motion")
+            {
+                o.FakeBackend = true;
+                o.PanelMotionTimeScale = 6;
+            }
             else if (Value(a, "--test-demo=") is string demo)
             {
                 o.Demo = DemoScenario.Parse(demo);

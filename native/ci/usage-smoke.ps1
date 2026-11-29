@@ -70,6 +70,20 @@ if ($hero) {
     Add-Result 'U3 鼠标停在曲线上：吸到一格并出提示' (Any $l 'panel hover curve-slot') $l
     Shot 'hover-curve'
 }
+# Switch back to the already cached Today so a backend wait cannot hide the roll.
+$week = FindButton $ui '^7D$'
+if ($week) {
+    Tap $week
+    $today = FindButton (Elements $proc.Id) '^今天$'
+    $c = Center $today
+    Shot 'cost-roll-before'
+    Click $c[0] $c[1]
+    Pump 90
+    Shot 'cost-roll-switch'
+    Pump 400
+    Shot 'cost-roll-after'
+    $hero = Find (Elements $proc.Id) '^预估费用 '
+}
 # The big number's unit, then Token as the big number.
 Tap $hero
 $l = New-LogLines

@@ -10,7 +10,7 @@ public interface IBackend : IDisposable
     Task<UsageSnapshot?> CachedUsageAsync();
     Task PanelOpenedAsync(UsageQuery query, ActivityFilters? filters = null, long? context = null);
     Task<UsageData> SelectPeriodAsync(UsageQuery query, ActivityFilters filters);
-    Task<UsageData?> SelectPeriodAsync(UsageQuery query, ActivityFilters filters, ulong? knownReadId);
+    Task<UsageData?> SelectPeriodAsync(UsageQuery query, ActivityFilters filters, ulong? knownReadId, long? context = null);
     Task ChangeFiltersAsync(UsageQuery query, ActivityFilters filters);
     Task SettingsShownAsync();
     Task<DeviceCode> StartDeviceLinkAsync();

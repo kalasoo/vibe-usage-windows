@@ -705,7 +705,7 @@ internal sealed partial class PanelWindow
         var bg = new Rectangle { RadiusX = 8, RadiusY = 8, Fill = Theme.VerticalGradient(Theme.BlockTop, Theme.BlockBottom) };
         g.Children.Add(shadowHost);
         g.Children.Add(bg);
-        Gauges.DropShadow(shadowHost, bg, width, height, 22, 8, 0.5f);
+        Gauges.DropShadow(shadowHost, bg, 22, 8, 0.5f);
         g.Children.Add(new Border
         {
             CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1),

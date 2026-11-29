@@ -297,7 +297,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        percent: [100, 150]
+        percent: [100, 150, 200]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -322,7 +322,9 @@ jobs:
       - name: Settings states at ${{ matrix.percent }} %, beside the Mac
         if: matrix.percent == 100 || steps.dpi.outputs.scaled == 'true'
         shell: pwsh
-        run: ./native/ci/settings-screens.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag ${{ matrix.percent }} -MacDir C:\vu\mac
+        run: |
+          $only = if (${{ matrix.percent }} -eq 200) { 'general' } else { '' }
+          ./native/ci/settings-screens.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag ${{ matrix.percent }} -MacDir C:\vu\mac -Only $only
       - name: Settings driven by pointer and keyboard
         if: always() && matrix.percent == 100
         shell: pwsh

@@ -149,7 +149,7 @@ public class TrayToggleGateTests
     public void ClickThatClosedThePanelOnMouseDownDoesNotReopenIt()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: true);            // mouse-down on the icon: panel deactivated
+        g.OnAutoClose(10_000, cursorOnIcon: true, fromTaskbar: true);
         Assert.Equal(TrayToggleGate.Decision.Swallow, g.OnSelect(10_120, false, false)); // mouse-up
         Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(11_000, false, false));    // next click opens
     }
@@ -158,7 +158,7 @@ public class TrayToggleGateTests
     public void SlowPressAndHoldOnTheIconIsStillTreatedAsClose()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: true);
+        g.OnAutoClose(10_000, cursorOnIcon: true, fromTaskbar: true);
         Assert.Equal(TrayToggleGate.Decision.Swallow, g.OnSelect(11_200, false, false));
     }
 
@@ -166,33 +166,64 @@ public class TrayToggleGateTests
     public void ButtonDownRightAfterAnAutoCloseMarksTheClickAsClose()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: false); // icon rect unknown
-        g.OnButtonDown(10_050, panelVisible: false);
+        g.OnAutoClose(10_000, cursorOnIcon: null, fromTaskbar: true); // icon rect unknown
+        g.OnButtonDown(10_050, panelVisible: false, cursorOnIcon: null);
         Assert.Equal(TrayToggleGate.Decision.Swallow, g.OnSelect(10_900, false, false));
     }
 
     [Fact]
-    public void ClickingElsewhereThenTheIconLaterOpens()
+    public void ClickingElsewhereThenTheIconDuringTheCloseOpens()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: false); // clicked the desktop
-        g.OnButtonDown(12_000, panelVisible: false);
-        Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(12_100, false, false));
+        g.OnAutoClose(10_000, cursorOnIcon: false, fromTaskbar: false); // clicked the desktop
+        g.OnButtonDown(10_030, panelVisible: false, cursorOnIcon: true);
+        Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(10_070, false, false));
     }
 
     [Fact]
-    public void VeryFastClickAfterAnyAutoCloseIsSwallowed()
+    public void TaskbarTouchCanCloseWhileTheMousePointerIsElsewhere()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: false);
+        g.OnAutoClose(10_000, cursorOnIcon: false, fromTaskbar: true);
+        Assert.Equal(TrayToggleGate.Decision.Swallow, g.OnSelect(10_090, false, false));
+        Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(10_180, false, false));
+    }
+
+    [Fact]
+    public void MovingFromTheEmptyTaskbarToPressTheIconIsANewClick()
+    {
+        var g = new TrayToggleGate();
+        g.OnAutoClose(10_000, cursorOnIcon: false, fromTaskbar: true);
+        g.OnButtonDown(10_080, panelVisible: false, cursorOnIcon: true);
+        Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(10_120, false, false));
+    }
+
+    [Fact]
+    public void VeryFastClickAfterAnUnlocatedAutoCloseIsSwallowed()
+    {
+        var g = new TrayToggleGate();
+        g.OnAutoClose(10_000, cursorOnIcon: null, fromTaskbar: true);
         Assert.Equal(TrayToggleGate.Decision.Swallow, g.OnSelect(10_200, false, false));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TrayPressAndHoldWithAStaleCursorConsumesOnlyItsOwnRelease(bool downFirst)
+    {
+        var g = new TrayToggleGate();
+        if (downFirst) g.OnButtonDown(10_000, panelVisible: true, cursorOnIcon: null);
+        g.OnAutoClose(10_010, cursorOnIcon: false, fromTaskbar: true);
+        if (!downFirst) g.OnButtonDown(10_020, panelVisible: false, cursorOnIcon: false);
+        Assert.Equal(TrayToggleGate.Decision.Swallow, g.OnSelect(10_900, false, false));
+        Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(10_990, false, false));
     }
 
     [Fact]
     public void StaleSwallowExpires()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: true); // e.g. the icon was dragged, no click followed
+        g.OnAutoClose(10_000, cursorOnIcon: true, fromTaskbar: true); // icon dragged, no click followed
         Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(10_000 + TrayToggleGate.SwallowExpiryMs + 1, false, false));
     }
 
@@ -200,7 +231,7 @@ public class TrayToggleGateTests
     public void ResetAfterContextMenuForgetsPendingSwallow()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: true); // right mouse-down on the icon closed the panel
+        g.OnAutoClose(10_000, cursorOnIcon: true, fromTaskbar: true); // right mouse-down closed the panel
         g.Reset();                                  // context menu shown
         Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(10_500, false, false));
     }
@@ -226,9 +257,9 @@ public class TrayToggleGateTests
             if (visible)
             {
                 visible = false;
-                g.OnAutoClose(down, cursorOnIcon: true);
+                g.OnAutoClose(down, cursorOnIcon: true, fromTaskbar: true);
             }
-            g.OnButtonDown(down + 5, visible);
+            g.OnButtonDown(down + 5, visible, cursorOnIcon: true);
             var d = g.OnSelect(down + 90, visible, false);
             if (d == TrayToggleGate.Decision.Open) visible = true;
             if (d == TrayToggleGate.Decision.Close) visible = false;

@@ -30,6 +30,7 @@ internal sealed partial class PanelWindow
     private int? hoveredSlot;
     private bool heroHovered, activityHovered;
     private FrameworkElement? usageFloat;
+    private readonly UsageNumberRoll usageRoll = new();
 
     /// <summary>
     /// Hangs a hover block over the panel (root overlay, above every card and
@@ -64,8 +65,12 @@ internal sealed partial class PanelWindow
     private UIElement UsageCard(DateTimeOffset now)
     {
         if (!model.IsConfigured)
+        {
+            usageRoll.Reset();
             return CardFrame("近期消耗", model.Status == null ? new Grid { Height = Theme.CardBodyHeight } : SignInBody());
+        }
         var figures = model.Figures(now);
+        usageRoll.Begin(model.Panel, model.Panel.EffectiveFilters(model.Enabled), model.UsageAccountGeneration, figures.State, Win32.AnimationsEnabled);
         // Faded figures keep the active time of their own period (134r).
         var activity = figures.State == FiguresState.Faded ? model.ActivityForShown() : model.Activity();
         var body = new Grid { Height = Theme.CardBodyHeight };
@@ -89,6 +94,7 @@ internal sealed partial class PanelWindow
                 var shown = new RecentUsageFigures(snapshot.Total, activity.Report?.Summary, units);
                 if (chart.IsEmpty && faded)
                 {
+                    usageRoll.Reset();
                     body.Children.Add(LoadingNumbers(hero));
                     body.Children.Add(Right(LoadingPlot(showsLabel: true)));
                 }
@@ -140,10 +146,16 @@ internal sealed partial class PanelWindow
         double heroWidth = 108;
         if (heroValue != null)
         {
-            var number = BigNumber(RecentUsageNumber.Parts(heroValue, dropCents: hero == Hero.Cost), isEmpty);
+            var parts = RecentUsageNumber.Parts(heroValue, dropCents: hero == Hero.Cost);
+            var number = BigNumber(parts, isEmpty);
             number.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             heroWidth = Math.Min(Theme.LeadingColumnWidth, Math.Ceiling(number.DesiredSize.Width));
-            g.Children.Add(Theme.At(Theme.AtBaseline(number, 37.8), -2, 0));
+            var displayed = string.Concat(parts.Select(p => p.Role == NumberRole.Fraction ? "." + p.Text : p.Text));
+            var roll = hero == Hero.Cost
+                ? usageRoll.Read(RecentRow.Cost, displayed, figures.Total?.Cost, Environment.TickCount64) : null;
+            var face = RollingNumber.AtBaseline(number, roll, old => BigNumber(RecentUsageNumber.Parts(old), isEmpty),
+                37.8, Theme.LeadingColumnWidth, 44);
+            g.Children.Add(Theme.At(face, -2, 0));
         }
         else
         {
@@ -180,7 +192,15 @@ internal sealed partial class PanelWindow
                 RecentRow.ActiveTime or RecentRow.WorkTime => ActivityValue(figures, activity, row),
                 _ => figures.Text(row),
             };
-            var line = RowLabel(RecentUsageFigures.RowLabel(row), value, isEmpty, out var title);
+            double? amount = row switch
+            {
+                RecentRow.Token => figures.Total?.TotalTokens,
+                RecentRow.ActiveTime => figures.Activity?.ActiveSeconds,
+                RecentRow.WorkTime => figures.Activity?.WorkSeconds,
+                _ => null,
+            };
+            var roll = usageRoll.Read(row, value, amount, Environment.TickCount64);
+            var line = RowLabel(RecentUsageFigures.RowLabel(row), value, isEmpty, roll, out var title);
             if (row == RecentRow.WorkTime)
             {
                 g.Children.Add(Theme.At(line, 0, top));
@@ -264,7 +284,7 @@ internal sealed partial class PanelWindow
     }
 
     /// <summary>A small row: 11 DIP label in a 36 DIP column (AI 工时 runs past it), the value 13 medium, or a loading block.</summary>
-    private static Grid RowLabel(string label, string? value, bool muted, out TextBlock title)
+    private static Grid RowLabel(string label, string? value, bool muted, NumberRoll? roll, out TextBlock title)
     {
         var row = new Grid { Height = 18, Width = Theme.LeadingColumnWidth, Background = Theme.Transparent };
         double baseline = Theme.BaselineIn(18, (11, Face.Text), (13, Face.Mono));
@@ -272,8 +292,9 @@ internal sealed partial class PanelWindow
         row.Children.Add(Theme.AtBaseline(title, baseline));
         if (value != null)
         {
-            var v = Theme.Words(value, 13, 4.5, Face.Mono, Wt.Medium, muted ? Theme.Secondary : Theme.Text);
-            row.Children.Add(Theme.At(Theme.AtBaseline(v, baseline), 46, 0));
+            TextBlock Words(string text) => Theme.Words(text, 13, 4.5, Face.Mono, Wt.Medium, muted ? Theme.Secondary : Theme.Text);
+            var number = RollingNumber.AtBaseline(Words(value), roll, Words, baseline, Theme.LeadingColumnWidth - 46, 18);
+            row.Children.Add(Theme.At(number, 46, 0));
         }
         else
         {
@@ -332,13 +353,7 @@ internal sealed partial class PanelWindow
         g.Children.Add(new Border { CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1), BorderBrush = Theme.Solid(Theme.Hex(0x000000, 0.45)) });
         var inner = new Border { Padding = padding, Child = content };
         g.Children.Add(inner);
-        bool shadowed = false;
-        g.SizeChanged += (_, e) =>
-        {
-            if (shadowed || e.NewSize.Width <= 0) return;
-            shadowed = true;
-            Gauges.DropShadow(shadowHost, bg, e.NewSize.Width, e.NewSize.Height, 22, 8, 0.5f);
-        };
+        Gauges.DropShadow(shadowHost, bg, 22, 8, 0.5f);
         return g;
     }
 
@@ -386,7 +401,10 @@ internal sealed partial class PanelWindow
         var area = new Grid { Height = CurveHeight, Width = width, VerticalAlignment = VerticalAlignment.Top, Background = Theme.Transparent };
         var curve = Curve(chart, width);
         curve.Opacity = faded ? 0.3 : 1;
-        area.Children.Add(curve);
+        // Let the ink extend past the plot without moving its axis or growing the card.
+        var ink = new Canvas { IsHitTestVisible = false };
+        ink.Children.Add(curve);
+        area.Children.Add(ink);
         double peakLabelWidth = 0;
         if (!faded && chart.HasKnownPoints)
         {
@@ -403,8 +421,10 @@ internal sealed partial class PanelWindow
             foreach (var tick in chart.Ticks)
                 area.Children.Add(Theme.At(new Rectangle { Width = 1, Height = 4, Fill = Theme.Solid(Theme.TextC(0.2)), IsHitTestVisible = false }, Math.Round(tick.X * width), CurveHeight - 4));
         }
-        var hover = new Canvas { IsHitTestVisible = false };
-        area.Children.Add(hover);
+        var hover = new Canvas { Width = width + PanelLayout.HoverRadius, Height = CurveHeight + PanelLayout.HoverRadius, IsHitTestVisible = false };
+        var markers = new Canvas { IsHitTestVisible = false };
+        markers.Children.Add(hover);
+        area.Children.Add(markers);
         if (faded) area.Children.Add(LoadingLabel());
         var peakLabel = new System.Drawing.RectangleF(0, 2, (float)peakLabelWidth, chart.HasKnownPoints ? 12 : 0);
         void Show(int? index)
@@ -471,7 +491,7 @@ internal sealed partial class PanelWindow
     /// </summary>
     private static Canvas Curve(RecentUsageChart chart, double width)
     {
-        var c = new Canvas { Width = width, Height = CurveHeight, IsHitTestVisible = false };
+        var c = new Canvas { Width = width + PanelLayout.EndDotRadius, Height = CurveHeight + PanelLayout.EndDotRadius, IsHitTestVisible = false };
         c.Children.Add(new Line { X1 = 0, X2 = width, Y1 = CurveHeight - 0.5, Y2 = CurveHeight - 0.5, Stroke = Theme.Solid(Theme.InkC(0.14)), StrokeThickness = 1 });
         var points = chart.Curve.Select(p => new Point(p.X * width, PanelLayout.CurveY(p.Value, chart.Peak, (float)CurveHeight))).ToList();
         if (points.Count == 0) return c;
@@ -485,11 +505,18 @@ internal sealed partial class PanelWindow
         var line = Monotone(points);
         line.IsFilled = false;
         c.Children.Add(Geo.Stroke(Geo.Geometry(line), Theme.Solid(Theme.InkC(0.92)), 1.5));
-        var dot = new Ellipse { Width = 6, Height = 6, Fill = Theme.Solid(Theme.InkC()) };
-        Canvas.SetLeft(dot, width - 3.5 - 3);
-        Canvas.SetTop(dot, points[^1].Y - 3);
-        c.Children.Add(dot);
+        AddMarker(c, points[^1], PanelLayout.EndDotRadius, new Ellipse { Fill = Theme.Solid(Theme.InkC()) });
         return c;
+    }
+
+    private static void AddMarker(Canvas canvas, Point center, float radius, Ellipse marker)
+    {
+        var bounds = PanelLayout.MarkerBounds(new((float)center.X, (float)center.Y), radius);
+        marker.Width = bounds.Width;
+        marker.Height = bounds.Height;
+        Canvas.SetLeft(marker, bounds.Left);
+        Canvas.SetTop(marker, bounds.Top);
+        canvas.Children.Add(marker);
     }
 
     /// <summary>Fritsch–Carlson monotone cubic (the design's <c>pchip</c>) as Bézier segments.</summary>
@@ -540,10 +567,7 @@ internal sealed partial class PanelWindow
             Canvas.SetLeft(rule, x - 0.5);
             Canvas.SetTop(rule, y);
             c.Children.Add(rule);
-            var ring = new Ellipse { Width = 8, Height = 8, Fill = Theme.Solid(Theme.MarkerFill), Stroke = Theme.Solid(Theme.InkC()), StrokeThickness = 1.5 };
-            Canvas.SetLeft(ring, x - 4);
-            Canvas.SetTop(ring, y - 4);
-            c.Children.Add(ring);
+            AddMarker(c, new Point(x, y), PanelLayout.HoverRadius, new Ellipse { Fill = Theme.Solid(Theme.MarkerFill), Stroke = Theme.Solid(Theme.InkC()), StrokeThickness = 1.5 });
         }
         if (index >= chart.Tooltips.Count) return null;
         var tip = chart.Tooltips[index];

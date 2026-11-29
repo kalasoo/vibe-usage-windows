@@ -276,6 +276,40 @@ fn usage_error_matches_the_host_fixture() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn switching_away_from_an_open_still_delivers_both_completed_reads_to_the_host() {
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    let week = UsageQuery::Days { days: 7 };
+    *f.net.hold_query.lock().unwrap() = Some(week.clone());
+    f.app
+        .panel_opened_for_host(week.clone(), Default::default(), Some(42));
+    settle().await;
+    f.app
+        .select_period(today(), Default::default())
+        .await
+        .unwrap();
+    f.host.dashboard_events.lock().unwrap().clear();
+    f.net.take();
+    f.net.finish_read.notify_waiters();
+    settle().await;
+    let query = serde_json::to_value(&week).unwrap();
+    let events = f.host.dashboard_events.lock().unwrap();
+    for part in ["usage", "activity"] {
+        assert!(events.iter().any(|(name, e)| name == "shortcut-ready"
+            && e["context"] == 42
+            && e[part]["query"] == query));
+    }
+    // The open's normal prefetch reuses the just-finished week.
+    let calls = f.net.take();
+    assert_eq!(calls.len(), 6);
+    for days in [1, 30, 90] {
+        let query = UsageQuery::Days { days };
+        assert!(calls.contains(&Call::Usage(query.clone())));
+        assert!(calls.contains(&Call::Activity(query, Default::default())));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn prefetched_shortcut_is_delivered_before_selection_and_only_new_usage_crosses_again() {
     let f = Fixture::new(false, true, vec![]);
     settle().await;
@@ -306,7 +340,7 @@ async fn prefetched_shortcut_is_delivered_before_selection_and_only_new_usage_cr
     f.host.dashboard_events.lock().unwrap().clear();
     let select = || {
         f.app
-            .select_period_for_host(thirty.clone(), Default::default(), Some(id))
+            .select_period_for_host(thirty.clone(), Default::default(), Some(id), Some(42))
     };
     assert_eq!(select().await.unwrap(), Value::Null);
     assert!(f.net.take().is_empty());
@@ -322,6 +356,12 @@ async fn prefetched_shortcut_is_delivered_before_selection_and_only_new_usage_cr
     let updated = select().await.unwrap();
     assert!(updated["desktopReadId"].as_u64().unwrap() > id);
     assert_eq!(f.net.take().len(), 2);
+    let events = f.host.dashboard_events.lock().unwrap();
+    for event in ["usage-updated", "activity-updated"] {
+        assert!(events
+            .iter()
+            .any(|(name, payload)| name == event && payload["context"] == 42));
+    }
 }
 
 #[tokio::test(start_paused = true)]

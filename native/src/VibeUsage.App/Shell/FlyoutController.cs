@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -59,7 +58,14 @@ internal sealed partial class FlyoutController : IDisposable
     private uint shownAtTick;
     private Win32.POINT? anchor;
     private bool openedFromOverflow;
-    private WindowFrame? frame;
+    private readonly PanelMotion motion;
+    private bool ticking;
+    private PanelLayout layout;
+    private Box card;
+    private readonly record struct PanelLayout(Box Host, Box Card, TaskbarEdge Edge, uint Dpi, bool FarCorner);
+    private sealed record DetailResize(Box From, bool Expand, double FromOpacity, long Started);
+    private DetailResize? detailResize;
+    private double detailOpacity;
 
     public Func<IntPtr>? SettingsWindowHandle { get; set; }
 
@@ -77,16 +83,18 @@ internal sealed partial class FlyoutController : IDisposable
         this.panel = panel;
         this.tray = tray;
         this.options = options;
-        openingFrame = new(() => panel.ArrangedOpeningCard, PresentPanelAsync, RevealPanel);
+        motion = new(panel.AnimatePop, panel.SnapPop);
+        openingFrame = new(() => panel.ArrangedOpeningCard, panel.PresentAsync, RevealPanel);
         foregroundProc = OnForegroundEvent;
         shellProc = OnShellEvent;
         appProc = OnForegroundAppEvent;
 
         panel.Activated += OnPanelActivated;
-        panel.CloseRequested += reason => Hide(reason, auto: false);
+        panel.CloseRequested += reason => Hide(reason);
         panel.ContentHeightChanged += OnContentHeightChanged;
+        panel.DetailsToggled += OnDetailsToggled;
         tray.Selected += OnTraySelected;
-        tray.LeftButtonDown += () => gate.OnButtonDown(Now, visible);
+        tray.LeftButtonDown += () => gate.OnButtonDown(Now, visible, visible ? null : CursorOnIcon());
     }
 
     /// <summary>
@@ -105,7 +113,7 @@ internal sealed partial class FlyoutController : IDisposable
     {
         warmingUp = true;
         Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 1);
-        panel.AppWindow.MoveAndResize(ComputeRect(null).Rect);
+        Place(ComputeLayout(null));
         panel.AppWindow.Show(openAfterwards);
         bool granted = openAfterwards && Win32.SetForegroundWindow(panel.Hwnd);
         warmUpTimer = panel.DispatcherQueue.CreateTimer();
@@ -114,9 +122,8 @@ internal sealed partial class FlyoutController : IDisposable
         warmUpTimer.Tick += (_, _) =>
         {
             warmUpTimer?.Stop();
-            frame = panel.Frame() ?? frame;
             warmingUp = false;
-            ShellLog.Write($"warm-up done frame={frame} contentDip={panel.MeasureDesiredHeightDip()} startupForeground={granted}");
+            ShellLog.Write($"warm-up done contentDip={panel.MeasureDesiredHeightDip()} startupForeground={granted}");
             if (openAfterwards)
             {
                 Show(null, OpenSource.Startup, alreadyShown: true);
@@ -147,7 +154,7 @@ internal sealed partial class FlyoutController : IDisposable
                 Show(at, keyboard ? OpenSource.TrayKeyboard : OpenSource.TrayMouse);
                 break;
             case TrayToggleGate.Decision.Close:
-                Hide("tray-click", auto: false);
+                Hide("tray-click");
                 break;
         }
     }
@@ -155,7 +162,7 @@ internal sealed partial class FlyoutController : IDisposable
     /// <summary>Right-click: the panel closes and the menu opens, like system flyouts.</summary>
     public void PrepareForMenu()
     {
-        Hide("context-menu", auto: false);
+        Hide("context-menu");
         gate.Reset();
     }
 
@@ -187,57 +194,61 @@ internal sealed partial class FlyoutController : IDisposable
             return;
         }
 
+        gate.Reset();
+        if (motion.Closing)
+        {
+            // The HWND and its arranged content are still on the desktop. Reverse
+            // in place, without hiding, rebuilding or crossing another reveal fence.
+            BeginVisible();
+            motion.Play(true, Win32.AnimationsEnabled);
+            if (activate) Activate(source);
+            ShellLog.Write($"show source={source} reversed close");
+            return;
+        }
+
         anchor = at;
         openedFromOverflow = source == OpenSource.TrayMouse && IconInOverflow(at);
         Opening?.Invoke(source);
         panel.PrepareForOpen();
-        var target = ComputeRect(at);
-        ApplyRect(target.Rect);
+        var target = ComputeLayout(at);
+        Place(target);
         uint windowDpi = Win32.GetDpiForWindow(panel.Hwnd);
         if (windowDpi != target.Dpi)
         {
             // Moved onto a monitor with another scale: WinUI rescales the window
             // on WM_DPICHANGED; put back the size computed for this monitor.
             ShellLog.Write($"dpi changed on move {windowDpi} -> {target.Dpi}, placing again");
-            target = ComputeRect(at);
-            ApplyRect(target.Rect);
+            target = ComputeLayout(at);
+            Place(target);
         }
 
         // PrepareForOpen rebuilt the XAML children. Show the HWND so WinUI
         // can render them while the desktop still shows the window below.
         if (!alreadyShown) Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 1);
-        visible = true;
-        shownAt = Now;
-        shownAtTick = unchecked((uint)Environment.TickCount);
-        InstallHooks();
+        panel.PrimePop(Win32.AnimationsEnabled);
+        BeginVisible();
         pendingReveal = (source, target.Edge, target.Dpi);
         CompositionTarget.Rendered += OnRendered;
         if (!alreadyShown) panel.AppWindow.Show(activate);
     }
 
-    private async void OnRendered(object? sender, RenderedEventArgs args) => await openingFrame.RenderedAsync();
-
-    private async Task PresentPanelAsync()
+    private void BeginVisible()
     {
-        // Leave XAML's Rendered handler before requesting the panel's commit.
-        // DwmFlush alone only covers work that has already reached DWM.
-        await Task.Yield();
-        try
-        {
-            await panel.Compositor.RequestCommitAsync();
-        }
-        catch (Exception ex)
-        {
-            ShellLog.Write($"panel composition commit failed: 0x{ex.HResult:X8}");
-        }
-        int hr = await Task.Run(Win32.DwmFlush);
-        if (hr < 0) ShellLog.Write($"DwmFlush before reveal failed: 0x{hr:X8}");
+        visible = true;
+        panel.EnableCard(true);
+        shownAt = Now;
+        shownAtTick = unchecked((uint)Environment.TickCount);
+        InstallHooks();
     }
+
+    private async void OnRendered(object? sender, RenderedEventArgs args) => await openingFrame.RenderedAsync();
 
     private void RevealPanel(double presentWaitMs, int presentAttempts, bool timedOut)
     {
         if (pendingReveal is not { } pending) return;
         CancelPendingReveal();
+        bool animations = Win32.AnimationsEnabled;
+        motion.Play(true, animations);
         Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 0);
         var (source, edge, dpi) = pending;
         bool activate = OpenPolicy.Activates(source);
@@ -246,19 +257,18 @@ internal sealed partial class FlyoutController : IDisposable
 
         var fg = Win32.GetForegroundWindow();
         if (activate && !granted) WatchForegroundApp(fg);
-        var actual = Win32.VisibleRect(panel.Hwnd);
+        var actual = card;
         ShellLog.Write($"show source={source} anchor={(anchor?.ToString() ?? "none")} overflow={openedFromOverflow} " +
                        $"edge={edge} dpi={dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
                        $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)} " +
-                       $"presentWaitMs={presentWaitMs:F1} presentAttempts={presentAttempts}" + (timedOut ? " reveal=timeout" : ""));
+                       $"presentWaitMs={presentWaitMs:F1} presentAttempts={presentAttempts} animations={animations}" + (timedOut ? " reveal=timeout" : ""));
         WriteRectFile();
 
         // A mixed-DPI move can deliver WM_DPICHANGED after Show; check once more.
         panel.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             if (!visible) return;
-            ApplyRect(ComputeRect(anchor).Rect);
-            WriteRectFile();
+            Relayout();
         });
     }
 
@@ -278,17 +288,26 @@ internal sealed partial class FlyoutController : IDisposable
         ShellLog.Write($"show source={source} already open, activate={granted}");
     }
 
-    public void Hide(string reason, bool auto)
+    public void Hide(string reason, string? autoCloseWindow = null)
     {
         if (!visible) return;
         visible = false;
+        bool cloaked = pendingReveal != null;
         CancelPendingReveal();
         RemoveHooks();
-        bool cursorOnIcon = auto && CursorOnIcon();
-        panel.AppWindow.Hide();
-        if (auto) gate.OnAutoClose(Now, cursorOnIcon);
-        ShellLog.Write($"hide reason={reason} auto={auto} cursorOnIcon={cursorOnIcon} openFor={Now - shownAt}ms");
-        Hidden?.Invoke();
+        bool? cursorOnIcon = autoCloseWindow != null ? CursorOnIcon() : false;
+        if (autoCloseWindow != null) gate.OnAutoClose(Now, cursorOnIcon, DismissPolicy.IsTaskbarOrOverflow(autoCloseWindow));
+        else gate.Reset();
+        bool animate = !cloaked && Win32.AnimationsEnabled;
+        ShellLog.Write($"hide reason={reason} auto={autoCloseWindow != null} cursorOnIcon={cursorOnIcon} openFor={Now - shownAt}ms animations={animate}");
+        panel.EnableCard(false);
+        motion.Play(false, animate, () =>
+        {
+            panel.AppWindow.Hide();
+            EndResize();
+            panel.FinishDetails();
+            Hidden?.Invoke();
+        });
     }
 
     // -- closing rules --------------------------------------------------------------------
@@ -311,7 +330,7 @@ internal sealed partial class FlyoutController : IDisposable
         string cls = Win32.ClassName(fg);
         var reason = DismissPolicy.HideReason(DismissSignal.Deactivated, cls, Now - shownAt, IsOwnTransient(fg), openedFromOverflow);
         if (reason == null) ShellLog.Write($"deactivated to {cls} {Now - shownAt}ms after opening, staying open");
-        else Hide(reason, auto: true);
+        else Hide(reason, cls);
     }
 
     private void OnForegroundEvent(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint eventTime)
@@ -325,7 +344,7 @@ internal sealed partial class FlyoutController : IDisposable
             // only the panel's own popups don't.
             var reason = DismissPolicy.HideReason(DismissSignal.ForegroundChanged, cls, Now - shownAt, IsOwnTransient(hwnd), openedFromOverflow);
             if (reason == null) ShellLog.Write($"foreground -> {cls} {Now - shownAt}ms after opening, staying open");
-            else Hide(reason, auto: true);
+            else Hide(reason, cls);
         }
         catch (Exception ex)
         {
@@ -343,7 +362,7 @@ internal sealed partial class FlyoutController : IDisposable
             string kind = eventType == Win32.EVENT_SYSTEM_CAPTURESTART ? "capture" : "focus";
             var reason = DismissPolicy.HideReason(DismissSignal.TaskbarPressed, rootClass, Now - shownAt, false, openedFromOverflow);
             ShellLog.Write($"shell {kind} root={rootClass} window={Win32.ClassName(hwnd)} {Now - shownAt}ms -> {reason ?? "stay"}");
-            if (reason != null) Hide(reason, auto: true);
+            if (reason != null) Hide(reason, rootClass);
         }
         catch (Exception ex)
         {
@@ -375,7 +394,7 @@ internal sealed partial class FlyoutController : IDisposable
             if (unchecked((int)(eventTime - shownAtTick)) < 0) return;
             string rootClass = Win32.ClassName(Win32.GetAncestor(hwnd, Win32.GA_ROOT));
             var reason = DismissPolicy.HideReason(DismissSignal.ForegroundAppPressed, rootClass, Now - shownAt, false, openedFromOverflow);
-            if (reason != null) Hide(reason, auto: true);
+            if (reason != null) Hide(reason, rootClass);
         }
         catch (Exception ex)
         {
@@ -422,10 +441,10 @@ internal sealed partial class FlyoutController : IDisposable
         foregroundHook = captureHook = focusHook = appCaptureHook = IntPtr.Zero;
     }
 
-    private bool CursorOnIcon()
+    private bool? CursorOnIcon()
     {
-        if (!Win32.GetCursorPos(out var p)) return false;
-        if (tray.TryGetIconRect() is not Win32.RECT r) return false;
+        if (!Win32.GetCursorPos(out var p)) return null;
+        if (tray.TryGetIconRect() is not Win32.RECT r) return null;
         return p.X >= r.Left - 2 && p.X < r.Right + 2 && p.Y >= r.Top - 2 && p.Y < r.Bottom + 2;
     }
 
@@ -447,19 +466,74 @@ internal sealed partial class FlyoutController : IDisposable
         {
             relayoutQueued = false;
             if (!visible) return;
-            ApplyRect(ComputeRect(anchor).Rect);
-            WriteRectFile();
+            Relayout();
         });
     }
 
-    private void ApplyRect(RectInt32 rect)
+    private void Relayout()
     {
-        Win32.GetWindowRect(panel.Hwnd, out var now);
-        if (now.Left == rect.X && now.Top == rect.Y && now.Width == rect.Width && now.Height == rect.Height) return;
-        panel.AppWindow.MoveAndResize(rect);
+        Place(ComputeLayout(anchor));
+        if (detailResize == null) WriteRectFile();
     }
 
-    private (RectInt32 Rect, TaskbarEdge Edge, uint Dpi) ComputeRect(Win32.POINT? at)
+    private void OnDetailsToggled(bool expand)
+    {
+        if (!visible) return;
+        double fromOpacity = detailResize == null ? (expand ? 0 : 1) : detailOpacity;
+        detailResize = new(card, expand, fromOpacity, Now);
+        Place(ComputeLayout(anchor));
+        if (!ticking)
+        {
+            ticking = true;
+            CompositionTarget.Rendering += OnAnimationFrame;
+        }
+        UpdateDetails();
+    }
+
+    private void OnAnimationFrame(object? sender, object args) => UpdateDetails();
+
+    private void UpdateDetails()
+    {
+        if (detailResize is not { } resize || panel.DetailFramePending) return;
+        double t = PanelMotion.DetailProgress((Now - resize.Started) / options.PanelMotionTimeScale, Win32.AnimationsEnabled);
+        var end = layout.Card;
+        // Interpolate edges in physical pixels so rounding preserves the anchored edge.
+        double y = Math.Round(PanelMotion.Lerp(resize.From.Y, end.Y, t));
+        double bottom = Math.Round(PanelMotion.Lerp(resize.From.Bottom, end.Bottom, t));
+        SetCard(new(end.X, y, end.W, bottom - y));
+        detailOpacity = PanelMotion.Lerp(resize.FromOpacity, resize.Expand ? 1 : 0, t);
+        panel.PaintDetails(detailOpacity, t);
+        if (t >= 1 && !panel.DetailFramePending)
+        {
+            EndResize();
+            panel.FinishDetails();
+            WriteRectFile();
+        }
+    }
+
+    private void EndResize()
+    {
+        detailResize = null;
+        if (ticking) CompositionTarget.Rendering -= OnAnimationFrame;
+        ticking = false;
+    }
+
+    private void SetCard(Box next)
+    {
+        card = next;
+        panel.PlaceCard(card, layout.Host, layout.Dpi / 96.0, layout.Edge, layout.FarCorner, detailResize != null);
+    }
+
+    private void Place(PanelLayout next)
+    {
+        var host = next.Host;
+        if (!Win32.GetWindowRect(panel.Hwnd, out var actual) || ToBox(actual) != host)
+            panel.AppWindow.MoveAndResize(new RectInt32((int)host.X, (int)host.Y, (int)host.W, (int)host.H));
+        layout = next;
+        SetCard(detailResize == null ? next.Card : card);
+    }
+
+    private PanelLayout ComputeLayout(Win32.POINT? at)
     {
         var iconRect = tray.TryGetIconRect();
         Box? icon = null;
@@ -481,19 +555,18 @@ internal sealed partial class FlyoutController : IDisposable
         double scale = dpi / 96.0;
         var work = ToBox(mi.rcWork);
         var monitorBox = ToBox(mi.rcMonitor);
-        // Placement is about the visible window: its client area gets the
-        // panel's DIP size, and Windows' invisible resize margins (8 px left,
-        // right and bottom on Windows 11) are added outside it.
-        var live = panel.Frame();
-        if (live is WindowFrame l) frame = l;
-        var f = live ?? frame ?? new WindowFrame();
-        double w = Math.Round(PanelWindow.WidthDip * scale) + f.VisibleExtraW;
+        double w = Math.Round(PanelWindow.WidthDip * scale);
         double desired = panel.MeasureDesiredHeightDip();
         if (desired < 100) desired = 600; // not laid out yet (warm-up)
-        double h = PanelPlacement.Height(desired, scale, f.VisibleExtraH, work.H, PanelPlacement.EdgeOf(monitorBox, work, icon).Edge);
+        double h = PanelPlacement.Height(desired, scale, 0, work.H, PanelPlacement.EdgeOf(monitorBox, work, icon).Edge);
         var p = PanelPlacement.Place(monitorBox, work, icon, w, h, scale);
-        return (new RectInt32((int)Math.Round(p.X) - f.Left, (int)Math.Round(p.Y) - f.Top,
-            (int)w + f.Left + f.Right, (int)h + f.Top + f.Bottom), p.Edge, dpi);
+        var target = new Box(Math.Round(p.X), Math.Round(p.Y), w, h);
+        double pad = Math.Ceiling(10 * scale);
+        double left = Math.Max(work.X, target.X - pad);
+        var host = new Box(left, work.Y, Math.Min(work.Right, target.Right + pad) - left, work.H);
+        bool far = p.Edge is TaskbarEdge.Top or TaskbarEdge.Bottom
+            ? (icon?.Cx ?? work.Right) >= target.Cx : (icon?.Cy ?? work.Bottom) >= target.Cy;
+        return new(host, target, p.Edge, dpi, far);
     }
 
     private static Box ToBox(Win32.RECT r) => new(r.Left, r.Top, r.Width, r.Height);
@@ -503,8 +576,7 @@ internal sealed partial class FlyoutController : IDisposable
         if (string.IsNullOrEmpty(options.RectFile)) return;
         try
         {
-            var r = Win32.VisibleRect(panel.Hwnd);
-            File.WriteAllText(options.RectFile, $"{(long)panel.Hwnd} {r.Left} {r.Top} {r.Width} {r.Height}");
+            File.WriteAllText(options.RectFile, $"{(long)panel.Hwnd} {(int)card.X} {(int)card.Y} {(int)card.W} {(int)card.H}");
         }
         catch (Exception ex)
         {
@@ -514,8 +586,14 @@ internal sealed partial class FlyoutController : IDisposable
 
     public void Dispose()
     {
+        visible = false;
         warmUpTimer?.Stop();
+        EndResize();
+        motion.Cancel();
         CancelPendingReveal();
         RemoveHooks();
+        // Quit can block in backend teardown, including during an unfinished close.
+        panel.AppWindow.Hide();
+        Hidden?.Invoke();
     }
 }

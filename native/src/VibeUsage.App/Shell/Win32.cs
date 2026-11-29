@@ -46,6 +46,9 @@ internal static class Win32
     public const uint WS_POPUP = 0x80000000;
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
     public const long WS_EX_NOACTIVATE = 0x08000000;
+    private const int GWL_STYLE = -16;
+    private const long WS_CAPTION = 0x00c00000, WS_THICKFRAME = 0x00040000;
+    private const long WS_EX_DLGMODALFRAME = 1, WS_EX_WINDOWEDGE = 0x100, WS_EX_CLIENTEDGE = 0x200, WS_EX_STATICEDGE = 0x20000;
     public const int GWL_EXSTYLE = -20;
     public const int GWLP_WNDPROC = -4;
     public const uint GA_ROOT = 2;
@@ -82,8 +85,9 @@ internal static class Win32
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_CLOAK = 13;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
-    public const int DWMWA_BORDER_COLOR = 34;
-    public const int DWMWCP_ROUND = 2;
+    public const int DWMWCP_DONOTROUND = 1;
+    private const int DWMWA_NCRENDERING_POLICY = 2, DWMNCRP_DISABLED = 1;
+    private const int DWMWA_BORDER_COLOR = 34, DWMWA_COLOR_NONE = unchecked((int)0xfffffffe);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
@@ -233,6 +237,14 @@ internal static class Win32
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool SystemParametersInfoW(uint action, uint size, out int value, uint flags);
+
+    public static bool AnimationsEnabled => SystemParametersInfoW(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, out int value, 0) && value != 0;
+
+    [DllImport("gdi32.dll")]
+    public static extern bool DeleteObject(IntPtr obj);
+
     [DllImport("user32.dll")]
     public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
 
@@ -295,6 +307,9 @@ internal static class Win32
     public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value);
 
     [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
     public static extern IntPtr CallWindowProcW(IntPtr previous, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
@@ -353,6 +368,24 @@ internal static class Win32
 
     public static void SetDwmInt(IntPtr hWnd, int attribute, int value) =>
         DwmSetWindowAttribute(hWnd, attribute, ref value, sizeof(int));
+
+    public static void ConfigurePanelHost(IntPtr hwnd)
+    {
+        // SetBorderAndTitleBar configures the presenter. Make the actual client
+        // origin coincide with the HWND origin, including on Windows 10.
+        long style = (long)GetWindowLongPtr(hwnd, GWL_STYLE);
+        SetWindowLongPtr(hwnd, GWL_STYLE, (IntPtr)(style & ~(WS_CAPTION | WS_THICKFRAME)));
+        long extended = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+        extended &= ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, (IntPtr)(extended | WS_EX_NOACTIVATE));
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x37); // FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE
+        SetDwmInt(hwnd, DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED);
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        {
+            SetDwmInt(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+            SetDwmInt(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
+        }
+    }
 
     /// <summary>The visible window on screen (DWM extended frame bounds), or the window rect.</summary>
     public static RECT VisibleRect(IntPtr hWnd)

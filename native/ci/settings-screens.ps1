@@ -61,6 +61,30 @@ function Compose([string]$MacFile, [string]$WinFile, [string]$OutFile, [string]$
     }
 }
 
+# On the full-window capture, the light plate is the first continuous band
+# of ink columns. A blank gap separates it from the English and Chinese title.
+function Test-CaptionAlignment([string]$File, [double]$Scale) {
+    $bmp = [Drawing.Bitmap]::new($File)
+    try {
+        $top = @(10000, 10000); $bottom = @(-1, -1); $width = @(0, 0)
+        $part = 0
+        for ($x = [int](4 * $Scale); $x -lt 180 * $Scale; $x++) {
+            $found = $false
+            for ($y = [int](3 * $Scale); $y -lt 30 * $Scale; $y++) {
+                if ($bmp.GetPixel($x, $y).G -le 128) { continue }
+                $found = $true
+                $top[$part] = [Math]::Min($top[$part], $y)
+                $bottom[$part] = [Math]::Max($bottom[$part], $y)
+            }
+            if ($found) { $width[$part]++ }
+            elseif ($width[0] -gt 0) { $part = 1 }
+        }
+        $delta = ($top[0] + $bottom[0] - $top[1] - $bottom[1]) / 2
+        Write-Host "caption plate y=$($top[0])..$($bottom[0]) width=$($width[0]); title y=$($top[1])..$($bottom[1]) ink columns=$($width[1]); delta=$delta physical px at scale $Scale"
+        return $width[0] -ge 10 * $Scale -and $width[0] -le 18 * $Scale -and $width[1] -gt 30 * $Scale -and [Math]::Abs($delta) -le 1
+    } finally { $bmp.Dispose() }
+}
+
 $failed = 0
 $manifest = New-Object System.Collections.Generic.List[object]
 foreach ($s in $scenes) {
@@ -84,6 +108,10 @@ foreach ($s in $scenes) {
     $ok = Save-Window $n[0] $full (Join-Path $shots $file)
     $ok = (Save-Window $n[0] $inside (Join-Path $client $file)) -and $ok
     if (-not $ok) { $failed++; continue }
+    if ($s.Id -eq 'general' -and -not (Test-CaptionAlignment (Join-Path $shots $file) ($inside[2] / 700.0))) {
+        Write-Host "::error::the settings caption needs a visible plate and title with centers within one physical pixel"
+        $failed++
+    }
     $mac = if ($MacDir) { Join-Path $MacDir "modern-$($s.Id).png" } else { '' }
     $compared = $false
     if ($mac -and (Test-Path $mac)) {

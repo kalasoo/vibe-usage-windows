@@ -59,8 +59,6 @@ internal static partial class Theme
     public static readonly Color BlockTop = Hex(0x2A2E34);
     public static readonly Color BlockBottom = Hex(0x22262B);
     public static readonly Color MarkerFill = Hex(0x1B1E23);
-    /// <summary>The panel window's faint light edge (Mac #383A3D), as COLORREF for DWMWA_BORDER_COLOR.</summary>
-    public const int BorderColorRef = 0x003D3A38;
 
     public static readonly SolidColorBrush Text = Solid(TextC());
     public static readonly SolidColorBrush Strong = Solid(TextC(0.86));

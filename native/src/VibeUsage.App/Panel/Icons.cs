@@ -180,7 +180,7 @@ internal static class Icons
         return Box(12, 12, ring, Geo.Stroke(Geo.Geometry(Geo.Poly(false, 6, 3.3, 6, 6.6)), brush, 1.2), dot);
     }
 
-    /// <summary>A Segoe Fluent Icons glyph (gear, power) where SF Symbols has the same idea.</summary>
+    /// <summary>A glyph from the system icon font.</summary>
     public static FontIcon Fluent(string glyph, double size, Brush brush) => new()
     {
         Glyph = glyph,
@@ -193,6 +193,7 @@ internal static class Icons
     };
 
     public const string Gear = "\uE713";
+    public const string Cancel = "\uE711";
     public const string Power = "\uE7E8";
 
     private static readonly Dictionary<Provider, string> MarkCache = [];

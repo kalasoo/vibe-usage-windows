@@ -47,14 +47,15 @@ internal sealed partial class AppModel
 
     private readonly UsageFiguresKeeper keeper = new();
     private readonly HashSet<UsageReadKey> finishedReads = [];
-    private readonly Dictionary<ActivityReadKey, (ulong? Id, ActivityReport? Report)> reports = [];
+    private readonly Dictionary<ActivityReadKey, (ulong? Id, ActivityReport Report)> reports = [];
     private ActivityReadKey? requestedActivity;
     private ActivityReadKey? pendingActivity;
     private UsageRead? pendingRead;
     /// <summary>Each period's latest result under its own key: a period answered late never replaces the selected one's.</summary>
     private readonly Dictionary<UsageReadKey, PeriodResult> results = [];
-    private long shortcutContext;
-    private UsageReadKey? shortcutScope;
+    private long displayContext;
+    private UsageReadKey? displayScope;
+    private readonly Dictionary<UsageQuery, UsageRead> displayReads = [];
     /// <summary>The result the cards drew last: what a faded card and the filter menu keep while the selection is read.</summary>
     private UsageReadKey? shownKey;
     private long accountGeneration;
@@ -112,6 +113,38 @@ internal sealed partial class AppModel
     private UsageReadKey KeyFor(UsageRange range, DateTimeOffset now) => UsageReadKey.For(accountGeneration, range, now, Zone);
 
     private UsageRead SelectionRead() => new(SelectionQuery, Panel.Range, KeyFor(Panel.Range, Now));
+
+    // A queued event can reach the UI after another click. Keep the original read key
+    // for every requested range (including custom dates) and the five prefetch candidates.
+    private long ContextFor(UsageRead read)
+    {
+        var now = Now;
+        var scope = KeyFor(UsageRange.Today, now);
+        if (displayScope != scope)
+        {
+            displayScope = scope;
+            displayContext++;
+            displayReads.Clear();
+            foreach (var range in UsageRange.QuickPeriods)
+            {
+                var query = UsageQueries.For(range, now, Zone);
+                displayReads[query] = new(query, range, KeyFor(range, now));
+            }
+        }
+        displayReads[read.Query] = read;
+        return displayContext;
+    }
+
+    private bool InDisplayContext(long context) =>
+        !disposed && context == displayContext && displayScope == KeyFor(UsageRange.Today, Now);
+
+    private UsageRead? ReadForEvent(UsageQuery query, long? context)
+    {
+        if (context is { } id)
+            return InDisplayContext(id) ? displayReads.GetValueOrDefault(query) : null;
+        if (pendingRead is { } pending && pending.Query == query) return pending;
+        return query == SelectionQuery ? SelectionRead() : null;
+    }
 
     /// <summary>The local day, as the read keys count it.</summary>
     private DateOnly Today(DateTimeOffset? at = null) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at ?? Now, Zone).DateTime);
@@ -184,16 +217,16 @@ internal sealed partial class AppModel
         Run(() => backend.ChangeFiltersAsync(SelectionQuery, filters), "change_filters");
     }
 
-    private bool ReceiveActivity(ActivitySnapshot snapshot, UsageRange range)
+    private bool ReceiveActivity(ActivitySnapshot snapshot, UsageRead read)
     {
-        var key = new ActivityReadKey(KeyFor(range, Now), new UsageFilters(snapshot.Filters.Sources, null, snapshot.Filters.Hostnames));
+        var key = new ActivityReadKey(read.Key, new UsageFilters(snapshot.Filters.Sources, null, snapshot.Filters.Hostnames));
         if (pendingActivity == key) pendingActivity = null;
         if (reports.TryGetValue(key, out var old) && snapshot.DesktopReadId is { } id && old.Id >= id) return false;
-        var data = snapshot.Data;
-        reports[key] = (snapshot.DesktopReadId, data == null ? null : new ActivityReport(
-            new ActivityTime(data.ActiveSeconds, data.WorkSeconds, data.Parallel),
-            data.Series.Select(p => new ActivityPeriod(p.PeriodStart, p.ActiveSeconds, p.WorkSeconds)).ToArray(),
-            data.FirstBucketStart, range.Bounds(Now, Zone).Start, range.Hourly, Zone, data.Since));
+        if (snapshot.Data is { } data)
+            reports[key] = (snapshot.DesktopReadId, new ActivityReport(
+                new ActivityTime(data.ActiveSeconds, data.WorkSeconds, data.Parallel),
+                data.Series.Select(p => new ActivityPeriod(p.PeriodStart, p.ActiveSeconds, p.WorkSeconds)).ToArray(),
+                data.FirstBucketStart, read.Range.Bounds(Now, Zone).Start, read.Range.Hourly, Zone, data.Since));
         return key == ActivityKey(Panel.Range);
     }
 
@@ -201,20 +234,17 @@ internal sealed partial class AppModel
     // here keeps them off the UI thread and out of the first selection of a prefetched period.
     private async void ReceiveShortcut(ShortcutSnapshot shortcut)
     {
-        bool InScope() => !disposed && shortcut.Context == shortcutContext && shortcutScope == KeyFor(UsageRange.Today, Now);
-        if (!InScope()) return;
+        if (!InDisplayContext(shortcut.Context)) return;
         var query = shortcut.Usage?.Query ?? shortcut.Activity?.Query;
-        var range = UsageRange.QuickPeriods.FirstOrDefault(p => UsageQueries.For(p, Now, Zone) == query);
-        if (range == null) return;
+        if (query == null || !displayReads.TryGetValue(query, out var read)) return;
         if (shortcut.Activity is { } activity)
         {
-            if (ReceiveActivity(activity, range)) NotifyChanged(usageOnly: true);
+            if (ReceiveActivity(activity, read)) NotifyChanged(usageOnly: true);
             return;
         }
         if (shortcut.Usage is not { } usage) return;
         var now = Now;
         var zone = Zone;
-        var read = new UsageRead(usage.Query, range, KeyFor(range, now));
         var filters = Panel.EffectiveFilters(Enabled);
         var prepared = await Task.Run(() =>
         {
@@ -223,7 +253,7 @@ internal sealed partial class AppModel
             result.Figures(now, zone, filters);
             return result;
         });
-        if (InScope() && Accept(read, usage.Data, prepared) && range == Panel.Range) NotifyChanged(usageOnly: true);
+        if (InDisplayContext(shortcut.Context) && Accept(read, usage.Data, prepared) && read.Range == Panel.Range) NotifyChanged(usageOnly: true);
     }
 
     // -- account ------------------------------------------------------------------------------
@@ -276,8 +306,9 @@ internal sealed partial class AppModel
     private void ReceiveUsage(UsageSnapshot? snapshot)
     {
         if (snapshot == null) return;
+        var read = ReadForEvent(snapshot.Query, snapshot.Context);
+        if (snapshot.Context != null && read == null) return;
         waitingForStartupUsage = false;
-        var read = pendingRead is { } p && p.Query == snapshot.Query ? p : snapshot.Query == SelectionQuery ? SelectionRead() : null;
         if (read != null) Accept(read, snapshot.Data);
         else if (Panel.Range.Period == Period.Today && CoversToday(snapshot.Query))
             todayTray = (KeyFor(UsageRange.Today, Now), UnfilteredTotal(snapshot.Data, UsageRange.Today));
@@ -304,12 +335,6 @@ internal sealed partial class AppModel
     }
 
     /// <summary>A read ended without figures (its error event, or the command failed). Earlier figures of the period stay.</summary>
-    private void UsageReadFailed(UsageQuery query)
-    {
-        var read = pendingRead is { } p && p.Query == query ? p : query == SelectionQuery ? SelectionRead() : null;
-        if (read != null) Fail(read);
-    }
-
     private void Fail(UsageRead read)
     {
         if (read.Key.AccountGeneration != accountGeneration) return;
@@ -345,9 +370,7 @@ internal sealed partial class AppModel
         NotifyChanged();
         try
         {
-            var scope = KeyFor(UsageRange.Today, Now);
-            if (shortcutScope != scope) { shortcutScope = scope; shortcutContext++; }
-            await backend.PanelOpenedAsync(read.Query, filters, shortcutContext);
+            await backend.PanelOpenedAsync(read.Query, filters, ContextFor(read));
         }
         catch (Exception ex)
         {
@@ -402,7 +425,7 @@ internal sealed partial class AppModel
         try
         {
             results.TryGetValue(read.Key, out var current);
-            var data = await backend.SelectPeriodAsync(read.Query, filters, current?.ReadId);
+            var data = await backend.SelectPeriodAsync(read.Query, filters, current?.ReadId, ContextFor(read));
             if (!disposed && data != null && Accept(read, data)) NotifyChanged(usageOnly: true);
         }
         catch (Exception ex)
@@ -419,10 +442,11 @@ internal sealed partial class AppModel
     {
         if (range == Panel.Range) return;
         Panel.Range = range;
-        ShellLog.Write($"usage period {range.Label}{(range.Period == Period.Custom ? " " + range.ChipLabel : "")}");
         var read = SelectionRead();
+        bool cached = results.ContainsKey(read.Key);
+        ShellLog.Write($"usage period {range.Label}{(range.Period == Period.Custom ? " " + range.ChipLabel : "")} cachedUsage={cached} cachedActivity={reports.ContainsKey(ActivityKey(range))} checkingAccount={accountChecks > 0}");
         // A result of this period already here shows at once (Mac paints the cached answer with the selection) while it is read again.
-        if (results.ContainsKey(read.Key)) shownKey = read.Key;
+        if (cached) shownKey = read.Key;
         else pendingRead = read;
         ReadUsage(read, selectionChanged: true);
     }

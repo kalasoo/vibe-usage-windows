@@ -12,6 +12,24 @@ using DisplayProvider = VibeUsage.Display.Provider;
 
 namespace VibeUsage.App.Tests;
 
+public class PanelCommandTests
+{
+    [Fact]
+    public void HeaderDismissRequestsOnePanelCloseAndKeepsTheAppRunning()
+    {
+        var panel = new PanelWindow();
+        var closes = new System.Collections.Generic.List<string>();
+        bool quit = false;
+        panel.CloseRequested += closes.Add;
+        panel.QuitRequested += () => quit = true;
+
+        panel.DismissFromHeader();
+
+        Assert.Equal(new[] { "dismiss-button" }, closes);
+        Assert.False(quit);
+    }
+}
+
 public class SyncLabelTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 28, 15, 0, 0, TimeSpan.FromHours(8));

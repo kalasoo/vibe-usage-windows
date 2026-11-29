@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -16,20 +15,13 @@ using WinRT.Interop;
 namespace VibeUsage.App.Panel;
 
 /// <summary>
-/// The window's frame in physical pixels: the invisible resize margins Windows
-/// keeps around the visible window (left, top, right, bottom), and what the
-/// visible window adds to the client area.
-/// </summary>
-public readonly record struct WindowFrame(int Left, int Top, int Right, int Bottom, int VisibleExtraW, int VisibleExtraH);
-
-/// <summary>
 /// The tray panel window: the Mac new panel's container (<c>ModernPanelView</c>):
 /// header and 概览 row on top and the footer stay put, the cards between them
 /// take their natural height and scroll when the screen is too short; 520 DIP
 /// wide; dark only. Window behaviour (where, when it opens and closes) is in
 /// <see cref="FlyoutController"/>; this class only draws and reports.
 /// No title bar, not resizable, not in the taskbar or Alt+Tab, always on top
-/// while shown, Windows 11 rounded corners and the Mac panel's faint edge.
+/// while shown, with rounded corners and the Mac panel's faint edge.
 /// </summary>
 internal sealed partial class PanelWindow : Window
 {
@@ -52,22 +44,22 @@ internal sealed partial class PanelWindow : Window
     /// <summary>Set before quitting so the Alt+F4 handling doesn't veto the real close.</summary>
     public bool AllowClose { get; set; }
 
-    /// <summary>Esc (when the panel has the keyboard) or Alt+F4: close the panel, not the app.</summary>
-    public event Action<string>? CloseRequested;
     public event Action? ContentHeightChanged;
+    public event Action<bool>? DetailsToggled;
     public event Action<Settings.SettingsDestination>? SettingsRequested;
-    public event Action? QuitRequested;
 
     public PanelWindow(AppModel model, LaunchOptions options)
     {
         this.model = model;
         this.options = options;
+        frameClip = new(shape => windowRegion.Place(Hwnd, shape));
         Title = AppIdentity.Product;
 
         root = new Grid
         {
             RequestedTheme = ElementTheme.Dark,
             Background = new SolidColorBrush(Theme.Panel),
+            CornerRadius = new CornerRadius(PanelRegion.CornerRadius),
             Language = "zh-CN",
         };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -102,7 +94,7 @@ internal sealed partial class PanelWindow : Window
         popups.Children.Add(menuLayer);
         root.Children.Add(popups);
         root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => DismissRemainder(e.GetCurrentPoint(root).Position)), true);
-        Content = root;
+        Content = CreateSurface();
 
         root.PreviewKeyDown += (_, _) => SetFocusVisuals(true);
         root.KeyDown += OnKeyDown;
@@ -124,13 +116,9 @@ internal sealed partial class PanelWindow : Window
         presenter.IsMaximizable = false;
         presenter.IsMinimizable = false;
         presenter.IsAlwaysOnTop = true;
-        presenter.SetBorderAndTitleBar(true, false);
+        presenter.SetBorderAndTitleBar(false, false);
         AppWindow.SetPresenter(presenter);
         AppWindow.IsShownInSwitchers = false;
-        // Clicking the panel doesn't take the foreground from the user's window
-        // (programmatic activation for keyboard opens and starts still works).
-        var exStyle = (long)Win32.GetWindowLongPtr(Hwnd, Win32.GWL_EXSTYLE);
-        Win32.SetWindowLongPtr(Hwnd, Win32.GWL_EXSTYLE, (IntPtr)(exStyle | Win32.WS_EX_NOACTIVATE));
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         AppWindow.Closing += (_, e) =>
         {
@@ -138,9 +126,9 @@ internal sealed partial class PanelWindow : Window
             e.Cancel = true;
             CloseRequested?.Invoke("alt-f4");
         };
-        Win32.SetDwmInt(Hwnd, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, Win32.DWMWCP_ROUND);
-        Win32.SetDwmInt(Hwnd, Win32.DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-        Win32.SetDwmInt(Hwnd, Win32.DWMWA_BORDER_COLOR, Theme.BorderColorRef);
+        SystemBackdrop = new WinUIEx.TransparentTintBackdrop();
+        Win32.ConfigurePanelHost(Hwnd);
+        Closed += (_, _) => StopPop();
 
         ApplyUsageScene();
         model.PanelChanged += Render;
@@ -149,22 +137,14 @@ internal sealed partial class PanelWindow : Window
 
     // -- window behaviour ---------------------------------------------------------------------
 
-    /// <summary>The window's frame (see <see cref="WindowFrame"/>), or null while DWM can't tell (window not shown yet).</summary>
-    public WindowFrame? Frame()
-    {
-        if (!Win32.GetWindowRect(Hwnd, out var w) || !Win32.GetClientRect(Hwnd, out var c)) return null;
-        if (Win32.DwmGetWindowAttribute(Hwnd, Win32.DWMWA_EXTENDED_FRAME_BOUNDS, out var e, Marshal.SizeOf<Win32.RECT>()) != 0
-            || e.Width <= 0 || !Win32.IsWindowVisible(Hwnd))
-            return null;
-        return new WindowFrame(e.Left - w.Left, e.Top - w.Top, w.Right - e.Right, w.Bottom - e.Bottom,
-            Math.Max(0, e.Width - c.Width), Math.Max(0, e.Height - c.Height));
-    }
-
     /// <summary>Natural height of the whole panel at the fixed width, in DIPs.</summary>
     public double MeasureDesiredHeightDip()
     {
         root.Measure(new Windows.Foundation.Size(WidthDip, double.PositiveInfinity));
-        return Math.Ceiling(root.DesiredSize.Height);
+        double height = root.DesiredSize.Height;
+        if (retainDetails && !model.Panel.DetailsExpanded && cards.Children.Contains(detailHost))
+            height -= detailHost.DesiredSize.Height + Theme.CardSpacing;
+        return Math.Ceiling(height);
     }
 
     // Render creates a new header and two main cards. Their hosts keep the
@@ -228,6 +208,8 @@ internal sealed partial class PanelWindow : Window
     /// <summary>The panel was hidden.</summary>
     public void OnHidden()
     {
+        CompositionTarget.Rendered -= OnDetailRendered;
+        frameClip.Reset();
         clock?.Stop();
         if (drag != null) EndDrag();
         HideTooltip();

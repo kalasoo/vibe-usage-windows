@@ -58,7 +58,7 @@ function Get-Dpi([string[]]$Lines) {
 }
 # Check the rendered top edge at the UIA button bounds. A focus request in
 # shell.log cannot tell whether WinUI subsequently painted a ring on another button.
-function Check-OpenFocus([string]$Shot, [bool]$Keyboard) {
+function Check-OpenFocus([string]$Shot, [string]$Focused = '') {
     $path = Join-Path $OutDir "$Tag-$Shot.png"
     $elements = Join-Path $OutDir "$Tag-$Shot-elements.txt"
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $elements
@@ -66,7 +66,7 @@ function Check-OpenFocus([string]$Shot, [bool]$Keyboard) {
     $bmp = [System.Drawing.Bitmap]::new($path)
     $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
     try {
-        foreach ($name in '网页版', '概览') {
+        foreach ($name in '网页版', '收起面板', '概览') {
             $row = Get-Content $elements -Encoding utf8 | Where-Object { $_.StartsWith("Button`t$name`t") } | Select-Object -First 1
             if (-not $row) { Add-Result "$Shot 找不到「$name」按钮" $false; continue }
             $f = $row.Split("`t")
@@ -83,7 +83,7 @@ function Check-OpenFocus([string]$Shot, [bool]$Keyboard) {
                 }
                 if ($bright) { $ring = $true; break }
             }
-            $expected = $Keyboard -and $name -eq '概览'
+            $expected = $name -eq $Focused
             # Save-Screen reports a failed desktop capture as a black bitmap.
             $captured = $width -gt 0 -and $bmp.GetPixel($x, $y).R -gt 0
             Add-Result "$Shot「$name」焦点框实像，应为 $expected" ($captured -and $ring -eq $expected)
@@ -220,7 +220,7 @@ if ($pr) {
     Add-Result "A' 面板离任务栏 $bottomGap、离屏幕右边 $rightGap 像素（应为 6 / 8 DIP = $taskbarGap / $edgeInset 物理像素）" ([Math]::Abs($bottomGap - $taskbarGap) -le 1 -and [Math]::Abs($rightGap - $edgeInset) -le 1)
 } else { Add-Result "A' 未取得面板可见边框" $false }
 Add-Result 'H 鼠标打开不抢前台（输入法中/英不受影响）' (Any $l 'show source=TrayMouse.*isForeground=False')
-Check-OpenFocus '5-click-open' $false
+Check-OpenFocus '5-click-open'
 
 # E: decision 4, no global Esc hotkey.
 Key 0x1B
@@ -285,20 +285,23 @@ Pump 1500
 $l = New-LogLines
 Add-Result 'D 按住图标 0.9 秒再松开：收起不重开' ((-not (Any $l 'show source=')) -and (Any $l 'hide reason=')) $l
 
-# F1-F3 at the original cadence, F4-F6 close on first visibility and reopen.
-$beforeOpeningChecks = $script:Results.Count
+# F4-F6 close on the first frame eligible for the ink check and reopen.
+Add-Type -Path "$PSScriptRoot/PanelHostEdges.cs","$PSScriptRoot/PanelFrameProbe.cs","$PSScriptRoot/PanelFrameSampler.cs" -ReferencedAssemblies @(
+    'System.Collections', 'System.Drawing.Primitives', 'System.Numerics.Vectors', 'System.Threading.Thread', 'System.Runtime.InteropServices', [System.Drawing.Bitmap].Assembly.Location)
 try {
-    # Add-Result writes to this script's $script:Results.
-    . "$PSScriptRoot/panel-opening.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-tray-open")
+    $openingHandle = [IntPtr]((Read-Numbers $rectFile)[0])
+    foreach ($withMotion in $false, $true) {
+        $beforeOpeningChecks = $script:Results.Count
+        . "$PSScriptRoot/panel-opening.ps1" -Rect $pr -PanelHandle $openingHandle -Scale $s -IconX $ix -IconY $iy -Animated:$withMotion -Prefix (Join-Path $OutDir "$Tag-tray-open-$withMotion")
+        $openingChecks = $script:Results.Count - $beforeOpeningChecks
+        Add-Result "F 动画=$withMotion 六次打开的采样结果已记入汇总（$openingChecks / 18）" ($openingChecks -eq 18)
+        if ($withMotion) { Add-Result 'F 正常速度的六次打开中采到淡入' $sampledFade }
+        $l = New-LogLines
+        $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
+        Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次），最终隐藏=$lastCloseReady" ($shows -eq 6 -and $hides -eq 6 -and $lastCloseReady) ($l | Where-Object { $_ -match 'tray select|show source=|hide reason=' })
+        Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|panel DwmFlush failed'))
+    }
 } finally { Set-DarkTheme }
-# Each open contributes backdrop, brightness and first-frame content checks.
-$openingChecks = $script:Results.Count - $beforeOpeningChecks
-Add-Result "F 六次打开的采样结果已记入汇总（$openingChecks / 18）" ($openingChecks -eq 18)
-Pump 800
-$l = New-LogLines
-$shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
-Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次）" ($shows -eq 6 -and $hides -eq 6) ($l | Where-Object { $_ -match 'presentWaitMs=|hide reason=' })
-Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|DwmFlush before reveal failed'))
 
 # X: 展开详情 inside the non-activated panel: it stays open and grows away from the taskbar.
 Click $ix $iy
@@ -327,12 +330,33 @@ Pump 1000
 Add-Result "X' 点过面板里的按钮后键盘仍留在原处（按 Esc 不收起）" (-not (Any (New-LogLines) 'hide reason='))
 Close-Panel
 
-# P: 「设置」 in the panel: the panel closes, settings comes to the front.
+# Dismiss from a mouse-opened panel, then use the same tray icon and settings link.
 Click $ix $iy
 Pump 1500
 New-LogLines | Out-Null
-$pr = Get-PanelRect
-Click ($pr[0] + $pr[2] - [int](40 * $s)) ($pr[1] + [int](22 * $s))
+$headerElements = Join-Path $OutDir "$Tag-header-elements.txt"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $headerElements
+if ($LASTEXITCODE -ne 0) { throw 'Could not read header buttons' }
+$dismiss = Get-ButtonRect $headerElements '收起面板'
+$settingsButton = Get-ButtonRect $headerElements '设置'
+$hwnd = [IntPtr]((Read-Numbers $rectFile)[0])
+$dx = [int]($dismiss[0] + $dismiss[2] / 2)
+$dy = [int]($dismiss[1] + $dismiss[3] / 2)
+Move-Cursor $dx $dy
+Pump 2500
+Check '顶栏 × 悬停显示收起提示' (New-LogLines) 'panel tooltip dismiss'
+Click $dx $dy
+Pump 1000
+$l = New-LogLines
+Add-Result '点击 × 收起面板，原进程继续运行' ((Any $l 'hide reason=dismiss-button auto=False') -and
+    -not [VuNative]::IsWindowVisible($hwnd) -and -not $proc.HasExited) $l
+Click $ix $iy
+Pump 1500
+Add-Result '收起后点托盘图标重新显示同一面板' ((Any (New-LogLines) 'show source=TrayMouse') -and
+    [VuNative]::IsWindowVisible($hwnd) -and -not $proc.HasExited)
+
+# P: 「设置」 in the panel: the panel closes, settings comes to the front.
+Click ($settingsButton[0] + $settingsButton[2] / 2) ($settingsButton[1] + $settingsButton[3] / 2)
 Pump 2000
 $l = New-LogLines
 Add-Result 'P 点面板「设置」：面板收起，设置窗口到最前面' ((Any $l 'hide reason=open-settings') -and (Any $l 'settings shown foreground=True')) $l
@@ -412,12 +436,28 @@ $lp = [IntPtr]((1 -shl 16) -bor 0x401)
 Pump 1500
 $l = New-LogLines
 Add-Result 'K 键盘选中托盘图标回车：面板拿到键盘，焦点框落在第一个控件' ((Any $l 'show source=TrayKeyboard.*activate=True.*isForeground=True') -and (Any $l 'focus \w+ ring=True ok=True')) $l
-Check-OpenFocus '10-keyboard-open' $true
+Check-OpenFocus '10-keyboard-open' '概览'
 Key 0x09
 Pump 300
 Key 0x1B
 Pump 1000
 Check "K' 键盘打开后按 Esc：面板收起" (New-LogLines) 'hide reason=esc'
+
+# The header's last button precedes 概览 in the tab order.
+foreach ($key in 0x20, 0x0D) {
+    Focus-Form
+    [VuNative]::AllowSetForegroundWindow([uint32]$appPid) | Out-Null
+    [VuNative]::PostMessageW($trayHost, 0x8001, $wp, $lp) | Out-Null
+    Pump 1500
+    Key 0x09 @(0x10)
+    Pump 300
+    Check-OpenFocus "dismiss-key-$key" '收起面板'
+    Key $key
+    Pump 1000
+    Add-Result "键盘激活收起按钮（VK $key），面板隐藏、进程仍在" (
+        (Any (New-LogLines) 'hide reason=dismiss-button') -and
+        -not [VuNative]::IsWindowVisible($hwnd) -and -not $proc.HasExited)
+}
 
 # R: a second start of the exe (Start menu, shortcut, restart after an update),
 # launched from the test window so the launcher is the foreground process, as Explorer is.
@@ -453,7 +493,7 @@ $proc = Start-App $base
 Pump 5000
 $l = New-LogLines
 Add-Result 'S1 手动启动：面板打开并拿到键盘' (Any $l 'show source=Startup.*activate=True.*isForeground=True') $l
-Check-OpenFocus 'startup-open' $false
+Check-OpenFocus 'startup-open'
 Click $fx $fy
 Pump 1500
 Check 'S2 手动启动后点回原窗口：面板收起' (New-LogLines) 'hide reason=(deactivated|foreground-changed)'
@@ -485,9 +525,13 @@ if ($ic) { $ix = $ic[0]; $iy = $ic[1] }
 Click $ix $iy
 Pump 1500
 $pr = Get-PanelRect
+New-LogLines | Out-Null
 Click ($pr[0] + $pr[2] - [int](34 * $s)) ($pr[1] + $pr[3] - [int](19 * $s))
 $exited = $proc.WaitForExit(10000)
-Add-Result 'P2 底栏电源键：退出' ($exited -and (Wait-LogLine 'click quit' 1000)) (New-LogLines)
+$l = New-LogLines
+Add-Result 'P2 底栏电源键：后端关闭前窗口已隐藏，随后进程退出' ($exited -and
+    (Any $l 'click quit') -and (Any $l 'quit: panel visible before backend close=False') -and
+    (Any $l 'quit: backend closed in')) $l
 
 # ES: shutdown or sign-out: the app closes the backend and leaves in time.
 Stop-App
@@ -530,6 +574,30 @@ if ($ic) {
 }
 
 Stop-App
+try {
+    Set-RunnerTheme -Light
+    Remove-Item $rectFile, $iconFile -ErrorAction SilentlyContinue
+    $proc = Start-App ($base + @('--autostart', '--test-slow-panel-motion'))
+    $ic = Wait-IconCenter
+    if (-not $ic) { throw 'Missing tray icon for the motion capture' }
+    Click $ic[0] $ic[1]
+    $deadline = [DateTime]::UtcNow.AddSeconds(8)
+    do { Pump 100; $n = Read-Numbers $rectFile } until ($n -or [DateTime]::UtcNow -gt $deadline)
+    if (-not $n) { throw 'The motion fixture did not open' }
+    # Let the first fake usage reply and the 6 x 220 ms open finish before
+    # taking the reference geometry used by subsequent opens.
+    Pump 1600
+    $n = Read-Numbers $rectFile
+    $panelHandle = [IntPtr]$n[0]
+    Click $ic[0] $ic[1]
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ([VuNative]::IsWindowVisible($panelHandle) -and [DateTime]::UtcNow -lt $deadline) { Pump 50 }
+    if ([VuNative]::IsWindowVisible($panelHandle)) { throw 'The motion fixture did not close' }
+    . "$PSScriptRoot/panel-motion.ps1" -Rect $n[1..4] -PanelHandle $panelHandle -Scale $s -IconX $ic[0] -IconY $ic[1] -Prefix (Join-Path $OutDir "$Tag-motion")
+} finally {
+    Stop-App
+    Set-DarkTheme
+}
 $form.Close()
 Write-Summary (Join-Path $OutDir "tray-results-$Tag.json")
 Write-Host '----- shell.log -----'

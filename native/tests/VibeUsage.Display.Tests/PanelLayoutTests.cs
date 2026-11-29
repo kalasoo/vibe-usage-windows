@@ -5,6 +5,31 @@ namespace VibeUsage.Display.Tests;
 
 public class PanelLayoutTests
 {
+    [Theory]
+    [InlineData(Period.Today)]
+    [InlineData(Period.RollingDay)]
+    [InlineData(Period.SevenDays)]
+    [InlineData(Period.ThirtyDays)]
+    [InlineData(Period.NinetyDays)]
+    public void finalSampleCentersBothMarkersIncludingAtZero(Period period)
+    {
+        foreach (var lastCost in new[] { 0, 12 })
+        {
+            var range = new UsageRange(period);
+            var previous = B("2026-11-27T05:00Z", cost: 75) with { BucketStart = range.Bounds(Now, Zone).Start.AddMinutes(1) };
+            var snapshot = Snap([previous, B("2026-11-27T07:00Z", cost: lastCost)], range);
+            var chart = new RecentUsageChart(snapshot, Hero.Cost, new());
+            Assert.Equal(lastCost, chart.Curve[^1].Value);
+            PointF Position(CurvePoint p) => new((float)(304 * p.X), PanelLayout.CurveY(p.Value, chart.Peak, 128));
+            var end = Position(chart.Curve[^1]);
+            var dot = PanelLayout.MarkerBounds(end, PanelLayout.EndDotRadius);
+            var ring = PanelLayout.MarkerBounds(Position(chart.HoverPoints[^1]), 4);
+            Assert.Equal(end, new PointF(dot.Left + dot.Width / 2, dot.Top + dot.Height / 2));
+            Assert.Equal(end, new PointF(ring.Left + ring.Width / 2, ring.Top + ring.Height / 2));
+            Assert.True(dot.Right <= 304 + PanelLayout.EndDotRadius && dot.Bottom <= 128 + PanelLayout.EndDotRadius);
+        }
+    }
+
     [Fact]
     public void labelColumnWidensOnlyForNamedAllowances()
     {
