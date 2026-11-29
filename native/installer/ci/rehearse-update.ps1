@@ -117,10 +117,14 @@ function Start-Feed([string]$Asset, $Meta, [int]$Seconds) {
     }
 }
 
-function Start-UpdatingApp {
+function Start-UpdatingApp([string]$TempDir) {
     # Only this process tree uses the test proxy. The runner and gh keep their normal route.
     $child = @{ HTTP_PROXY = 'http://127.0.0.1:18888'; HTTPS_PROXY = 'http://127.0.0.1:18888';
         NO_PROXY = '127.0.0.1,localhost'; WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility' }
+    if ($TempDir) {
+        $child.TMP = $TempDir
+        $child.TEMP = $TempDir
+    }
     return Start-Process $RelExe -Environment $child -PassThru
 }
 
@@ -171,7 +175,10 @@ try {
         $feed = Start-Feed $Setup $Expected 620
         $transferLog = Join-Path $OutDir "feed-$Version.log"
         $size = (Get-Item $Setup).Length
-        $app = Start-UpdatingApp
+        # Windows checks TMP before TEMP. Use the same directory for the Tauri
+        # download, the observer, and the inherited NSIS setup log.
+        $partDir = if ($old -eq '0.7.11') { Split-Path -Parent $Logs['Vibe Usage'] }
+        $app = Start-UpdatingApp $partDir
         $mark = Get-LogMark 'Vibe Usage'
         Wait-UiButton $app.Id 'Vibe Usage' '发现更新'
         $requests = Join-Path $OutDir "requests-$Version.log"
@@ -200,20 +207,9 @@ try {
             $r = Invoke-Setup $manual
             Add-Result '手动下载后无参数运行，接管覆盖安装' ($r.Code -eq 0 -and (Any $r.Log 'update 1, relaunch 1, takeover 1'))
         } else {
-            Write-Stage 'Waiting up to 45 s for the Tauri .part file to grow'
-            $first = 0
-            $growing = $false
-            $deadline = (Get-Date).AddSeconds(45)
-            do {
-                $part = Get-ChildItem $env:TEMP -Filter 'VibeUsage-??????.part' -File | Select-Object -First 1
-                if ($part -and $part.Length -gt 0) {
-                    if ($first -and $part.Length -gt $first) { $growing = $true; break }
-                    $first = $part.Length
-                }
-                Start-Sleep -Seconds 2
-            } while ((Get-Date) -lt $deadline)
-            Add-Result "0.7.11 下载期间临时文件从 $first 增至 $($part.Length) 字节" $growing
-            if (-not $growing) { throw 'Timed out after 45 s waiting for VibeUsage-??????.part to grow' }
+            Write-Stage "Waiting up to 45 s for the Tauri .part file in $partDir to grow (pid $($app.Id))"
+            $sample = & "$PSScriptRoot/wait-part-growth.ps1" $partDir
+            Add-Result "0.7.11 下载期间 $($sample.Path) 从 $($sample.First) 增至 $($sample.Last) 字节（同期目录项 $($sample.Listed) 字节）" $true
             Wait-SlowTransfer $transferLog 0 $size 660
         }
         $newId = Wait-InstalledApp $Expected

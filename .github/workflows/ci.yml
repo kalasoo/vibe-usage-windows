@@ -64,6 +64,10 @@ jobs:
       - name: Windows release routing and updater manifest
         run: node --test scripts/test-windows-release.mjs
 
+      - name: Observe a growing updater file with its writer open
+        shell: pwsh
+        run: ./scripts/test-windows-part-growth.ps1
+
       - name: Release wrapper path regression (Windows PowerShell 5.1)
         shell: powershell
         run: ./scripts/test-windows-build-paths.ps1

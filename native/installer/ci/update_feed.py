@@ -41,6 +41,7 @@ def serve(asset, version, seconds, context, port):
             # One chunk per second for slow cases, including on the manual retry.
             chunk_size = math.ceil(length / seconds) if seconds else 256 * 1024
             started = time.monotonic()
+            next_report = started
             sent = 0
             try:
                 with asset.open("rb") as stream:
@@ -50,6 +51,10 @@ def serve(asset, version, seconds, context, port):
                             time.sleep(max(0, due - time.monotonic()))
                         self.wfile.write(chunk)
                         sent += len(chunk)
+                        now = time.monotonic()
+                        if seconds and now >= next_report:
+                            self.log_message("candidate body: sent %d/%d bytes after %.2f s", sent, length, now - started)
+                            next_report = now + 15
             except (ConnectionError, ssl.SSLError):
                 pass  # 0.7.10 closes the connection at its request-wide deadline.
             finally:
