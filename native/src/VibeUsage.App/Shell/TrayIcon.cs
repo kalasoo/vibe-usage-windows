@@ -26,10 +26,11 @@ namespace VibeUsage.App.Shell;
 /// </summary>
 internal sealed partial class TrayIcon : IDisposable
 {
-    public const string HostClassName = "VibeUsage.Native.TrayHost";
     public const uint WM_TRAY = Win32.WM_APP + 1;
     /// <summary>Posted by a second start of the exe: open the panel (wParam 1: and give it the keyboard).</summary>
     public const uint WM_OPEN_REQUEST = Win32.WM_APP + 2;
+    // Posted to this product's tray window by installer/vibe-usage.nsi.
+    private const uint WM_QUIT_REQUEST = Win32.WM_APP + 3;
     private const uint IconId = 1;
     private const nuint RetryTimer = 1;
 
@@ -40,7 +41,7 @@ internal sealed partial class TrayIcon : IDisposable
     private bool added;
     private int failedAdds;
     private int simulatedFailures;
-    private string tip = "Vibe Usage";
+    private string tip = AppIdentity.Product;
     private IntPtr menuPreviousForeground;
     private readonly MenuSourceTracker menuSource = new();
 
@@ -50,6 +51,7 @@ internal sealed partial class TrayIcon : IDisposable
     public event Action<Win32.POINT, bool>? ContextMenuRequested; // anchor, keyboard
     public event Action? LeftButtonDown;
     public event Action<bool>? OpenRequested;           // activate
+    public event Action? QuitRequested;
     public event Action? SessionEnding;
 
     /// <param name="simulatedFailures">CI only: report this many adds as failed without calling Shell_NotifyIcon.</param>
@@ -63,12 +65,12 @@ internal sealed partial class TrayIcon : IDisposable
             cbSize = (uint)Marshal.SizeOf<Win32.WNDCLASSEXW>(),
             lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc),
             hInstance = instance,
-            lpszClassName = HostClassName,
+            lpszClassName = AppIdentity.TrayClass,
         };
         if (Win32.RegisterClassExW(ref wc) == 0)
             ShellLog.Write($"tray: RegisterClassEx failed err={Marshal.GetLastWin32Error()}");
 
-        Hwnd = Win32.CreateWindowExW(Win32.WS_EX_TOOLWINDOW, HostClassName, "Vibe Usage",
+        Hwnd = Win32.CreateWindowExW(Win32.WS_EX_TOOLWINDOW, AppIdentity.TrayClass, AppIdentity.Product,
             Win32.WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
         if (Hwnd == IntPtr.Zero)
             ShellLog.Write($"tray: CreateWindowEx failed err={Marshal.GetLastWin32Error()}");
@@ -328,6 +330,9 @@ internal sealed partial class TrayIcon : IDisposable
             {
                 case WM_OPEN_REQUEST:
                     OpenRequested?.Invoke(wParam != IntPtr.Zero);
+                    return IntPtr.Zero;
+                case WM_QUIT_REQUEST:
+                    QuitRequested?.Invoke();
                     return IntPtr.Zero;
                 case Win32.WM_TIMER when wParam == (nint)RetryTimer:
                     Win32.KillTimer(Hwnd, RetryTimer);

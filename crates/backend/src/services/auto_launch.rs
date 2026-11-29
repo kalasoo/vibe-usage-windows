@@ -11,7 +11,14 @@
 use auto_launch::AutoLaunchBuilder;
 
 pub const AUTOSTART_ARG: &str = "--autostart";
-const APP_NAME: &str = "Vibe Usage";
+const RELEASE_NAME: &str = "Vibe Usage";
+const APP_NAME: &str = if cfg!(feature = "external-test-diagnostics") {
+    "Vibe Usage Test"
+} else {
+    RELEASE_NAME
+};
+#[cfg(windows)]
+const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 
 fn manager() -> Result<auto_launch::AutoLaunch, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -46,45 +53,91 @@ pub fn launched_at_login(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().any(|arg| arg == AUTOSTART_ARG)
 }
 
-/// Registrations made before the argument existed: add it to the existing
-/// Run value. Only that string is rewritten — never created, and the Task
-/// Manager on/off entry (`StartupApproved`) is not touched, so a user who
-/// switched autostart off there keeps it off (`enable()` would turn it on).
+/// Upgrade this installation's Run command while preserving its Task Manager state.
 pub fn migrate_run_value() {
     #[cfg(windows)]
     {
         use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
         use winreg::RegKey;
-        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
-            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
-            KEY_READ | KEY_SET_VALUE,
-        ) else {
-            return;
-        };
-        let Ok(current) = key.get_value::<String, _>(APP_NAME) else {
-            return;
-        };
-        // The release and the external-test build share the value name: only
-        // the build the value starts is rewritten.
         let Some(exe) = std::env::current_exe().ok().and_then(|p| p.to_str().map(str::to_string)) else {
             return;
         };
-        if !starts_this_build(&current, &exe) {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        #[cfg(feature = "external-test-diagnostics")]
+        let _ = move_legacy_registration(&hkcu, &exe);
+        let Ok(key) = hkcu.open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_SET_VALUE) else { return };
+        let Ok(current) = key.get_value::<String, _>(APP_NAME) else {
             return;
-        }
-        if let Some(updated) = with_autostart_arg(&current) {
+        };
+        if let Some(updated) = migrated_command(APP_NAME, &current, &exe) {
             let _ = key.set_value(APP_NAME, &updated);
         }
     }
+}
+
+#[cfg(all(windows, feature = "external-test-diagnostics"))]
+fn move_legacy_registration(hkcu: &winreg::RegKey, exe: &str) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    use winreg::enums::{KEY_READ, KEY_SET_VALUE};
+    use winreg::transaction::Transaction;
+
+    // Commit both names together: an interrupted move must not leave two Run
+    // commands or re-enable an entry the user disabled in Task Manager.
+    let txn = Transaction::new()?;
+    let access = KEY_READ | KEY_SET_VALUE;
+    let run = hkcu.open_subkey_transacted_with_flags(RUN_KEY, &txn, access)?;
+    let current: String = run.get_value(RELEASE_NAME)?;
+    let Some(command) = migrated_command(RELEASE_NAME, &current, exe) else { return Ok(()) };
+    let (approved, _) = hkcu.create_subkey_transacted_with_flags(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+        &txn,
+        access,
+    )?;
+    match approved.get_raw_value(RELEASE_NAME) {
+        Ok(state) => {
+            approved.set_raw_value(APP_NAME, &state)?;
+            approved.delete_value(RELEASE_NAME)?;
+        }
+        // No override means enabled. Clear any stale override from an earlier install.
+        Err(e) if e.kind() == ErrorKind::NotFound => match approved.delete_value(APP_NAME) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => {}
+        },
+        Err(e) => return Err(e),
+    }
+    run.set_value(APP_NAME, &command)?;
+    run.delete_value(RELEASE_NAME)?;
+    txn.commit()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn migrated_command(name: &str, current: &str, exe: &str) -> Option<String> {
+    if !starts_this_build(current, exe) {
+        return None;
+    }
+    if name == APP_NAME {
+        return with_autostart_arg(current);
+    }
+    (cfg!(feature = "external-test-diagnostics") && name == RELEASE_NAME)
+        .then(|| with_autostart_arg(current).unwrap_or_else(|| current.to_owned()))
 }
 
 /// Whether the Run value starts `exe` (quoted or not; Windows paths ignore
 /// case).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn starts_this_build(current: &str, exe: &str) -> bool {
-    let program = current.trim_start().trim_start_matches('"').to_lowercase();
-    let exe = exe.to_lowercase();
-    program.starts_with(&exe) && program[exe.len()..].chars().next().is_none_or(|c| c == '"' || c.is_whitespace())
+    let command = current.trim();
+    let program = if let Some(quoted) = command.strip_prefix('"') {
+        let Some((path, _)) = quoted.split_once('"') else { return false };
+        path
+    } else {
+        // auto-launch writes an unquoted full path, optionally followed by our argument.
+        match command.rsplit_once(char::is_whitespace) {
+            Some((path, AUTOSTART_ARG)) => path.trim_end(),
+            _ => command,
+        }
+    };
+    program.to_lowercase() == exe.to_lowercase()
 }
 
 /// The Run value with `--autostart` appended, or `None` when it already has
@@ -102,6 +155,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn autostart_manager_targets_the_installed_product() {
+        let expected = if crate::services::updater::available() { "Vibe Usage" } else { "Vibe Usage Test" };
+        assert_eq!(APP_NAME, expected);
+        #[cfg(windows)]
+        assert_eq!(manager().unwrap().get_app_name(), expected);
+    }
+
+    #[test]
     fn only_this_builds_run_value_is_migrated() {
         let release = r"C:\Users\a\AppData\Local\Vibe Usage\vibe-usage-app.exe";
         let test = r"C:\Users\a\AppData\Local\Vibe Usage Test\vibe-usage-app.exe";
@@ -109,6 +170,8 @@ mod tests {
         assert!(starts_this_build(&format!("\"{release}\" --autostart"), &release.to_uppercase()));
         assert!(!starts_this_build(&format!("{release} "), test));
         assert!(!starts_this_build(&format!("{test} "), release));
+        assert!(!starts_this_build(&format!(r#""{test} copy.exe" --autostart"#), test));
+        assert!(!starts_this_build(&format!("{test} copy.exe --autostart"), test));
     }
 
     #[test]
@@ -117,6 +180,14 @@ mod tests {
         let new = with_autostart_arg(old).unwrap();
         assert_eq!(new, r"C:\Users\a\AppData\Local\Vibe Usage\vibe-usage-app.exe --autostart");
         assert_eq!(with_autostart_arg(&new), None);
+    }
+
+    #[test]
+    fn legacy_external_registration_moves_even_when_it_already_has_the_argument() {
+        let exe = r"C:\Custom Install\vibe-usage-app.exe";
+        let command = format!(r#""{exe}" --autostart"#);
+        let expected = cfg!(feature = "external-test-diagnostics").then_some(command.clone());
+        assert_eq!(migrated_command("Vibe Usage", &command, exe), expected);
     }
 
     #[test]

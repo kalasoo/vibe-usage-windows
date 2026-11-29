@@ -28,6 +28,7 @@
     <Compile Include="../../src/VibeUsage.App/State/AppModel.cs" Link="App/AppModel.cs" />
     <Compile Include="../../src/VibeUsage.App/State/AppModel.Usage.cs" Link="App/AppModel.Usage.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/ShellLog.cs" Link="App/ShellLog.cs" />
+    <Compile Include="../../src/VibeUsage.App/Shell/AppIdentity.cs" Link="App/AppIdentity.cs" />
     <Compile Include="../../src/VibeUsage.App/State/DemoSettings.cs" Link="App/DemoSettings.cs" />
     <Compile Include="../../src/VibeUsage.App/Settings/SettingsRules.cs" Link="App/SettingsRules.cs" />
     <Compile Include="../../src/VibeUsage.App/Settings/SettingsModel.cs" Link="App/SettingsModel.cs" />
