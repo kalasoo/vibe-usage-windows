@@ -63,7 +63,6 @@ internal sealed partial class FlyoutController : IDisposable
     private bool ticking;
     private PanelLayout layout;
     private Box card;
-    private Box? windowRegion;
     private readonly record struct PanelLayout(Box Host, Box Card, TaskbarEdge Edge, uint Dpi, bool FarCorner);
     private sealed record DetailResize(Box From, bool Expand, double FromOpacity, long Started);
     private DetailResize? detailResize;
@@ -519,7 +518,6 @@ internal sealed partial class FlyoutController : IDisposable
         {
             EndResize();
             panel.FinishDetails();
-            SetRegion(card);
             WriteRectFile();
         }
         else if (!ticking)
@@ -547,34 +545,8 @@ internal sealed partial class FlyoutController : IDisposable
         var host = next.Host;
         if (!Win32.GetWindowRect(panel.Hwnd, out var actual) || ToBox(actual) != host)
             panel.AppWindow.MoveAndResize(new RectInt32((int)host.X, (int)host.Y, (int)host.W, (int)host.H));
-        if (host != layout.Host) windowRegion = null;
         layout = next;
-        if (detailResize is { } resize)
-        {
-            double y = Math.Min(resize.From.Y, next.Card.Y);
-            SetRegion(new(next.Card.X, y, next.Card.W, Math.Max(resize.From.Bottom, next.Card.Bottom) - y));
-        }
-        else
-        {
-            SetCard(next.Card);
-            SetRegion(next.Card);
-        }
-    }
-
-    // The transparent host stays stationary during a fold. Only the region
-    // containing the card and its shadow participates in desktop hit testing.
-    // Reserve the union during a fold so a late XAML frame is never clipped.
-    private void SetRegion(Box bounds)
-    {
-        var host = layout.Host;
-        double pad = Math.Ceiling(10 * layout.Dpi / 96.0);
-        double left = Math.Max(0, bounds.X - host.X - pad), top = Math.Max(0, bounds.Y - host.Y - pad);
-        var region = new Box(left, top, Math.Min(host.W, bounds.Right - host.X + pad) - left,
-            Math.Min(host.H, bounds.Bottom - host.Y + pad) - top);
-        if (windowRegion == region) return;
-        var handle = Win32.CreateRectRgn((int)left, (int)top, (int)region.Right, (int)region.Bottom);
-        if (Win32.SetWindowRgn(panel.Hwnd, handle, true) != 0) windowRegion = region; // Windows now owns the region.
-        else Win32.DeleteObject(handle);
+        SetCard(detailResize == null ? next.Card : card);
     }
 
     private PanelLayout ComputeLayout(Win32.POINT? at)

@@ -286,8 +286,8 @@ $l = New-LogLines
 Add-Result 'D 按住图标 0.9 秒再松开：收起不重开' ((-not (Any $l 'show source=')) -and (Any $l 'hide reason=')) $l
 
 # F1-F3 at the original cadence, F4-F6 close on first visibility and reopen.
-Add-Type -Path "$PSScriptRoot/PanelFrameSampler.cs" -ReferencedAssemblies @(
-    'System.Collections', 'System.Drawing.Primitives', 'System.Threading.Thread', [System.Drawing.Bitmap].Assembly.Location)
+Add-Type -Path "$PSScriptRoot/PanelHostEdges.cs","$PSScriptRoot/PanelFrameSampler.cs" -ReferencedAssemblies @(
+    'System.Collections', 'System.Drawing.Primitives', 'System.Threading.Thread', 'System.Runtime.InteropServices', [System.Drawing.Bitmap].Assembly.Location)
 try {
     foreach ($withMotion in $false, $true) {
         $beforeOpeningChecks = $script:Results.Count
@@ -300,7 +300,8 @@ try {
         Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次）" ($shows -eq 6 -and $hides -eq 6) ($l | Where-Object { $_ -match 'presentWaitMs=|hide reason=' })
         Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|DwmFlush before reveal failed'))
     }
-    . "$PSScriptRoot/panel-motion.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-motion")
+    $panelHandle = [IntPtr]((Read-Numbers $rectFile)[0])
+    . "$PSScriptRoot/panel-motion.ps1" -Rect $pr -PanelHandle $panelHandle -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-motion")
 } finally { Set-DarkTheme }
 
 # X: 展开详情 inside the non-activated panel: it stays open and grows away from the taskbar.

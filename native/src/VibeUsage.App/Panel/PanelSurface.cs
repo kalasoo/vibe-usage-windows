@@ -4,6 +4,7 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using VibeUsage.App.Shell;
 
@@ -14,18 +15,20 @@ internal sealed partial class PanelWindow
     private readonly Grid surface = new();
     private readonly Grid detailHost = new();
     private Visual surfaceVisual = null!;
-    private CompositionAnimationGroup openAnimation = null!, closeAnimation = null!;
+    private readonly PanelInputMask inputMask = new();
+    private Box cardBounds, hostBounds;
+    private double dpiScale;
+    private Action? popFinished;
+    private Pop popTarget;
+    private float fromScale, fromOpacity;
+    private long popStarted;
     private bool retainDetails;
     private double scrollAtFold;
 
     private Canvas CreateSurface()
     {
-        var stage = new Canvas { Background = Theme.Transparent };
+        var stage = new Canvas();
         stage.Children.Add(surface);
-        stage.PointerPressed += (_, e) =>
-        {
-            if (ReferenceEquals(e.OriginalSource, stage)) CloseRequested?.Invoke("outside-card");
-        };
         var shadowHost = new Grid();
         var mask = new Rectangle { RadiusX = 8, RadiusY = 8, Fill = Theme.Solid(Theme.Panel) };
         surface.Children.Add(shadowHost);
@@ -38,66 +41,87 @@ internal sealed partial class PanelWindow
         });
         Gauges.DropShadow(shadowHost, mask, 6, 2, .45f);
         surfaceVisual = ElementCompositionPreview.GetElementVisual(surface);
-        openAnimation = BuildPop(PanelMotion.Open);
-        closeAnimation = BuildPop(PanelMotion.Close);
         return stage;
     }
 
     public void PlaceCard(Box card, Box host, double scale, TaskbarEdge edge, bool farCorner)
     {
+        (cardBounds, hostBounds, dpiScale) = (card, host, scale);
         Canvas.SetLeft(surface, (card.X - host.X) / scale);
         Canvas.SetTop(surface, (card.Y - host.Y) / scale);
         surface.Width = card.W / scale;
         surface.Height = card.H / scale;
         surfaceVisual.CenterPoint = PanelMotion.Pivot(edge, farCorner, (float)surface.Width, (float)surface.Height);
+        UpdateInputMask();
     }
 
-    public void PrimePop(bool animate)
+    private void UpdateInputMask()
     {
-        float scale = animate ? PanelMotion.InitialScale : 1;
-        surfaceVisual.Scale = new Vector3(scale, scale, 1);
-        surfaceVisual.Opacity = animate ? 0 : 1;
+        if (hostBounds.W <= 0) return;
+        var card = cardBounds;
+        double scale = surfaceVisual.Scale.X;
+        var pivot = surfaceVisual.CenterPoint;
+        double x = card.X - hostBounds.X + pivot.X * dpiScale * (1 - scale);
+        double y = card.Y - hostBounds.Y + pivot.Y * dpiScale * (1 - scale);
+        double left = Math.Round(x), top = Math.Round(y);
+        var body = new Box(left, top, Math.Round(x + card.W * scale) - left, Math.Round(y + card.H * scale) - top);
+        bool interactive = surface.IsHitTestVisible && surfaceVisual.Opacity > 0;
+        inputMask.Place(Hwnd, (int)hostBounds.W, (int)hostBounds.H, interactive ? body : default,
+            interactive ? (int)Math.Round(8 * dpiScale * scale) : 0);
     }
+
+    private void SetPose(float scale, float opacity)
+    {
+        surfaceVisual.Scale = new Vector3(scale, scale, 1);
+        surfaceVisual.Opacity = opacity;
+        UpdateInputMask();
+    }
+
+    public void PrimePop(bool animate) => SetPose(animate ? PanelMotion.InitialScale : 1, animate ? 0 : 1);
 
     public void SnapPop(Pop target)
     {
-        surfaceVisual.Scale = new Vector3(target.Scale, target.Scale, 1);
-        surfaceVisual.Opacity = target.Opacity;
-    }
-
-    private CompositionAnimationGroup BuildPop(Pop target)
-    {
-        var compositor = surfaceVisual.Compositor;
-        var curve = compositor.CreateCubicBezierEasingFunction(target.First, target.Second);
-        var scale = compositor.CreateVector3KeyFrameAnimation();
-        scale.StopBehavior = AnimationStopBehavior.LeaveCurrentValue;
-        scale.Duration = TimeSpan.FromMilliseconds(target.TransformMs);
-        scale.Target = "Scale";
-        scale.InsertExpressionKeyFrame(0, "this.StartingValue");
-        scale.InsertKeyFrame(1, new Vector3(target.Scale, target.Scale, 1), curve);
-        var fade = compositor.CreateScalarKeyFrameAnimation();
-        fade.StopBehavior = AnimationStopBehavior.LeaveCurrentValue;
-        fade.Duration = TimeSpan.FromMilliseconds(target.FadeMs);
-        fade.Target = "Opacity";
-        fade.InsertExpressionKeyFrame(0, "this.StartingValue");
-        fade.InsertKeyFrame(1, target.Opacity, curve);
-        var group = compositor.CreateAnimationGroup();
-        group.Add(scale);
-        group.Add(fade);
-        return group;
+        StopPop();
+        SetPose(target.Scale, target.Opacity);
     }
 
     public void AnimatePop(Pop target, Action finished)
     {
-        surfaceVisual.StopAnimation("Scale");
-        surfaceVisual.StopAnimation("Opacity");
-        var batch = surfaceVisual.Compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
-        batch.Completed += (_, _) => { batch.Dispose(); finished(); };
-        surfaceVisual.StartAnimationGroup(target == PanelMotion.Open ? openAnimation : closeAnimation);
-        batch.End();
+        StopPop();
+        fromScale = surfaceVisual.Scale.X;
+        fromOpacity = surfaceVisual.Opacity;
+        popTarget = target;
+        popStarted = Environment.TickCount64;
+        popFinished = finished;
+        CompositionTarget.Rendering += OnPopFrame;
     }
 
-    public void EnableCard(bool enable) => surface.IsHitTestVisible = enable;
+    // Drive the compositor and the User32 hit bitmap from the same pose,
+    // including a tray click that reverses an in-flight close.
+    private void OnPopFrame(object? sender, object args)
+    {
+        long elapsed = Environment.TickCount64 - popStarted;
+        var t = PanelMotion.Progress(popTarget, elapsed, popTarget.TransformMs);
+        var fade = PanelMotion.Progress(popTarget, elapsed, popTarget.FadeMs);
+        SetPose((float)PanelMotion.Lerp(fromScale, popTarget.Scale, t),
+            (float)PanelMotion.Lerp(fromOpacity, popTarget.Opacity, fade));
+        if (t < 1 || fade < 1) return;
+        var finished = popFinished;
+        StopPop();
+        finished?.Invoke();
+    }
+
+    private void StopPop()
+    {
+        if (popFinished != null) CompositionTarget.Rendering -= OnPopFrame;
+        popFinished = null;
+    }
+
+    public void EnableCard(bool enable)
+    {
+        surface.IsHitTestVisible = enable;
+        UpdateInputMask();
+    }
 
     private void ToggleDetails()
     {

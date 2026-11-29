@@ -118,10 +118,6 @@ internal sealed partial class PanelWindow : Window
         presenter.SetBorderAndTitleBar(false, false);
         AppWindow.SetPresenter(presenter);
         AppWindow.IsShownInSwitchers = false;
-        // Clicking the panel doesn't take the foreground from the user's window
-        // (programmatic activation for keyboard opens and starts still works).
-        var exStyle = (long)Win32.GetWindowLongPtr(Hwnd, Win32.GWL_EXSTYLE);
-        Win32.SetWindowLongPtr(Hwnd, Win32.GWL_EXSTYLE, (IntPtr)(exStyle | Win32.WS_EX_NOACTIVATE));
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         AppWindow.Closing += (_, e) =>
         {
@@ -130,7 +126,8 @@ internal sealed partial class PanelWindow : Window
             CloseRequested?.Invoke("alt-f4");
         };
         SystemBackdrop = new WinUIEx.TransparentTintBackdrop();
-        Win32.SetDwmInt(Hwnd, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, Win32.DWMWCP_DONOTROUND);
+        Win32.ConfigurePanelHost(Hwnd);
+        Closed += (_, _) => { StopPop(); inputMask.Dispose(); };
 
         ApplyUsageScene();
         model.PanelChanged += Render;

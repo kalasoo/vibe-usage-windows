@@ -44,19 +44,22 @@ internal sealed class PanelMotion(Action<Pop, Action> animate, Action<Pop> snap)
     public void Cancel() { generation++; Closing = false; }
 
     // Elapsed time is the x coordinate of the cubic, not its parameter.
-    public static double DetailProgress(long elapsed, bool enabled)
+    public static double DetailProgress(long elapsed, bool enabled) =>
+        enabled ? Progress(Open, elapsed, Open.TransformMs) : 1;
+
+    public static double Progress(Pop target, long elapsed, int duration)
     {
-        if (!enabled || elapsed >= Open.TransformMs) return 1;
+        if (elapsed >= duration) return 1;
         if (elapsed <= 0) return 0;
-        double x = (double)elapsed / Open.TransformMs;
+        double x = (double)elapsed / duration;
         double lo = 0, hi = 1;
         for (int i = 0; i < 18; i++)
         {
             double u = (lo + hi) / 2;
-            if (Cubic(u, Open.First.X, Open.Second.X) < x) lo = u;
+            if (Cubic(u, target.First.X, target.Second.X) < x) lo = u;
             else hi = u;
         }
-        return Cubic((lo + hi) / 2, Open.First.Y, Open.Second.Y);
+        return Cubic((lo + hi) / 2, target.First.Y, target.Second.Y);
     }
 
     public static double Lerp(double from, double to, double t) => from + (to - from) * t;

@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 public sealed class PanelFrameSampler : IDisposable
@@ -13,7 +14,10 @@ public sealed class PanelFrameSampler : IDisposable
     readonly double dpi;
     readonly Bitmap frame;
     readonly Graphics graphics;
-    Bitmap first, moving;
+    Bitmap first, moving, edgeFailure;
+    readonly Rectangle host;
+    readonly int[] desktop, pixels;
+    public string EdgeLine { get; private set; }
     Rectangle firstBounds;
     double firstAlpha;
     public readonly List<Rectangle> Bounds = new List<Rectangle>();
@@ -23,13 +27,27 @@ public sealed class PanelFrameSampler : IDisposable
     public double PeakLuma;
     public bool WhiteFrame, BlackFrame;
 
-    public PanelFrameSampler(Rectangle area, Rectangle settled, double dpi)
+    public PanelFrameSampler(Rectangle area, Rectangle settled, double dpi, Rectangle host, Bitmap hidden)
     {
         this.area = area;
         this.settled = settled;
         this.dpi = dpi;
+        if (!area.Contains(host) || host.Width < 32 || host.Height < 32 || hidden.Size != area.Size)
+            throw new ArgumentException("The screen capture must contain all four host edges");
+        host.Offset(-area.X, -area.Y);
+        this.host = host;
+        desktop = new int[area.Width * area.Height];
+        pixels = new int[desktop.Length];
+        ReadPixels(hidden, desktop);
         frame = new Bitmap(area.Width, area.Height);
         graphics = Graphics.FromImage(frame);
+    }
+
+    static void ReadPixels(Bitmap image, int[] buffer)
+    {
+        var bits = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try { Marshal.Copy(bits.Scan0, buffer, 0, buffer.Length); }
+        finally { image.UnlockBits(bits); }
     }
 
     // The middle of the footer is the panel base (#131619). Against RoyalBlue
@@ -53,6 +71,12 @@ public sealed class PanelFrameSampler : IDisposable
     void Sample(long ms)
     {
         graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
+        if (edgeFailure == null)
+        {
+            ReadPixels(frame, pixels);
+            EdgeLine = PanelHostEdges.FindLine(pixels, desktop, area.Width, host);
+            if (EdgeLine != null) edgeFailure = (Bitmap)frame.Clone();
+        }
         double luma = 0, alpha;
         int white = 0, black = 0, n = 0;
         for (int y = 8; y < frame.Height; y += 19)
@@ -110,6 +134,23 @@ public sealed class PanelFrameSampler : IDisposable
         return HasInk(first, frame, area, settled, firstBounds, firstAlpha, dpi, topDip, bottomDip);
     }
 
+    // The receiver must see through the shadow, but the desktop image must
+    // still contain it. Sample the middle of the card's straight left edge.
+    public bool HasSettledShadow()
+    {
+        var card = Bounds[Bounds.Count - 1];
+        int x = card.Left - area.Left - Math.Max(1, (int)Math.Round(dpi));
+        if (card.IsEmpty || x < 0) return false;
+        for (int fifth = 1; fifth <= 4; fifth++)
+        {
+            int y = card.Top - area.Top + fifth * card.Height / 5;
+            int blue = desktop[y * area.Width + x] & 255;
+            int drop = blue - frame.GetPixel(x, y).B;
+            if (drop < 3 || drop > 90) return false;
+        }
+        return true;
+    }
+
     // F4-F6 close on first visibility. Their reference is F3's settled frame,
     // cropped to the original card rectangle by panel-opening.ps1.
     public static bool OpeningInk(Bitmap first, Bitmap reference, double dpi, int topDip, int bottomDip)
@@ -150,6 +191,7 @@ public sealed class PanelFrameSampler : IDisposable
     {
         if (first != null) first.Save(prefix + "-first.png", ImageFormat.Png);
         if (moving != null) moving.Save(prefix + "-moving.png", ImageFormat.Png);
+        if (edgeFailure != null) edgeFailure.Save(prefix + "-host-edge.png", ImageFormat.Png);
         frame.Save(prefix + "-end.png", ImageFormat.Png);
     }
 
@@ -157,6 +199,7 @@ public sealed class PanelFrameSampler : IDisposable
     {
         if (first != null) first.Dispose();
         if (moving != null) moving.Dispose();
+        if (edgeFailure != null) edgeFailure.Dispose();
         graphics.Dispose();
         frame.Dispose();
     }
