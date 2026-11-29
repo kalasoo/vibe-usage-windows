@@ -1,0 +1,13 @@
+{
+  "kind": "event",
+  "name": "activity-updated",
+  "payload": {
+    "query": {"kind": "days", "days": 7},
+    "filters": {"sources": ["codex"], "hostnames": ["demo"]},
+    "data": {
+      "activeSeconds": 1800, "workSeconds": 3600, "parallel": 2,
+      "firstBucketStart": "2026-11-25T00:00:00+00:00",
+      "series": [{"periodStart": "2026-11-28T00:00:00+00:00", "activeSeconds": 1800, "workSeconds": 3600}]
+    }
+  }
+}

@@ -41,7 +41,7 @@ macro_rules! outcome {
 }
 
 macro_rules! commands {
-    ($($name:ident ($($arg:ident : $key:literal),*) => |$app:ident| $body:expr $(, |$v:ident| $stub:expr)?;)+) => {
+    ($($name:ident ($($arg:ident : $key:literal $(= $default:expr)?),*) => |$app:ident| $body:expr $(, |$v:ident| $stub:expr)?;)+) => {
         #[cfg(test)]
         pub const NAMES: &[&str] = &[$(stringify!($name)),+];
 
@@ -51,7 +51,7 @@ macro_rules! commands {
                 serde_json::from_str(json).map_err(|_| Error::Arguments)?;
             match name {
                 $(stringify!($name) => {
-                    $(let $arg = field(&mut args, $key)?;)*
+                    $($(args.entry($key).or_insert_with(|| $default);)? let $arg = field(&mut args, $key)?;)*
                     if !args.is_empty() { return Err(Error::Arguments); }
                     let $app = backend;
                     encode(outcome!($body, sample $(, |$v| $stub)?))
@@ -72,7 +72,11 @@ commands! {
             query: serde_json::from_value(sample["query"].clone()).unwrap(),
             data: sample["data"].clone(),
         });
-    panel_opened(query: "query") => |app| app.panel_opened(query),
+    panel_opened(query: "query", filters: "filters" = serde_json::json!({"sources": [], "hostnames": []})) => |app| app.panel_opened(query, filters),
+        |_fixture| ();
+    select_period(query: "query", filters: "filters") => |app| app.select_period(query, filters).await?,
+        |sample| sample;
+    change_filters(query: "query", filters: "filters") => |app| app.change_filters(query, filters),
         |_fixture| ();
     settings_shown() => |app| app.settings_shown(),
         |_fixture| ();

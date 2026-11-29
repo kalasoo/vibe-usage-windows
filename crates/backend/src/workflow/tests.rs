@@ -7,7 +7,7 @@ use crate::services::{
 use crate::{Host, Options};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use tempfile::TempDir;
 use tokio::sync::Notify;
@@ -21,6 +21,7 @@ use RateLimitProvider::{Cursor, Grok};
 enum Call {
     Proxy,
     Usage(UsageQuery),
+    Activity(UsageQuery, ActivityFilters),
     Quotas(Vec<RateLimitProvider>),
     Sync,
     Update,
@@ -38,6 +39,10 @@ struct Fake {
     success: AtomicBool,
     hold_sync: AtomicBool,
     finish_sync: Notify,
+    fail_query: Mutex<Option<UsageQuery>>,
+    fail_activity: AtomicBool,
+    hold_query: Mutex<Option<UsageQuery>>,
+    finish_read: Notify,
 }
 
 impl Fake {
@@ -64,8 +69,28 @@ impl Network for Fake {
         _: &str,
         _: &str,
         query: &UsageQuery,
+        filters: Option<&ActivityFilters>,
     ) -> Result<Value, String> {
-        self.record(Call::Usage(query.clone()));
+        self.record(match filters {
+            Some(filters) => Call::Activity(query.clone(), filters.clone()),
+            None => Call::Usage(query.clone()),
+        });
+        if self.hold_query.lock().unwrap().as_ref() == Some(query) {
+            self.finish_read.notified().await;
+        }
+        if filters.is_none() && self.fail_query.lock().unwrap().as_ref() == Some(query) {
+            return Err("fixture".into());
+        }
+        if filters.is_some() && self.fail_activity.load(Ordering::SeqCst) {
+            return Err("activity fixture".into());
+        }
+        if filters.is_some() {
+            let sample: Value = serde_json::from_str(include_str!(
+                "../../../../native/contract/events/activity-updated.json"
+            ))
+            .unwrap();
+            return Ok(sample["payload"]["data"].clone());
+        }
         Ok(serde_json::json!({"buckets":[]}))
     }
     async fn quotas(
@@ -119,9 +144,17 @@ impl Network for Fake {
 #[derive(Default)]
 struct TestHost {
     quota_events: Mutex<Vec<Value>>,
+    dashboard_events: Mutex<Vec<(String, Value)>>,
 }
 impl Host for TestHost {
-    fn event(&self, _: &str, _: Value) {}
+    fn event(&self, name: &str, value: Value) {
+        if matches!(name, "usage-updated" | "usage-error" | "activity-updated") {
+            self.dashboard_events
+                .lock()
+                .unwrap()
+                .push((name.into(), value));
+        }
+    }
     fn rate_limits_updated(&self, payload: Value) {
         self.quota_events.lock().unwrap().push(payload);
     }
@@ -181,7 +214,12 @@ impl Fixture {
             },
             retire_legacy,
         );
-        Self { dir, app, net, host }
+        Self {
+            dir,
+            app,
+            net,
+            host,
+        }
     }
     fn reload(&self) -> crate::state::AppCtx {
         crate::state::AppCtx::new(self.dir.path().join("roaming"))
@@ -202,7 +240,21 @@ async fn settle() {
 }
 
 fn today() -> UsageQuery {
-    UsageQuery::Days { days: 1 }
+    use chrono::{Local, SecondsFormat, TimeZone};
+    let midnight = Local
+        .timestamp_opt(0, 0)
+        .unwrap()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    UsageQuery::From {
+        from_iso: Local
+            .from_local_datetime(&midnight)
+            .earliest()
+            .unwrap()
+            .to_utc()
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    }
 }
 
 #[test]
@@ -212,10 +264,248 @@ fn usage_error_matches_the_host_fixture() {
     ))
     .unwrap();
     let failure = UsageError {
-        query: today(),
+        query: UsageQuery::Days { days: 1 },
         error: "未配置".into(),
     };
     assert_eq!(serde_json::to_value(failure).unwrap(), sample["payload"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn prefetch_shares_both_legs_with_the_foreground_and_keys_only_activity_by_filters() {
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    f.net.take();
+    let seven = UsageQuery::Days { days: 7 };
+    *f.net.hold_query.lock().unwrap() = Some(seven.clone());
+    f.app.panel_opened(today(), Default::default());
+    settle().await;
+    let calls = f.net.take();
+    for days in [1, 7, 30, 90] {
+        let query = UsageQuery::Days { days };
+        assert!(calls.contains(&Call::Usage(query.clone())));
+        assert!(calls.contains(&Call::Activity(query, Default::default())));
+    }
+    assert_eq!(calls.len(), 8);
+    let read = tokio::spawn({
+        let app = f.app.clone();
+        let seven = seven.clone();
+        async move { app.select_period(seven, Default::default()).await }
+    });
+    settle().await;
+    assert!(!read.is_finished());
+    assert!(f.net.take().is_empty());
+    f.net.finish_read.notify_waiters();
+    read.await.unwrap().unwrap();
+    *f.net.hold_query.lock().unwrap() = None;
+    for (sources, hostnames) in [
+        (vec!["codex"], vec![]),
+        (vec!["codex"], vec!["机器 A", "B"]),
+    ] {
+        let filters: ActivityFilters = serde_json::from_value(serde_json::json!({
+            "sources": sources, "hostnames": hostnames
+        }))
+        .unwrap();
+        f.app.change_filters(seven.clone(), filters.clone());
+        settle().await;
+        assert_eq!(
+            f.net.take(),
+            [Call::Activity(seven.clone(), filters.clone())]
+        );
+        f.advance(61).await;
+        // Selecting a different model only changes the locally applied bucket filter.
+        f.app.change_filters(seven.clone(), filters);
+        settle().await;
+        assert!(f.net.take().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_open_keeps_usage_and_debounces_without_prefetch_until_healthy() {
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    f.net.take();
+    f.advance(61).await;
+    *f.net.fail_query.lock().unwrap() = Some(today());
+    f.app.panel_opened(today(), Default::default());
+    settle().await;
+    assert_eq!(
+        f.net.take(),
+        [
+            Call::Usage(today()),
+            Call::Activity(today(), Default::default())
+        ]
+    );
+    assert!(f.app.cached_usage().is_some());
+    *f.net.fail_query.lock().unwrap() = None;
+    f.advance(59).await;
+    f.app.panel_opened(today(), Default::default());
+    settle().await;
+    assert!(f.net.take().is_empty());
+    f.advance(2).await;
+    f.app.panel_opened(today(), Default::default());
+    settle().await;
+    assert_eq!(f.net.take().len(), 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn activity_failure_preserves_current_usage_and_skips_speculative_reads() {
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    f.net.take();
+    f.advance(61).await;
+    f.net.fail_activity.store(true, Ordering::SeqCst);
+    f.app.panel_opened(today(), Default::default());
+    settle().await;
+    assert_eq!(
+        f.net.take(),
+        [
+            Call::Usage(today()),
+            Call::Activity(today(), Default::default())
+        ]
+    );
+    assert_eq!(f.app.cached_usage().unwrap().query, today());
+    let events = f.host.dashboard_events.lock().unwrap();
+    let (_, activity) = events
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "activity-updated")
+        .unwrap();
+    assert!(activity["data"].is_null());
+}
+
+#[tokio::test(start_paused = true)]
+async fn custom_open_caps_extra_reads_and_reuses_other_shortcuts_for_five_minutes() {
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    f.net.take();
+    f.advance(301).await;
+    let custom = UsageQuery::Custom {
+        from_iso: "2026-11-01T04:00:00.000Z".into(),
+        to_iso: "2026-11-02T04:59:59.999Z".into(),
+        tz: "America/New_York".into(),
+    };
+    let open = || f.app.panel_opened(custom.clone(), Default::default());
+    open();
+    settle().await;
+    let first = f.net.take();
+    assert_eq!(first.len(), 10);
+    assert_eq!(
+        first[..2],
+        [
+            Call::Usage(custom.clone()),
+            Call::Activity(custom.clone(), Default::default())
+        ]
+    );
+    let ninety = UsageQuery::Days { days: 90 };
+    assert!(!first.contains(&Call::Usage(ninety.clone())));
+    f.advance(61).await;
+    open();
+    settle().await;
+    assert_eq!(
+        f.net.take(),
+        [
+            Call::Usage(custom.clone()),
+            Call::Activity(custom.clone(), Default::default()),
+            Call::Usage(ninety.clone()),
+            Call::Activity(ninety, Default::default())
+        ]
+    );
+    f.advance(238).await;
+    open();
+    settle().await;
+    assert_eq!(f.net.take().len(), 2);
+    f.advance(61).await;
+    open();
+    settle().await;
+    assert_eq!(f.net.take().len(), 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacing_account_server_or_unlinking_drops_late_answers_and_queued_prefetch() {
+    for change in ["key", "server", "unlink"] {
+        let f = Fixture::new(false, true, vec![]);
+        settle().await;
+        f.net.take();
+        f.advance(61).await;
+        *f.net.hold_query.lock().unwrap() = Some(today());
+        f.app.panel_opened(today(), Default::default());
+        settle().await;
+        assert_eq!(f.net.take().len(), 2);
+        f.host.dashboard_events.lock().unwrap().clear();
+        let config = &f.app.ctx().config;
+        if change == "unlink" {
+            commands::reset_config(f.app.clone()).unwrap();
+        } else {
+            let mut linked = config.load().unwrap();
+            if change == "key" {
+                linked.api_key = Some("new-fixture-key".into());
+            } else {
+                linked.api_url = Some("https://other.invalid".into());
+            }
+            config.save(&linked).unwrap();
+        }
+        f.net.finish_read.notify_waiters();
+        settle().await;
+        assert!(f.host.dashboard_events.lock().unwrap().is_empty());
+        assert!(f.app.cached_usage().is_none());
+        assert!(f.net.take().is_empty());
+        if change == "unlink" {
+            f.app.panel_opened(today(), Default::default());
+            settle().await;
+            assert!(f.net.take().is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn linked_panel_preload_about_and_history_do_not_read_even_after_cache_expiry() {
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    f.net.take();
+    f.advance(301).await;
+    f.app.cached_usage();
+    commands::get_cached_rate_limits(f.app.clone());
+    commands::get_app_status(f.app.clone());
+    commands::get_settings(f.app.clone());
+    commands::get_update_info(f.app.clone());
+    commands::get_sync_history(f.app.clone());
+    settle().await;
+    assert!(f.net.take().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn midnight_invalidates_today_and_rolling_day_inside_both_cache_intervals() {
+    use chrono::{Local, NaiveDate, SecondsFormat, TimeZone};
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    let day = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+    let midnight = Local
+        .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .unwrap();
+    let next = Local
+        .from_local_datetime(&day.succ_opt().unwrap().and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .unwrap();
+    f.net
+        .wall_ms
+        .store((next.timestamp_millis() - 1000) as u64, Ordering::SeqCst);
+    let from = |start: chrono::DateTime<Local>| UsageQuery::From {
+        from_iso: start.to_utc().to_rfc3339_opts(SecondsFormat::Millis, true),
+    };
+    f.app.panel_opened(from(midnight), Default::default());
+    settle().await;
+    f.net.take();
+    f.advance(2).await;
+    assert!(f.app.cached_usage().is_none());
+    f.app.panel_opened(from(next), Default::default());
+    settle().await;
+    let calls = f.net.take();
+    assert_eq!(calls.len(), 4);
+    for q in [from(next), UsageQuery::Days { days: 1 }] {
+        assert!(calls.contains(&Call::Usage(q.clone())));
+        assert!(calls.contains(&Call::Activity(q, Default::default())));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -265,7 +555,7 @@ async fn autostart_blocks_every_reader_and_manual_sync_but_not_updates() {
     let app = &f.app;
     assert!(!app.ctx().launch_network_ready());
     commands::trigger_sync(app.clone());
-    app.panel_opened(today());
+    app.panel_opened(today(), Default::default());
     app.settings_shown();
     commands::update_setting(app.clone(), Setting::ShowCostInTray(false)).unwrap();
     let doctor = tokio::spawn(commands::collect_diagnostics(app.clone()));
@@ -292,7 +582,7 @@ async fn autostart_blocks_every_reader_and_manual_sync_but_not_updates() {
     );
     assert_eq!(
         calls.iter().filter(|c| matches!(c, Call::Usage(_))).count(),
-        1
+        5
     );
     assert_eq!(
         calls
@@ -309,23 +599,24 @@ async fn startup_reads_once_and_only_panel_opening_checks_product_intervals() {
     settle().await;
     let mut calls = f.net.take();
     calls.retain(|c| *c != Call::Update);
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 4);
     assert!(calls.contains(&Call::Sync) && calls.contains(&Call::Usage(today())));
     assert!(calls.contains(&Call::Quotas(vec![Cursor, Grok])));
-    f.app.panel_opened(today());
+    f.app.panel_opened(today(), Default::default());
     settle().await;
+    assert_eq!(f.net.take().len(), 8);
     f.advance(61).await;
     assert!(f.net.take().is_empty());
-    f.app.panel_opened(today());
+    f.app.panel_opened(today(), Default::default());
     settle().await;
     let calls = f.net.take();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert!(calls.contains(&Call::Usage(today())) && calls.contains(&Call::Quotas(vec![Cursor])));
     f.advance(1738).await;
     assert!(f.net.take().is_empty());
     f.advance(1).await;
     assert_eq!(f.net.take(), [Call::Sync]);
-    f.app.panel_opened(today());
+    f.app.panel_opened(today(), Default::default());
     settle().await;
     assert!(f.net.take().contains(&Call::Quotas(vec![Cursor, Grok])));
 }
@@ -335,13 +626,20 @@ async fn resume_after_a_missed_interval_syncs_once_at_the_next_heartbeat() {
     let f = Fixture::new(false, true, vec![Cursor]);
     f.net.success.store(true, Ordering::SeqCst);
     settle().await;
-    f.app.panel_opened(today());
+    f.app.panel_opened(today(), Default::default());
     settle().await;
     f.net.take();
     // During Windows sleep the wall clock advances while the timer does not.
     f.net.wall_ms.fetch_add(3_600_000, Ordering::SeqCst);
     f.advance(15).await;
-    assert_eq!(f.net.take(), [Call::Sync, Call::Usage(today())]);
+    assert_eq!(
+        f.net.take(),
+        [
+            Call::Sync,
+            Call::Usage(today()),
+            Call::Activity(today(), Default::default())
+        ]
+    );
     f.advance(15).await;
     assert!(f.net.take().is_empty());
 }
@@ -379,7 +677,14 @@ async fn success_rereads_usage_only_and_survives_restart_until_reset() {
     f.net.success.store(true, Ordering::SeqCst);
     commands::trigger_sync(f.app.clone());
     settle().await;
-    assert_eq!(f.net.take(), [Call::Sync, Call::Usage(today())]);
+    assert_eq!(
+        f.net.take(),
+        [
+            Call::Sync,
+            Call::Usage(today()),
+            Call::Activity(today(), Default::default())
+        ]
+    );
     let last = commands::get_sync_state(f.app.clone())
         .last_sync_at
         .unwrap();
@@ -412,7 +717,13 @@ async fn manual_sync_across_a_scheduled_tick_does_not_queue_another_upload() {
     f.net.finish_sync.notify_one();
     settle().await;
     f.advance(15).await;
-    assert_eq!(f.net.take(), [Call::Usage(today())]);
+    assert_eq!(
+        f.net.take(),
+        [
+            Call::Usage(today()),
+            Call::Activity(today(), Default::default())
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]

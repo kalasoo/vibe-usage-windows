@@ -11,17 +11,8 @@ using UsageNames = VibeUsage.Display.UsageNames;
 namespace VibeUsage.App.State;
 
 /// <summary>
-/// 近期消耗 and 展开详情 (#96): the selected period's usage and what the
-/// cards show of it (Mac <c>AppState</c>'s usage reads and
-/// <c>UsageFiguresKeeper</c>). Reads go through the backend's existing
-/// commands at the moments the product already reads: the selected period
-/// when the panel opens (<c>panel_opened</c> only), a period the user picks
-/// (<c>fetch_usage</c>, as the Tauri panel does), and the selected period
-/// again when the day changes under an open panel (Mac
-/// <c>calendarDayDidChange</c>). The backend keeps the period and reuses a
-/// result under a minute old. Prefetching other periods,
-/// the usage cache and active time are backend work awaiting the
-/// maintainer's approval; until then active time comes only from the demo.
+/// Dashboard selection and presentation. The Rust backend owns the network cache,
+/// coalesces foreground and speculative reads, and reports activity separately.
 /// </summary>
 internal sealed partial class AppModel
 {
@@ -35,8 +26,9 @@ internal sealed partial class AppModel
 
     private readonly UsageFiguresKeeper keeper = new();
     private readonly HashSet<UsageReadKey> finishedReads = [];
-    /// <summary>Reads of <c>fetch_usage</c> not answered yet: asking for the same period again waits for them.</summary>
-    private readonly HashSet<UsageReadKey> inFlight = [];
+    private readonly Dictionary<ActivityReadKey, ActivityReport?> reports = [];
+    private ActivityReadKey? requestedActivity;
+    private ActivityReadKey? pendingActivity;
     private UsageRead? pendingRead;
     /// <summary>Each period's latest result under its own key: a period answered late never replaces the selected one's.</summary>
     private readonly Dictionary<UsageReadKey, (UsageRead Read, UsageData Data)> results = [];
@@ -56,7 +48,7 @@ internal sealed partial class AppModel
 
     public TimeZoneInfo Zone => TimeZoneInfo.Local;
 
-    /// <summary>Active time for a period and the effective filters; none until the backend can read it (demo only).</summary>
+    /// <summary>Synthetic clock-aligned activity for screenshot scenes.</summary>
     public Func<UsageRange, UsageFilters, ActivityState>? ActivitySource { get; set; }
 
     /// <summary>The backend query of the selected period.</summary>
@@ -110,13 +102,48 @@ internal sealed partial class AppModel
         new(DisplayMapping.Buckets(data), range, now, Zone, Panel.EffectiveFilters(Enabled), DisplayMapping.Names(data.Names));
 
     /// <summary>Active time for the period of the last figures read (what a faded card still shows).</summary>
-    public ActivityState ActivityForShown() => Shown is { } l
-        ? ActivitySource?.Invoke(l.Read.Range, Panel.EffectiveFilters(Enabled)) ?? new ActivityState(null, false)
-        : Activity();
+    public ActivityState ActivityForShown() => Activity(Shown?.Read.Range ?? Panel.Range);
 
-    /// <summary>Active time for the selected period and effective filters.</summary>
-    public ActivityState Activity() =>
-        ActivitySource?.Invoke(Panel.Range, Panel.EffectiveFilters(Enabled)) ?? new ActivityState(null, false);
+    public ActivityState Activity() => Activity(Panel.Range);
+
+    private ActivityReadKey ActivityKey(UsageRange range) =>
+        new(KeyFor(range, Now), Panel.EffectiveFilters(Enabled));
+
+    private ActivityState Activity(UsageRange range)
+    {
+        if (accountChecks > 0) return new(null, true);
+        if (ActivitySource != null) return ActivitySource(range, Panel.EffectiveFilters(Enabled));
+        var key = ActivityKey(range);
+        reports.TryGetValue(key, out var report);
+        return new(report, report == null && pendingActivity == key);
+    }
+
+    private ActivityFilters RequestActivity(ActivityReadKey key)
+    {
+        requestedActivity = pendingActivity = key;
+        return new(key.Sources.ToArray(), key.Hostnames.ToArray());
+    }
+
+    private void UpdateActivityFilters()
+    {
+        var key = ActivityKey(Panel.Range);
+        if (!IsConfigured || requestedActivity == null || key == requestedActivity) return;
+        var filters = RequestActivity(key);
+        Run(() => backend.ChangeFiltersAsync(SelectionQuery, filters), "change_filters");
+    }
+
+    private void ReceiveActivity(ActivitySnapshot snapshot)
+    {
+        if (snapshot.Query != SelectionQuery) return;
+        var key = ActivityKey(Panel.Range);
+        if (key != new ActivityReadKey(key.Usage, new UsageFilters(snapshot.Filters.Sources, null, snapshot.Filters.Hostnames))) return;
+        var data = snapshot.Data;
+        reports[key] = data == null ? null : new ActivityReport(
+            new ActivityTime(data.ActiveSeconds, data.WorkSeconds, data.Parallel),
+            data.Series.Select(p => new ActivityPeriod(p.PeriodStart, p.ActiveSeconds, p.WorkSeconds)).ToArray(),
+            data.FirstBucketStart, Panel.Range.Bounds(Now, Zone).Start, Panel.Range.Hourly, Zone, data.Since);
+        if (pendingActivity == key) pendingActivity = null;
+    }
 
     // -- account ------------------------------------------------------------------------------
 
@@ -135,6 +162,8 @@ internal sealed partial class AppModel
         {
             accountGeneration++;
             results.Clear();
+            reports.Clear();
+            requestedActivity = pendingActivity = null;
             shownKey = null;
             pendingRead = null;
             finishedReads.Clear();
@@ -170,8 +199,7 @@ internal sealed partial class AppModel
     private void Accept(UsageRead read, UsageData data)
     {
         if (read.Key.AccountGeneration != accountGeneration) return;
-        var today = Today();
-        foreach (var old in results.Keys.Where(k => k.LocalDay is { } d && d != today).ToArray()) results.Remove(old);
+        if (read.Key.LocalDay is { } day && day != Today()) return;
         results[read.Key] = (read, data);
         finishedReads.Add(read.Key);
         if (read.Key == KeyFor(Panel.Range, Now)) shownKey = read.Key;
@@ -194,11 +222,9 @@ internal sealed partial class AppModel
 
     /// <summary>
     /// On a real open: check the account (local), then tell the backend
-    /// with <c>panel_opened</c> — the open's only usage read. It refreshes
-    /// the selected period and the quotas, and its answer comes as an event
-    /// (figures or an error). A result under a minute old it reuses without
-    /// an event; that one is the backend's local copy (<c>cached_usage</c>),
-    /// taken once the command has returned if the period is still unanswered.
+    /// with the selected period and effective filters. The backend sends
+    /// results as events. Its local bucket snapshot also covers a result
+    /// available before the event reached this window.
     /// </summary>
     private async void ReadOnOpen()
     {
@@ -211,21 +237,23 @@ internal sealed partial class AppModel
         {
             accountChecks--;
         }
-        readDay = Today();
+        RememberDay(Today());
         var read = SelectionRead();
         bool have = results.ContainsKey(read.Key);
         bool waits = IsConfigured && !have;
         if (have) shownKey = read.Key;
         if (waits) pendingRead = read;
+        var activityKey = ActivityKey(read.Range);
+        var filters = RequestActivity(activityKey);
         Changed?.Invoke();
         try
         {
-            await backend.PanelOpenedAsync(read.Query);
+            await backend.PanelOpenedAsync(read.Query, filters);
         }
         catch (Exception ex)
         {
             ShellLog.Write($"panel_opened failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
-            if (waits) Set(() => Fail(read));
+            Set(() => { if (pendingActivity == activityKey) pendingActivity = null; if (waits) Fail(read); });
             return;
         }
         if (!waits || pendingRead?.Key != read.Key) return;
@@ -240,6 +268,16 @@ internal sealed partial class AppModel
         }
     }
 
+    private void RememberDay(DateOnly today)
+    {
+        if (readDay == today) return;
+        readDay = today;
+        bool Expired(UsageReadKey key) => key.LocalDay is { } day && day != today;
+        foreach (var key in results.Keys.Where(Expired).ToArray()) results.Remove(key);
+        foreach (var key in reports.Keys.Where(k => Expired(k.Usage)).ToArray()) reports.Remove(key);
+        finishedReads.RemoveWhere(Expired);
+    }
+
     /// <summary>
     /// The panel's 30-second clock while it is up: on a new local day, the
     /// selected period is read again, once (Mac <c>calendarDayDidChange</c>
@@ -249,7 +287,7 @@ internal sealed partial class AppModel
     {
         var today = Today();
         if (readDay is not { } day || day == today) return;
-        readDay = today;
+        RememberDay(today);
         if (!IsConfigured) return;
         ShellLog.Write("usage: new day, reading the period again");
         var read = SelectionRead();
@@ -257,23 +295,19 @@ internal sealed partial class AppModel
         ReadUsage(read);
     }
 
-    /// <summary>Reads a period unless the same period is already being read (a quick 7D → 30D → 7D sends 7D once).</summary>
     private async void ReadUsage(UsageRead read)
     {
-        if (!inFlight.Add(read.Key)) return;
+        var key = ActivityKey(read.Range);
+        var filters = RequestActivity(key);
         try
         {
-            var data = await backend.FetchUsageAsync(read.Query);
+            var data = await backend.SelectPeriodAsync(read.Query, filters);
             Set(() => Accept(read, data));
         }
         catch (Exception ex)
         {
-            ShellLog.Write($"fetch_usage failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
+            ShellLog.Write($"select_period failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
             Set(() => Fail(read));
-        }
-        finally
-        {
-            inFlight.Remove(read.Key);
         }
     }
 
@@ -289,13 +323,14 @@ internal sealed partial class AppModel
         // A result of this period already here shows at once (Mac paints the cached answer with the selection) while it is read again.
         if (results.ContainsKey(read.Key)) shownKey = read.Key;
         else pendingRead = read;
-        Changed?.Invoke();
         ReadUsage(read);
+        Changed?.Invoke();
     }
 
     public void SetFilters(UsageFilters filters)
     {
         Panel.Filters = filters;
+        UpdateActivityFilters();
         ShellLog.Write($"usage filters terminal={filters.Hostnames.Count} tool={filters.Sources.Count} model={filters.Models.Count}");
         Changed?.Invoke();
     }

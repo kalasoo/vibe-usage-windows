@@ -114,7 +114,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 
 `crates/backend` 供原生宿主调用。启动时传入漫游配置目录、本地数据目录、资源目录、版本、自启标志和回调。设置及最近十次同步记录使用漫游配置目录，同步日志使用本地数据目录下的 `logs`。CLI 继续使用与本机 CLI 共用的账号和状态目录。
 
-自启时，启动用量、已选额度、手动和定时同步共用代理等待。更新检查沿用启动和每 24 小时的独立节奏，外测构建禁用。手动启动直接读一次。打开面板时，用量复用最近 60 秒同账号、服务器、周期的结果，额度遵循产品自己的缓存间隔。面板保持打开期间没有每分钟轮询；同步间隔为 30 分钟。同步成功后重读当前周期的用量。真正显示设置窗口时才检查 Cursor CLI 登录支持（原生外壳在显示「订阅配额」页时发 `settings_shown`，照 Mac 页面出现时检查，见下节）。
+自启时，启动用量、已选额度、手动和定时同步共用代理等待。更新检查沿用启动和每 24 小时的独立节奏，外测构建禁用。手动启动直接读一次。启动和同步成功均读取当前周期的用量和活跃时长，开面板复用最近 60 秒的读取，额度遵循产品自己的缓存间隔。面板保持打开期间没有每分钟轮询；同步间隔为 30 分钟。真正显示设置窗口时才检查 Cursor CLI 登录支持（原生外壳在显示「订阅配额」页时发 `settings_shown`，照 Mac 页面出现时检查，见下节）。
 
 原生设置支持按项修改，记录 `quotaProductOrder`、`quotaSelectedTabId` 和上次成功同步的毫秒时间戳 `lastSuccessfulSyncAt`。旧设置缺少这些字段时使用默认值，重置账号会清除同步时间。冻结版继续使用上表所列的服务。
 
@@ -129,7 +129,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 | `ModernHeaderBar`、`ModernSubscriptionRow`、`ModernFooterBar`、`ModernSyncLabel` | `Panel/PanelContent.cs` 的 `Header`、`SubscriptionRow`、`Footer`，同步文字由 `Panel/SyncLabel.cs` 按 Mac 规则生成 |
 | `ModernCard` | `CardFrame`：20 DIP 标题行（右边可放一个按钮）、正文在下方 8 DIP，卡片表面照 `ModernCardBackground` |
 | `ModernQuotaCard`（概览、一家、空态）、`ModernQuotaGauges`（概览条、双环、圆钮面、额度提示）、`ModernSubscriptionButtons`（圆钮、拖动排序）、`ModernRefreshQuotasButton` | `Panel/QuotaCard.cs`、`Panel/QuotaGauges.cs`：尺寸、行距、字号和画法照抄；排序、告警、评语、中心取值、各状态文案全部取自展示库 `QuotaPanelDisplay`，界面层不另算。拖动排序写设置的 `quotaProductOrder`。CI 的 `--test-demo=<场景编号>` 用 Mac `PanelSnapshotTests` 的同一批场景和样例数（`State/DemoScenes.cs`），截图可以和 Mac 离屏渲染并排对照 |
-| `ModernRecentUsage`（近期消耗：大数字和小数字、曲线、悬停、读取中灰块、换周期变淡、「—」、「暂无数据」）、`ModernUsageFilters`（标题行胶囊、筛选菜单、自定义日期）、`ModernDetailsCards`（四张分布卡、72 刻度环、「其余 N 个」列表） | `Panel/RecentUsage.cs`、`Panel/UsageMenu.cs`、`Panel/DetailsCards.cs`：尺寸、字号和画法照抄；数字、曲线点、刻度和坐标、悬停内容、排名、份额、格式、筛选胶囊和模型家族全部取自展示库（`UsageDisplaySnapshot`、`RecentUsageChart`、`UsageFiguresKeeper` 等）。读取只用后端已有命令：每次打开只发 `panel_opened` 读所选周期（后端复用一分钟内的结果时不发事件，外壳再取后端的本地副本 `cached_usage`），用户换周期时读那个周期（`fetch_usage`，后端记住这个周期，一分钟内的结果直接复用），面板开着跨过午夜时重读一次所选周期（照 Mac `calendarDayDidChange`）。打开时先核对账号（`get_app_status`，本地），核对完之前卡片画加载块；换账号或服务器时清掉终端筛选。CI 场景 134、135 用 Mac 同编号和同一组样例数（`State/DemoUsage.cs`，时钟固定在今天 15:42） |
+| `ModernRecentUsage`（近期消耗：大数字和小数字、曲线、悬停、读取中灰块、换周期变淡、「—」、「暂无数据」）、`ModernUsageFilters`（标题行胶囊、筛选菜单、自定义日期）、`ModernDetailsCards`（四张分布卡、72 刻度环、「其余 N 个」列表） | `Panel/RecentUsage.cs`、`Panel/UsageMenu.cs`、`Panel/DetailsCards.cs`：尺寸、字号和画法照抄；数字、曲线点、刻度和坐标、悬停内容、排名、份额、格式、筛选胶囊和模型家族全部取自展示库（`UsageDisplaySnapshot`、`RecentUsageChart`、`UsageFiguresKeeper` 等）。打开面板用 `panel_opened`、切换周期用 `select_period`，均传入当前周期和生效的工具、终端。后端分别缓存完整用量桶和服务端时长，时长以 `activity-updated` 事件交付。`change_filters` 只重读对应时长，切换模型在本地筛选。面板开着跨过午夜时重读所选周期。打开时先核对账号（`get_app_status`，本地），核对完之前卡片画加载块；换账号或服务器时清掉终端筛选。CI 场景 134、135 用 Mac 同编号和同一组样例数（`State/DemoUsage.cs`，时钟固定在今天 15:42） |
 | `AppState.panelWillOpen` | 每次真正打开时 `UsagePanelState.PanelDidOpen()`：回到概览、费用、收起；预热不算打开，也不触发读取 |
 | `MenuBarController`（菜单栏面板的开合） | `Shell/FlyoutController.cs`、`Shell/TrayIcon.cs`，行为照 Windows，见下 |
 | `SettingsView` + `SettingsTheme.modern`（700 宽、180 侧边栏五页、520 页面列；卡片、36 行、组标题、30×18 开关、24 胶囊按钮、区域胶囊、24 输入框、6 点状态、菜单） | `Settings/SettingsWindow*.cs`：数值照抄；页面规则（状态列短词、告警快照、表格顺序和拖放、同步行和十条记录、Cursor 一行的字和按钮、版本、链接）在 `Settings/SettingsRules.cs`，窗口自己的状态和动作在 `Settings/SettingsModel.cs`，都能在 macOS 上单测。读取跟着页面走：打开窗口、「数据同步」（同步记录 `get_sync_history`）和「关于」只读本机状态；「订阅配额」显示时发 `settings_shown`（后端让 CLI 看支不支持 Cursor 登录），进入「数据目录」时用本机 CLI 读隔离目录。读取失败会显示原因，下次进页再试。成功后切页或重开窗口都复用结果。增删目录成功后立即重读，重置配置成功后等下次进页再读。收集诊断、检查更新、打开链接都等点击。入口：面板「设置」和托盘「设置」回到上次的页（本次运行内记住），齿轮和「去设置」到订阅配额，Cursor 卡片的登录行到订阅配额，能力检测结束后滚到 Cursor 行并短暂高亮。未登录时，只有 CLI 确认支持才展开登录。CI 的 `settings` 作业把每个状态（`State/DemoSettings.cs`，和 Mac `SettingsRenderTests` 同名）和 Mac 离屏渲染并排；`chain` 作业在真后端上断言打开设置、同步记录和关于不发请求 |
@@ -150,9 +150,8 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 8. 额度行可以用键盘聚焦（讲述人读作文本，例如「7d 剩余 79%，够用到重置，4天后重置」），聚焦时也挂出提示；Mac 只有悬停。圆钮和齿轮的提示是 Windows 自己的提示框。
 9. Claude 读的是桌面端记录时，来源说明下多一行「记录时间」（Windows 原有规则）；组织策略关掉 Claude Code 非必要流量时，Windows 照常显示桌面端记录、不写策略原因，因为 Windows 后端只在没有桌面端记录时报这个原因。
 10. Mac 的 Claude「额外」行来自按量付费的花费，Windows 后端没有这个字段；CI 的 132k / 132l 场景用按需额度（`on-demand`）的数据形状画出同一行。
-11. 活跃时长和 AI 工时：Windows 后端还不能读（#96 后端部分，改变联网时机，待审批），真后端下这两行写「—」，活跃时长当大数字时点不动（和 Mac 读不到时一样）；CI 截图和交互测试用假后端的数。
-12. 不预取其他周期、不按筛选分键缓存（同样待审批）：换周期时旧数字先变淡，等这个周期读回来；Mac 预取过的周期是直接切换。
-13. 自定义日期两栏是文本框（yyyy-MM-dd，↑ ↓ 逐日调整，不晚于今天），Mac 是系统日期栏。面板平时被点击不拿键盘（免得抢走原窗口的输入法），点日期栏时把面板调到前台，才能输入。
+11. 打开面板时，如果当前周期只有时长读取失败，原生版保留费用和 Token，停止本轮预取。Mac #137 在用量成功时仍会预取。
+12. 自定义日期两栏是文本框（yyyy-MM-dd，↑ ↓ 逐日调整，不晚于今天），Mac 是系统日期栏。面板平时被点击不拿键盘（免得抢走原窗口的输入法），点日期栏时把面板调到前台，才能输入。
 
 设置窗口和 Mac 有意不同的地方：
 

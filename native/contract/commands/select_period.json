@@ -1,0 +1,4 @@
+{
+  "args": {"query": {"kind": "days", "days": 7}, "filters": {"sources": ["codex"], "hostnames": ["demo"]}},
+  "value": {"buckets": [], "hasAnyData": false}
+}

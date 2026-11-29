@@ -166,7 +166,7 @@ jobs:
         with:
           name: vibe-usage-native-x64
           path: C:\vu\package
-      - name: Start → read the local fake service → panel → quit (real backend, no real server)
+      - name: Start → count usage and activity reads at the local fake service → panel → quit
         shell: pwsh
         run: ./native/ci/chain.ps1 -Package C:\vu\package -OutDir C:\vu\chain
       - uses: actions/upload-artifact@v7

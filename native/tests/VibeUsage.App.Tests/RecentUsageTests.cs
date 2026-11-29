@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -119,12 +120,8 @@ public class AppModelUsageTests
     }
 
     /// <summary>
-    /// The backend as crates/backend/src/workflow.rs reads usage:
-    /// <c>panel_opened</c> returns at once and answers with an event (figures
-    /// or an error); <c>fetch_usage</c> answers the command (an error has no
-    /// event); both reuse the account's result of the same query under a
-    /// minute old without asking the service or sending an event;
-    /// <c>cached_usage</c> is that result.
+    /// Scripted bucket reads for the shell: opening reports an event,
+    /// selecting a period returns its result, and identical pending reads share it.
     /// </summary>
     private sealed class Script
     {
@@ -134,6 +131,7 @@ public class AppModelUsageTests
         /// <summary>Requests to the service, by query.</summary>
         public readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Reads = new();
         public readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Commands = new();
+        public readonly Dictionary<string, Task<System.Text.Json.JsonElement>> Pending = new();
         public (string Account, string Query, System.Text.Json.JsonElement Data, DateTimeOffset At)? Recent;
         public int TotalReads => Reads.Values.Sum();
     }
@@ -180,13 +178,19 @@ public class AppModelUsageTests
                 "get_quota_products" => Task.FromResult(J("[]")),
                 "cached_usage" => Task.FromResult(script.Recent is { } r && r.Account == script.Key ? Snapshot(r.Query, r.Data) : J("null")),
                 "panel_opened" => Opened(script, backend, args.GetProperty("query").GetRawText(), clock),
-                "fetch_usage" => Read(script, backend, args.GetProperty("query").GetRawText(), clock),
+                "select_period" => Selected(args.GetProperty("query").GetRawText()),
                 _ => Task.FromResult(J("null")),
             };
         };
         var model = new AppModel(backend) { Clock = clock };
         model.StartAsync().GetAwaiter().GetResult();
         return (model, backend);
+
+        Task<System.Text.Json.JsonElement> Selected(string query)
+        {
+            if (script.Pending.TryGetValue(query, out var pending) && !pending.IsCompleted) return pending;
+            return script.Pending[query] = Read(script, backend, query, clock);
+        }
     }
 
     private static System.Text.Json.JsonElement Status(string key) =>
@@ -283,6 +287,35 @@ public class AppModelUsageTests
         // The previous account's machines leave the filter; the tool stays.
         Assert.Empty(model.Panel.Filters.Hostnames);
         Assert.Equal(["codex"], model.Panel.Filters.Sources);
+    }
+
+    [Fact]
+    public void ActivityUsesOnlyTheSelectedPeriodAndEffectiveToolsAndTerminals()
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script();
+        var (model, backend) = Start(script, () => now);
+        using var _ = backend;
+        model.PanelOpening();
+        var query = model.SelectionQuery;
+        var data = new ActivityData(37, 74, [new(now, 37, 74)], 2, now.AddDays(-1));
+        void Report(ActivityFilters filters, ActivityData? result) =>
+            backend.Publish(new BackendEvent.ActivityChanged(new(query, filters, result)));
+
+        Report(new([], []), data);
+        Assert.Equal(37, model.Activity().Report?.Summary?.ActiveSeconds);
+        model.SetFilters(new(models: ["gpt"]));
+        Assert.False(script.Commands.ContainsKey("change_filters"));
+        Assert.Equal(74, model.Activity().Report?.Summary?.WorkSeconds);
+        model.SetFilters(new(["codex"], ["gpt"], ["machine"]));
+        Assert.Equal(1, script.Commands["change_filters"]);
+        Assert.True(model.Activity().Loading);
+        Report(new([], []), data);
+        Assert.Null(model.Activity().Report);
+        Report(new(["codex"], ["machine"]), null);
+        Assert.False(model.Activity().Loading);
+        Assert.Null(model.Activity().Report);
+        Assert.Equal(FiguresState.Current, model.Figures(now).State);
     }
 
     [Fact]

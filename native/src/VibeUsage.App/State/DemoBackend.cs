@@ -35,7 +35,7 @@ internal static class DemoBackend
         return fake;
     }
 
-    /// <summary>The demo behind a fake backend: its fixed clock and its active time (the real backend has no read for it yet).</summary>
+    /// <summary>The demo behind a fake backend, with a fixed clock and activity.</summary>
     public static DemoData? Find(IBackend backend) => backend is FakeBackend fake && Running.TryGetValue(fake, out var data) ? data : null;
 }
 
@@ -112,7 +112,7 @@ internal sealed class DemoData
     /// </summary>
     public Task<JsonElement> AnswerAsync(FakeBackend fake, string name, JsonElement args)
     {
-        if (name is "fetch_usage" or "panel_opened")
+        if (name is "fetch_usage" or "select_period" or "panel_opened")
         {
             var query = Typed(new JsonObject { ["query"] = JsonNode.Parse(args.GetProperty("query").GetRawText()), ["data"] = EmptyUsage() },
                 b => b.CachedUsageAsync())!.Query;
@@ -121,12 +121,12 @@ internal sealed class DemoData
                 return new TaskCompletionSource<JsonElement>().Task;
             if (scene.UsageFails)
             {
-                if (name == "fetch_usage") return Task.FromException<JsonElement>(new BackendException(new("backend", "读取失败")));
+                if (name != "panel_opened") return Task.FromException<JsonElement>(new BackendException(new("backend", "读取失败")));
                 PublishSafe(fake, new BackendEvent.UsageFailed(new UsageError(query, "读取失败")));
                 return Task.FromResult(Element(null));
             }
             var data = usage.Response(query);
-            if (name == "fetch_usage") return Task.FromResult(Element(data));
+            if (name != "panel_opened") return Task.FromResult(Element(data));
             var snapshot = Typed(new JsonObject { ["query"] = JsonNode.Parse(args.GetProperty("query").GetRawText()), ["data"] = data },
                 b => b.CachedUsageAsync());
             PublishSafe(fake, new BackendEvent.UsageChanged(snapshot!));
@@ -201,6 +201,7 @@ internal sealed class DemoData
                 _ = FinishSync(fake);
                 return Element(null);
             case "settings_shown":
+            case "change_filters":
             case "open_external":
             case "cancel_device_link":
             case "install_update":

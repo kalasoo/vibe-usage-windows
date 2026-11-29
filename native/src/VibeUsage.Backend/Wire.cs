@@ -5,6 +5,7 @@ using System.Text.Json.Serialization.Metadata;
 namespace VibeUsage.Backend;
 
 internal sealed record QueryArgs(UsageQuery Query);
+internal sealed record PeriodArgs(UsageQuery Query, ActivityFilters Filters);
 internal sealed record RefreshArgs(bool Force);
 internal sealed record SelectionArgs(Provider Provider, bool Selected);
 internal sealed record RegionArgs(ZCodeRegion Region);
@@ -19,6 +20,8 @@ internal sealed record DestinationArgs(string Destination);
     RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
     AllowOutOfOrderMetadataProperties = true, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(QueryArgs))]
+[JsonSerializable(typeof(PeriodArgs))]
+[JsonSerializable(typeof(ActivitySnapshot))]
 [JsonSerializable(typeof(RefreshArgs))]
 [JsonSerializable(typeof(SelectionArgs))]
 [JsonSerializable(typeof(RegionArgs))]

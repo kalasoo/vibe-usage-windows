@@ -27,8 +27,14 @@ public abstract partial class BackendClient : IBackend
     public Task<UsageSnapshot?> CachedUsageAsync() =>
         ReadOptional<UsageSnapshot>("cached_usage", Wire.Empty);
 
-    public Task PanelOpenedAsync(UsageQuery query) =>
-        Run("panel_opened", Wire.Element(new QueryArgs(query)));
+    public Task PanelOpenedAsync(UsageQuery query, ActivityFilters? filters = null) =>
+        Run("panel_opened", Wire.Element(new PeriodArgs(query, filters ?? new([], []))));
+
+    public Task<UsageData> SelectPeriodAsync(UsageQuery query, ActivityFilters filters) =>
+        Read<UsageData>("select_period", Wire.Element(new PeriodArgs(query, filters)));
+
+    public Task ChangeFiltersAsync(UsageQuery query, ActivityFilters filters) =>
+        Run("change_filters", Wire.Element(new PeriodArgs(query, filters)));
 
     public Task SettingsShownAsync() =>
         Run("settings_shown", Wire.Empty);

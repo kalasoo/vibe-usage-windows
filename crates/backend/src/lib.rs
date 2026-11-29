@@ -13,7 +13,7 @@ pub use egress_check::EgressMode;
 pub use {serde, serde_json, tokio};
 use serde::Serialize;
 use serde_json::Value;
-pub use services::api_client::UsageQuery;
+pub use services::api_client::{ActivityFilters, UsageQuery};
 pub use services::auto_launch::launched_at_login;
 pub use services::cursor_login::LoginStatus;
 pub use services::rate_limits::CachedRateLimits;

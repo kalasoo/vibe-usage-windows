@@ -8,7 +8,9 @@ public interface IBackend : IDisposable
     Task<AppStatus> GetAppStatusAsync();
     Task<UsageData> FetchUsageAsync(UsageQuery query);
     Task<UsageSnapshot?> CachedUsageAsync();
-    Task PanelOpenedAsync(UsageQuery query);
+    Task PanelOpenedAsync(UsageQuery query, ActivityFilters? filters = null);
+    Task<UsageData> SelectPeriodAsync(UsageQuery query, ActivityFilters filters);
+    Task ChangeFiltersAsync(UsageQuery query, ActivityFilters filters);
     Task SettingsShownAsync();
     Task<DeviceCode> StartDeviceLinkAsync();
     Task CancelDeviceLinkAsync();
