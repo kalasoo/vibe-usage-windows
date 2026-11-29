@@ -27,7 +27,7 @@ function Elements([int]$ProcessId) {
     if (-not (Test-Path $file)) { return @() }
     return @(Get-Content $file -Encoding utf8 | ForEach-Object {
         $f = $_.Split("`t")
-        [pscustomobject]@{ Type = $f[0]; Name = $f[1]; X = [int]$f[2]; Y = [int]$f[3]; W = [int]$f[4]; H = [int]$f[5]; Enabled = $f[6] -eq 'True'; Focusable = $f[7] -eq 'True' }
+        [pscustomobject]@{ Type = $f[0]; Name = $f[1]; X = [int]$f[2]; Y = [int]$f[3]; W = [int]$f[4]; H = [int]$f[5]; Enabled = $f[6] -eq 'True'; Focusable = $f[7] -eq 'True'; Status = $f[8] }
     })
 }
 function Any([string[]]$Lines, [string]$Pattern) { return [bool]($Lines | Where-Object { $_ -match $Pattern }) }
@@ -107,7 +107,7 @@ if ($codex) {
         Pump 4000
         $l = New-LogLines
         $back = Find (Elements $proc.Id) '^刷新额度$'
-        Add-Result 'Q6 刷新额度：读取中转圈且不收点击，读完恢复（假后端读全部）' ((Any $l 'quota refresh requested scope=Codex') -and $busy -and -not $busy.Enabled -and $back -and $back.Enabled) $l
+        Add-Result 'Q6 Codex 详情刷新时转圈、禁用，读完恢复' ((Any $l 'quotas: refreshing=True scope=Codex') -and $busy.Status -eq '正在读取' -and -not $busy.Enabled -and $back.Enabled -and -not $back.Status) $l
     }
     $overview = Find $ui '^概览$'
     if ($overview) { $o = Center $overview; Click $o[0] $o[1]; Pump 800; New-LogLines | Out-Null }
@@ -168,7 +168,7 @@ if ($overview) {
     }
 }
 
-# --- A read in flight elsewhere: the backend only reads everything ----------------------------
+# --- A read in flight elsewhere --------------------------------------------------------------
 $proc = Start-Scene 'win-refresh-other'
 $ui = Elements $proc.Id
 $refresh = Find $ui '^刷新额度$'
@@ -178,7 +178,7 @@ if ($refresh) {
     Pump 800
 }
 $l = New-LogLines
-Add-Result 'Q13 Codex 在读、看的是 Grok：刷新额度不可点，点了也不发全量刷新' ([bool]$refresh -and -not $refresh.Enabled -and -not (Any $l 'quota refresh requested')) $l
+Add-Result 'Q13 Codex 在读、看的是 Grok：刷新图标静止且不可点' ([bool]$refresh -and -not $refresh.Status -and -not $refresh.Enabled -and -not (Any $l 'quota refresh requested')) $l
 $proc = Start-Scene 'win-retry-busy'
 $ui = Elements $proc.Id
 $retry = Find $ui '^重试$'

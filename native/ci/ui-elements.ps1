@@ -33,8 +33,8 @@ foreach ($w in $A::RootElement.FindAll($scope::Children, $cond)) {
         if ($r.IsEmpty) { continue }
         # One element per line: a name's own line breaks are written as \n.
         $name = $c.Name.Replace("`r", '').Replace("`n", '\n')
-        $lines.Add(("{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}" -f $c.ControlType.ProgrammaticName.Replace('ControlType.', ''), $name,
-            [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height, $c.IsEnabled, $c.IsKeyboardFocusable))
+        $lines.Add(("{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}`t{8}" -f $c.ControlType.ProgrammaticName.Replace('ControlType.', ''), $name,
+            [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height, $c.IsEnabled, $c.IsKeyboardFocusable, $c.ItemStatus))
     }
 }
 [System.IO.File]::WriteAllLines($OutFile, $lines, (New-Object System.Text.UTF8Encoding($false)))

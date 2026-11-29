@@ -70,6 +70,7 @@ public class ContractTests
             "collect_diagnostics" => Result(app.CollectDiagnosticsAsync()),
             "get_sync_state" => Result(app.GetSyncStateAsync()),
             "get_rate_limits" => Result(app.GetRateLimitsAsync(true)),
+            "refresh_quota" => Result(app.RefreshQuotaAsync(Provider.Codex)),
             "get_cached_rate_limits" => Result(app.GetCachedRateLimitsAsync()),
             "get_quota_products" => Result(app.GetQuotaProductsAsync()),
             "set_quota_product_selected" => Result(app.SetQuotaProductSelectedAsync(Provider.OpenCodeGo, true)),

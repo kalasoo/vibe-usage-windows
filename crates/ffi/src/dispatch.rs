@@ -86,6 +86,8 @@ commands! {
     get_sync_state() => |app| c::get_sync_state(app);
     get_rate_limits(force: "force") => |app| c::get_rate_limits(app, force).await,
         |sample| serde_json::from_value(sample).unwrap();
+    refresh_quota(provider: "provider") => |app| c::refresh_quota(app, provider).await,
+        |sample| serde_json::from_value(sample).unwrap();
     get_cached_rate_limits() => |app| c::get_cached_rate_limits(app);
     get_quota_products() => |app| c::get_quota_products(app),
         |_fixture| c::wire_fixtures::products();
