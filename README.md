@@ -6,7 +6,7 @@ Windows 应用，自动追踪 AI 编程工具的 Token 用量和费用。App 常
 
 从 [Releases](https://github.com/vibe-cafe/vibe-usage-windows/releases/latest) 下载 `VibeUsage-x.y.z-Windows-Setup.exe` 并运行（per-user 安装，无需管理员权限；缺少 WebView2 时安装器会自动下载）。
 
-**首次安装如果看到「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。** 这是因为安装包目前用的是自签名证书，Windows 不认识这个发布者，会显示「未知发布者」。换成 Windows 信任的签名之前，从网页下载后第一次运行安装包时都会出现这个提示。
+**首次安装如果看到「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。** 这是因为安装包目前没有 Windows 认可的签名，会显示「未知发布者」。换成 Windows 信任的签名之前，从网页下载后第一次运行安装包时都会出现这个提示。
 
 ## 配置
 
@@ -126,9 +126,9 @@ Rust (Tauri 2)
 
 ## Code signing policy
 
-安装包目前用自签名证书（`CN=VibeCafé`）签名，Windows 不认这个发布者，所以从网页下载后第一次运行安装包时，会显示「Windows 已保护你的电脑」和「未知发布者」，点「更多信息」→「仍要运行」即可。暂时没有换成受信任证书的计划。
+安装包目前不做代码签名。0.7.10 及更早的版本用过自签名证书（`CN=VibeCafé`），Windows 同样不认，效果和不签名一样。所以从网页下载后第一次运行安装包时，会显示「Windows 已保护你的电脑」和「未知发布者」，点「更多信息」→「仍要运行」即可。暂时没有换成受信任证书的计划。
 
-- **安装包从哪来**：由本仓库源码经 [Release 工作流](.github/workflows/release.yml) 在 GitHub 托管的构建机上编译、签名，并上传到 Release 页面。
+- **安装包从哪来**：由本仓库源码经 [Release 工作流](.github/workflows/release.yml) 在 GitHub 托管的构建机上编译，并上传到 Release 页面。
 - **App 内更新**：App 从最新 Release 读取 `latest.json`，下载新安装包后先核对其中的 SHA-256，一致才启动安装。
 - **运行时下载的组件**：App 运行时从 npm 下载的命令行组件 [`@vibe-cafe/vibe-usage`](https://github.com/vibe-cafe/vibe-usage) 不在安装包里，也不在签名范围内。它是同一团队维护的 MIT 开源项目；启动器下载后，先按 npm 公布的 sha512 校验，再运行。
 - **隐私政策**：[PRIVACY.md](PRIVACY.md)
