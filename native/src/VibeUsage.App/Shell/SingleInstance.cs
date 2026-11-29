@@ -13,14 +13,13 @@ namespace VibeUsage.App.Shell;
 /// </summary>
 internal sealed class SingleInstance : IDisposable
 {
-    private const string MutexName = @"Local\VibeUsage.Native.SingleInstance";
     private readonly Mutex mutex;
 
     public bool IsFirst { get; }
 
     public SingleInstance()
     {
-        mutex = new Mutex(true, MutexName, out bool created);
+        mutex = new Mutex(true, AppIdentity.MutexName, out bool created);
         IsFirst = created;
     }
 
@@ -35,7 +34,7 @@ internal sealed class SingleInstance : IDisposable
         IntPtr host = IntPtr.Zero;
         for (int i = 0; i < 50 && host == IntPtr.Zero; i++)
         {
-            host = Win32.FindWindowW(TrayIcon.HostClassName, null);
+            host = Win32.FindWindowW(AppIdentity.TrayClass, null);
             if (host == IntPtr.Zero) Thread.Sleep(100);
         }
         if (host == IntPtr.Zero)

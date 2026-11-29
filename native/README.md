@@ -37,7 +37,7 @@ Windows 按总票 #85 决定 1 只提供新版，筛选和分布的维度为终�
 
 `src/VibeUsage.App` 是 WinUI 3 托盘程序（Windows App SDK、.NET 10），自包含、免安装、完整裁剪（#86 的结论，不用预编译成本机代码），只出 x64。主程序名 `vibe-usage-app.exe`。
 
-外壳默认加载随包的 Rust 后端 `vibe_ffi.dll`（`State/BackendHost.cs`）：传入漫游配置目录（`%APPDATA%\ai.vibecafe.vibe-usage.windows`）、本地数据目录（`%LOCALAPPDATA%\ai.vibecafe.vibe-usage.windows`）、安装目录、版本号和是否开机自启，启动顺序由后端自己做（#85）。发布产物的安装根目录里有后端 DLL、CLI 启动器 `cli-bootstrap.mjs` 和内置 Node `node\node.exe`，和 Tauri 版布局相同，后端按这个位置找。DLL 缺失或拒绝启动时外壳照常运行，但所有命令都失败，面板留空，不显示假数据。带 `--fake-backend`（或任一 `--test-demo=`）时改用内存假后端（`State/DemoBackend.cs`，数据是 Mac 面板离屏渲染的样例数，场景见 `State/DemoScenes.cs`），不联网、不读写凭据和用户数据，供开发、截图和托盘冒烟用；假后端里「刷新额度」只是转两秒再回到同一组数，拖动圆钮的顺序存在内存里；用量读取和活跃时长按场景回答（`State/DemoUsage.cs`，时钟固定在今天 15:42，可以让某个周期一直读不回来或读失败）。
+外壳默认加载随包的 Rust 后端 `vibe_ffi.dll`（`State/BackendHost.cs`）：传入当前构建的漫游配置目录和本地数据目录（见「安装包」的身份表）、安装目录、版本号和是否开机自启，启动顺序由后端自己做（#85）。发布产物的安装根目录里有后端 DLL、CLI 启动器 `cli-bootstrap.mjs` 和内置 Node `node\node.exe`，和 Tauri 版布局相同，后端按这个位置找。DLL 缺失或拒绝启动时外壳照常运行，但所有命令都失败，面板留空，不显示假数据。带 `--fake-backend`（或任一 `--test-demo=`）时改用内存假后端（`State/DemoBackend.cs`，数据是 Mac 面板离屏渲染的样例数，场景见 `State/DemoScenes.cs`），不联网、不读写凭据和用户数据，供开发、截图和托盘冒烟用；假后端里「刷新额度」只是转两秒再回到同一组数，拖动圆钮的顺序存在内存里；用量读取和活跃时长按场景回答（`State/DemoUsage.cs`，时钟固定在今天 15:42，可以让某个周期一直读不回来或读失败）。
 
 本机要打出带后端的包：先在仓库根目录 `cargo build --release -p vibe-ffi`、`node scripts/fetch-node.mjs`，再发布；工程默认从 `target\release\vibe_ffi.dll` 取 DLL，也可用 `-p:VibeFfiDll=<路径>` 指定。
 
@@ -59,7 +59,7 @@ Windows 按总票 #85 决定 1 只提供新版，筛选和分布的维度为终�
 - 不用键盘鼠标输入类接口（全局热键、低级钩子、`GetAsyncKeyState`、模拟按键）。关面板只靠窗口失活和进程外的无障碍事件钩子：前台变化；只看任务栏进程的鼠标捕获和焦点变化（托盘打开后任务栏本来就是前台，点它的空白处不会换前台）；启动时系统没给前台的话，再看留在前面的那个程序的鼠标捕获。钩子在面板开着时才挂，收起就摘。
 - 手动启动、再次启动、键盘打开时面板拿键盘。Windows 只让刚被用户启动的进程在启动早期拿前台，WinUI 初始化会把这次机会用掉，所以 `Program.Main` 在初始化之前先对自己调用 `AllowSetForegroundWindow`，预热窗口也直接以激活方式显示。
 - 不用靠反射的数据绑定和运行时加载的 XAML 字符串；界面在代码里搭，JSON 走源码生成。
-- 日志只记窗口类名，不记任何窗口标题、输入或设置值。默认在 `%LOCALAPPDATA%\ai.vibecafe.vibe-usage.windows\logs\shell.log`，超过 1 MB 时启动换到 `shell.old.log`。
+- 日志只记窗口类名，不记任何窗口标题、输入或设置值。默认在 本身份的本地数据目录下的 `logs\shell.log`，超过 1 MB 时启动换到 `shell.old.log`。
 
 启动参数：`--autostart` 是开机自启登记带的参数，只进托盘；已在运行时再收到它就直接退出，不弹面板。`--fake-backend` 改用内存假后端。其余以 `--test-` 开头的参数只给 CI 用：`--test-data-dir=`（后端的漫游配置和本地数据目录改用这个目录下的 `roaming`、`local`；与 CLI 共用的账号配置 `~\.vibe-usage` 不受它影响，外壳日志的位置另由 `--test-log-dir=` 决定）、`--test-log-dir=`、`--test-pin`（不自动收起）、`--test-expand`、`--test-scroll-end`、`--test-demo=<场景编号>`（假后端的数据和第一次打开时的选中、悬停、展开，见 `State/DemoScenes.cs`；`single` 即 132g，带它就用假后端）、`--test-settings=<状态编号>`（假后端，启动时不开面板、直接打开设置窗口的这个状态，见 `State/DemoSettings.cs`）、`--test-settings-rect-file=`（设置窗口显示后写入句柄、客户区和可见边框）、`--test-rect-file=`、`--test-icon-file=`、`--test-tray-add-failures=`。
 
@@ -68,6 +68,18 @@ Windows 按总票 #85 决定 1 只提供新版，筛选和分布的维度为终�
 `installer/vibe-usage.nsi` 是原生版的 NSIS 安装脚本（#93），由 `installer/build.mjs` 生成安装清单和文件列表后调用 makensis，LZMA 整体压缩，每用户安装、不要管理员权限、不联网。命令：`node native/installer/build.mjs --app <发布目录> --out <安装包.exe> [--kind release|external-test]`，版本号取 `VibeUsage.App.csproj` 的 `<Version>`。
 
 **和 Tauri 0.7.x 同一身份**（按 v0.7.10 实装核对）：产品名「Vibe Usage」，装在 `%LOCALAPPDATA%\Vibe Usage`，主程序 `vibe-usage-app.exe`；卸载登记 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vibe Usage`（同样的字段和带引号的写法，Publisher `vibecafe`），`HKCU\Software\vibecafe\Vibe Usage` 记安装目录；快捷方式是开始菜单和桌面的 `Vibe Usage.lnk`。所以原地升级后设置、登录、凭据和开机自启登记都不用迁移，托盘图标的程序路径也不变。外测版是「Vibe Usage Test」：独立的安装目录、卸载登记、快捷方式、安装日志和安装互斥量。
+
+| App 身份 | 正式版 / 候选包 | 外测版 |
+|---|---|---|
+| 产品名、当前用户的开机自启 Run 值名 | `Vibe Usage` | `Vibe Usage Test` |
+| 会话内单实例互斥量 | `Local\VibeUsage.Native.SingleInstance` | `Local\VibeUsage.Test.Native.SingleInstance` |
+| 托盘窗口类 | `VibeUsage.Native.TrayHost` | `VibeUsage.Test.Native.TrayHost` |
+| `%APPDATA%`、`%LOCALAPPDATA%` 下的子目录 | `ai.vibecafe.vibe-usage.windows` | `ai.vibecafe.vibe-usage.windows.external-test` |
+| 更新 | 按原有节奏检查，可手动检查和安装 | 编译期禁用，关于页显示「外测」 |
+
+构建外测包时，先用 Cargo 的 `--features external-test-diagnostics` 编译 `vibe-ffi`，再用 `dotnet publish -p:NativeBuildKind=external-test` 发布带这份 DLL 的外壳，最后给这个发布目录传 `--kind external-test` 打包。两个身份各有发布目录，正式版保留原来的主程序路径和托盘图标 ID 1。
+
+设置和最近十次同步记录随身份保存在漫游目录，外壳、同步和外测诊断日志写各自的本地目录。自启开关和旧值补 `--autostart` 只操作本身份的登记，补参数时保留任务管理器的启用状态。**两版共用** `~\.vibe-usage` 里的 CLI 账号配置、同步状态，以及凭据管理器里的 Cursor 登录和 ZCode Key。在外测版重置账号配置、退出 Cursor 或删除 ZCode Key 也会影响正式版。
 
 **进入方式**
 
@@ -79,9 +91,13 @@ Windows 按总票 #85 决定 1 只提供新版，筛选和分布的维度为终�
 | `/S` | 静默安装；加 `/R` 才重开；首次安装建两个快捷方式（`/NS` 不建），升级不动快捷方式 |
 | `/P`（不带 `/UPDATE`） | 被动安装。同版本时 Tauri 模板会先跑旧卸载程序、删掉开机自启项，这里不会 |
 
-**顺序（先检查再动手）**：系统版本和架构（低于 1809、32 位、Windows 10 on Arm 拒装）→ 新文件解到安装目录里的 `.install-staging`，逐个核对齐全 → 按完整路径结束本安装目录的 `vibe-usage-app.exe` 和 `node\node.exe`（向导里先问一句；不按文件名结束，正式版和外测版主程序同名）→ 独占打开每个要被替换的旧文件，确认没有别的程序占着（最多等 5 秒）→ 逐个改名换入 → 删掉旧清单有、新清单没有的文件 → 写卸载程序 → 换上新清单 → 写登记和快捷方式。解压前检查系统临时目录与安装目录所在卷的可用空间，同卷按两份新版大小（NSIS 解压和安装暂存各一份）合计再加一成，分卷各按一份再加一成，查询失败则跳过预检。前四步失败时（包括解压时真的写不进去：写不进的文件跳过，由核对接住，不弹 NSIS 的中止/重试框）安装目录一个文件都没动：清掉本次解压的暂存文件，本次结束过的 App 或带 `/R` 时原来的 App 会重新打开（重试过几轮也算）；换入中途失败时登记和清单还是旧版，再运行一次安装包就能补全。拒装和失败时要重开的 App 如果还在（0.7.x 的更新器启动安装包后才退出，最多约 5 秒），先等它退出最多 10 秒再打开；10 秒后仍在运行的是用户开着的，不再多开一个。
+**安装、覆盖更新和卸载时的「请退出」**
 
-**安装清单** `install-manifest.txt`：ASCII 文本，第一行是 `#` 开头的说明，之后每行一个相对安装目录的文件路径（反斜杠），不含清单自己和 `uninstall.exe`。升级时，没有清单的安装按 Tauri 0.7.x 的四个文件处理；0.7.2 及更早的 `cli\` 目录在两个入口文件都在时整个删掉（沿用 Tauri 钩子）。没能删掉的旧文件会留在新清单里，下次更新或卸载再删。卸载只删清单上的文件和由此变空的目录，不碰设置、日志、CLI 配置和凭据；开机自启项只在它启动的正是本安装的主程序时删除（正式版和外测版现在共用登记名）。回退包的清理钩子读的是同一份清单。
+安装器按完整路径打开目标 App 进程，找本身份的托盘窗口，核对窗口所属 PID 后异步投递 `WM_APP + 3`。App 按托盘「退出」的顺序收起窗口、移除图标、关闭后端和子进程，将结果写入 `shell.log` 后退出。安装器最多给 8 秒，包括等待刚启动的 App 创建托盘窗口。旧版收不到消息或 App 无响应时，再强制结束已核对的进程。最后按完整路径清理本安装目录里残留的内置 Node。
+
+**顺序（先检查再动手）**：系统版本和架构（低于 1809、32 位、Windows 10 on Arm 拒装）→ 新文件解到安装目录里的 `.install-staging`，逐个核对齐全 → 请本安装目录的 App 退出，再按完整路径清理仍在运行的 App 和内置 Node（向导里先问一句）→ 独占打开每个要被替换的旧文件，确认没有别的程序占着（最多等 5 秒）→ 逐个改名换入 → 删掉旧清单有、新清单没有的文件 → 写卸载程序 → 换上新清单 → 写登记和快捷方式。解压前检查系统临时目录与安装目录所在卷的可用空间，同卷按两份新版大小（NSIS 解压和安装暂存各一份）合计再加一成，分卷各按一份再加一成，查询失败则跳过预检。前四步失败时（包括解压时真的写不进去：写不进的文件跳过，由核对接住，不弹 NSIS 的中止/重试框）安装目录一个文件都没动：清掉本次解压的暂存文件，本次结束过的 App 或带 `/R` 时原来的 App 会重新打开（重试过几轮也算）；换入中途失败时登记和清单还是旧版，再运行一次安装包就能补全。拒装和失败时要重开的 App 如果还在（0.7.x 的更新器启动安装包后才退出，最多约 5 秒），先等它退出最多 10 秒再打开；10 秒后仍在运行的是用户开着的，不再多开一个。
+
+**安装清单** `install-manifest.txt`：ASCII 文本，第一行是 `#` 开头的说明，之后每行一个相对安装目录的文件路径（反斜杠），不含清单自己和 `uninstall.exe`。升级时，没有清单的安装按 Tauri 0.7.x 的四个文件处理；0.7.2 及更早的 `cli\` 目录在两个入口文件都在时整个删掉（沿用 Tauri 钩子）。没能删掉的旧文件会留在新清单里，下次更新或卸载再删。卸载按清单删文件和空目录。勾选删除应用数据时，只删本身份的漫游和本地数据目录。开机自启项只在它指向本安装的主程序时删除。外测卸载器也按这个条件清理旧外测写在 `Vibe Usage` 名下的登记。回退包的清理钩子读的是同一份清单。
 
 **退出码**：0 成功；1 用户取消；10 系统不支持（什么都没改）；11 文件被占用（什么都没改）；12 换入中途失败（再运行一次补全）；13 解压失败或不完整（什么都没改）；15 磁盘空间不够（解压前就查，什么都没改）；14 已有安装程序在运行。卸载 3010：有文件要重启后才删得掉（沿用 Tauri 卸载钩子）。每次运行追加日志到 `%TEMP%\VibeUsage-Setup.log`（外测版 `VibeUsage-Test-Setup.log`），只记版本、模式、路径和结束了哪些进程，超过 1 MB 从头写。
 

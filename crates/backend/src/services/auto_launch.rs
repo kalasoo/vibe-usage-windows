@@ -11,7 +11,11 @@
 use auto_launch::AutoLaunchBuilder;
 
 pub const AUTOSTART_ARG: &str = "--autostart";
-const APP_NAME: &str = "Vibe Usage";
+const APP_NAME: &str = if cfg!(feature = "external-test-diagnostics") {
+    "Vibe Usage Test"
+} else {
+    "Vibe Usage"
+};
 
 fn manager() -> Result<auto_launch::AutoLaunch, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -64,8 +68,8 @@ pub fn migrate_run_value() {
         let Ok(current) = key.get_value::<String, _>(APP_NAME) else {
             return;
         };
-        // The release and the external-test build share the value name: only
-        // the build the value starts is rewritten.
+        // Older builds shared the release value name. Keep the path check so a
+        // registration pointing to a different installation is left alone.
         let Some(exe) = std::env::current_exe().ok().and_then(|p| p.to_str().map(str::to_string)) else {
             return;
         };
@@ -100,6 +104,14 @@ fn with_autostart_arg(current: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autostart_manager_targets_the_installed_product() {
+        let expected = if crate::services::updater::available() { "Vibe Usage" } else { "Vibe Usage Test" };
+        assert_eq!(APP_NAME, expected);
+        #[cfg(windows)]
+        assert_eq!(manager().unwrap().get_app_name(), expected);
+    }
 
     #[test]
     fn only_this_builds_run_value_is_migrated() {

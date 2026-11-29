@@ -36,6 +36,20 @@ public static class VuInst {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr w, StringBuilder l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenThread(uint access, bool inherit, uint tid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint SuspendThread(IntPtr thread);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+
+    // Make only the runner's designated app stop dispatching tray messages.
+    public static void HangTray(IntPtr window, int expectedPid) {
+        uint tid = GetWindowThreadProcessId(window, out uint owner);
+        if (tid == 0 || owner != expectedPid) throw new InvalidOperationException("Wrong tray window");
+        IntPtr thread = OpenThread(2, false, tid); // THREAD_SUSPEND_RESUME
+        if (thread == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+        try {
+            if (SuspendThread(thread) == uint.MaxValue) throw new System.ComponentModel.Win32Exception();
+        } finally { CloseHandle(thread); }
+    }
 
     public static IntPtr[] Windows(int pid) {
         var list = new List<IntPtr>();
@@ -121,6 +135,7 @@ $CliConfig = Join-Path $env:USERPROFILE '.vibe-usage\config.json'
 $StartMenu = [Environment]::GetFolderPath('Programs')
 $Desktop = [Environment]::GetFolderPath('Desktop')
 $ShellLog = Join-Path $LocalData 'logs\shell.log'
+$TestShellLog = Join-Path "$LocalData.external-test" 'logs\shell.log'
 $Logs = @{ 'Vibe Usage' = (Join-Path $env:TEMP 'VibeUsage-Setup.log'); 'Vibe Usage Test' = (Join-Path $env:TEMP 'VibeUsage-Test-Setup.log') }
 $Marker = [guid]::NewGuid().ToString()
 $CredTargets = @('ai.vibecafe.vibe-usage.windows/zcode/bigmodel', 'ai.vibecafe.vibe-usage.windows/zcode/zai')
@@ -227,6 +242,22 @@ function Start-AppAt([string]$Exe, [string]$Label) {
     return $p.Id
 }
 
+function Assert-SecondStart([string]$Exe, [int]$FirstId, [string]$AppLog) {
+    if (-not (Wait-AppLine $AppLog "\[$FirstId\] warm-up done")) { throw "App $FirstId did not finish startup" }
+    $mark = Get-FileMark $AppLog
+    $second = Start-Process $Exe -PassThru
+    $exited = $second.WaitForExit(10000)
+    $received = Wait-AppLine $AppLog "\[$FirstId\] open request from a second start" $mark 10
+    Add-Result "再次启动 $Exe：新进程退出，原进程 $FirstId 收到打开面板消息" ($exited -and $received)
+}
+
+function Assert-GracefulExit([string[]]$SetupLog, [string]$AppLog, [int]$AppId) {
+    $shellClosed = Any (Read-FileFrom $AppLog 0) "\[$AppId\] quit: backend closed in"
+    Add-Result "进程 $AppId 收到退出请求、关闭后端并自行退出" (
+        (Any $SetupLog "^requested quit from pid $AppId$") -and $shellClosed -and
+        (Any $SetupLog "^pid $AppId exited before forced termination$") -and -not (Any $SetupLog "^ended pid $AppId "))
+}
+
 # --- running the installer --------------------------------------------------------
 # Lines appended to a log since $From (the writer keeps it open, hence the sharing).
 function Read-FileFrom([string]$Path, [long]$From) {
@@ -240,12 +271,10 @@ function Get-FileMark([string]$Path) { if (Test-Path $Path) { return (Get-Item $
 function Read-NewLog([string]$Product, [long]$From) { return Read-FileFrom $Logs[$Product] $From }
 function Get-LogMark([string]$Product) { return Get-FileMark $Logs[$Product] }
 
-# The native app's own log says whether its backend DLL loaded
-# (BackendHost: "backend: native interface ..." or "backend: native unavailable").
-function Wait-BackendLine([long]$From, [int]$AppProcessId, [int]$TimeoutSec = 30) {
+function Wait-AppLine([string]$Path, [string]$Pattern, [long]$From = 0, [int]$TimeoutSec = 30) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     do {
-        $line = Read-FileFrom $ShellLog $From | Where-Object { $_ -match "\[$AppProcessId\] backend: native" } | Select-Object -First 1
+        $line = Read-FileFrom $Path $From | Where-Object { $_ -match $Pattern } | Select-Object -First 1
         if ($line) { return $line }
         Start-Sleep -Milliseconds 500
     } while ((Get-Date) -lt $deadline)
@@ -361,7 +390,11 @@ function Assert-Installed([string]$Label, [string]$Product, [string]$Ver, [strin
     $diff = if ($listed.Count) { @(Compare-Object ($listed | Sort-Object) ($want | Sort-Object)) } else { @($want | ForEach-Object { [pscustomobject]@{ SideIndicator = '=>'; InputObject = $_ } }) }
     Add-Result "$Label：已装清单列出 $($listed.Count) 个文件，和这一版的文件一致" ($diff.Count -eq 0) ($diff | Select-Object -First 10 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
     $exe = (Get-FileHash (Join-Path $dir 'vibe-usage-app.exe') -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
-    Add-Result "$Label：主程序是原生版（sha256 与构建一致）" ($exe -eq $Expected.exeSha256)
+    $ffi = (Get-FileHash (Join-Path $dir 'vibe_ffi.dll') -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
+    $isTest = $Product -eq 'Vibe Usage Test'
+    $wantExe = if ($isTest) { $Expected.testExeSha256 } else { $Expected.exeSha256 }
+    $wantFfi = if ($isTest) { $Expected.testFfiSha256 } else { $Expected.ffiSha256 }
+    Add-Result "$Label：主程序和后端 DLL 与本身份的构建一致" ($exe -eq $wantExe -and $ffi -eq $wantFfi)
     Add-Result "$Label：没有留下暂存目录" (-not (Test-Path (Join-Path $dir '.install-staging')))
 }
 
@@ -685,7 +718,7 @@ switch ($Scenario) {
         Add-Result '占用时 /P：第一轮结束了开着的 App，重试那轮已没有可结束的' ((Any $lines 'stop: app 1') -and (Any $lines 'stop: app 0'))
         $back = Wait-ProcAt $RelExe 20
         Add-Result "占用时 /P（不带 /R）：取消后把本次结束的 App 重新打开（原 pid $appPid，现 pid $($back.ProcessId)）" ((Any $lines 'start the installed app again') -and $back -and $back.ProcessId -ne $appPid)
-        $ready = if ($back -and $back.ProcessId -ne $appPid) { Wait-BackendLine $shellMark $back.ProcessId }
+        $ready = if ($back -and $back.ProcessId -ne $appPid) { Wait-AppLine $ShellLog "\[$($back.ProcessId)\] backend: native" $shellMark }
         Add-Result "占用时 /P：重新打开的 App 后端可用（shell.log：$ready）" ($ready -match 'backend: native interface')
         Add-Result '占用时 /P：安装目录、登记一点没变' ((Get-InstallFingerprint 'Vibe Usage') -eq $fingerprint)
         Stop-ProcsAt $RelExe
@@ -849,30 +882,48 @@ switch ($Scenario) {
         Assert-Installed '外测版' 'Vibe Usage Test' $Version
         Assert-Shortcuts '外测版' 'Vibe Usage Test' $true $true
         Set-FakeUserData 'plain'
-        Set-RunValue 'Vibe Usage Test' $TstExe 'quoted'
+        Set-RunValue 'Vibe Usage Test' $TstExe 'bare'
         $before = Get-UserData
         $relPid = Start-AppAt $RelExe '正式版'
+        $tstPid = Start-AppAt $TstExe '外测版'
+        $ready = Wait-AppLine $TestShellLog "\[$tstPid\] backend: native"
+        Add-Result '外测版启动：只给本身份的旧自启登记补参数' (
+            (Get-RunValue 'Vibe Usage Test') -eq "$TstExe --autostart" -and (Get-RunValue 'Vibe Usage') -eq $before['开机自启 Run'])
+        Add-Result '外测版首次启动：独立漫游设置和本地外壳日志' (
+            (Test-Path "$Roaming.external-test\settings.json") -and $ready -match 'backend: native interface' -and
+            -not (Any (Read-FileFrom $ShellLog 0) "\[$tstPid\]"))
+        Add-Result '外测 DLL 将测试诊断写入自己的本地目录' (
+            (Any (Read-FileFrom "$LocalData.external-test\Test Diagnostics\diagnostics.jsonl" 0) '"buildKind":"external-test"') -and
+            -not (Test-Path "$LocalData\Test Diagnostics\diagnostics.jsonl"))
+        Assert-SecondStart $RelExe $relPid $ShellLog
+        Assert-SecondStart $TstExe $tstPid $TestShellLog
         $relFp = Get-InstallFingerprint 'Vibe Usage'
         $r = Invoke-Setup $TestSetup '/P /UPDATE' 'Vibe Usage Test'
-        Add-Result '更新外测版：正式版进程不受影响' ($r.Code -eq 0 -and (Get-Process -Id $relPid -ErrorAction SilentlyContinue) -and (Any $r.Log 'stop: app 0'))
+        Add-Result '更新外测版：正式版进程不受影响' ($r.Code -eq 0 -and (Get-Process -Id $relPid -ErrorAction SilentlyContinue) -and (Any $r.Log 'stop: app 1'))
+        Assert-GracefulExit $r.Log $TestShellLog $tstPid
         $log = Invoke-Uninstall 'Vibe Usage Test'
         Assert-Uninstalled '卸载外测版' 'Vibe Usage Test' $log
         Add-Result '卸载外测版：正式版进程、文件、登记都不受影响' ((Get-Process -Id $relPid -ErrorAction SilentlyContinue) -and (Get-InstallFingerprint 'Vibe Usage') -eq $relFp)
         Add-Result '卸载外测版：只删指向外测版的开机自启项' (-not (Get-RunValue 'Vibe Usage Test') -and (Get-RunValue 'Vibe Usage') -eq $before['开机自启 Run'])
         $r2 = Invoke-Setup $TestSetup '/S' 'Vibe Usage Test'
-        Stop-ProcsAt $RelExe
         $tstPid = Start-AppAt $TstExe '外测版'
-        # Today's builds share the Run value name: one pointing at the test copy must survive the release's uninstall.
+        # A legacy external build could have left its path under the release name.
         Set-RunValue 'Vibe Usage' $TstExe
         $tstFp = Get-InstallFingerprint 'Vibe Usage Test'
         $r = Invoke-Setup $Setup '/S'
         Add-Result '重装正式版：外测版进程不受影响' ($r.Code -eq 0 -and (Get-Process -Id $tstPid -ErrorAction SilentlyContinue))
+        Assert-GracefulExit $r.Log $ShellLog $relPid
         $log = Invoke-Uninstall 'Vibe Usage'
         Assert-Uninstalled '卸载正式版' 'Vibe Usage' $log
         Add-Result '卸载正式版：外测版进程、文件、登记都不受影响' ((Get-Process -Id $tstPid -ErrorAction SilentlyContinue) -and (Get-InstallFingerprint 'Vibe Usage Test') -eq $tstFp)
         Add-Result '卸载正式版：同名但指向外测版的开机自启项保留' ((Get-RunValue 'Vibe Usage') -eq "$TstExe --autostart")
-        Stop-ProcsAt $TstExe
-        $log = Invoke-Uninstall 'Vibe Usage Test'
+        try {
+            [VuInst]::HangTray((Find-Window 'VibeUsage.Test.Native.TrayHost'), $tstPid)
+            $log = Invoke-Uninstall 'Vibe Usage Test'
+            Add-Result '托盘线程无响应：已发请求，等到超时后才强制结束同一进程' (
+                (Any $log "^requested quit from pid $tstPid$") -and (Any $log "^quit timed out for pid $tstPid$") -and
+                (Any $log "^ended pid $tstPid .*terminate 1, wait 0$") -and -not (Get-Process -Id $tstPid -ErrorAction SilentlyContinue))
+        } finally { Stop-ProcsAt $TstExe }
         Assert-Uninstalled '最后卸载外测版' 'Vibe Usage Test' $log
         Add-Result '最后卸载外测版：指向它的同名开机自启项也删除' (-not (Get-RunValue 'Vibe Usage'))
     }

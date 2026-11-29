@@ -64,7 +64,7 @@ internal sealed partial class PanelWindow : Window
     {
         this.model = model;
         this.options = options;
-        Title = "Vibe Usage";
+        Title = AppIdentity.Product;
 
         root = new Grid
         {

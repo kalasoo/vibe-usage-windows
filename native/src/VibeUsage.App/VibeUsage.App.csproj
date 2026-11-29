@@ -42,6 +42,11 @@
     <Company>Vibe Café</Company>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(NativeBuildKind)' == 'external-test'">
+    <DefineConstants>$(DefineConstants);EXTERNAL_TEST</DefineConstants>
+    <Product>Vibe Usage Test</Product>
+  </PropertyGroup>
+
   <!-- Only the WinUI parts of the Windows App SDK: the metapackage also pulls
        AI/ML/Widgets (measured on the sample: 235 MB vs 172 MB self-contained). -->
   <ItemGroup>
