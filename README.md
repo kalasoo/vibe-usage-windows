@@ -28,7 +28,7 @@ Windows 应用，自动追踪 AI 编程工具的 Token 用量和费用。App 常
 - Codex / Claude 使用只读原生适配；Kimi Code 使用官方 CLI 登录；Grok 由 CLI 运行官方 `grok` 命令行、用它自己的登录查一次当前账期（只查账单，不开对话、不耗额度；没检测到代理时先做出口检测），查不到时读官方 CLI 的结构化配额日志；ZCode 使用用户明确提供的 BigModel（国内）或 Z.ai（海外）Coding Plan Key
 - ZCode Key 只保存在当前 Windows 用户的 Credential Manager 中，不写入设置文件、不回显，也不会跨区域试发
 - 支持今天 / 24H / 7D / 30D / 90D / 自定义日期，以及终端 / 工具 / 模型 / 项目筛选
-- 可在托盘图标显示今日费用和 Token 数
+- 鼠标悬停托盘图标可查看今日费用和 Token 数
 - 内置 Node 运行时与 CLI 启动器，开箱即用，无需安装 Node.js；CLI 本体在调用时从 npm 解析 `@vibe-cafe/vibe-usage@latest` 并按版本缓存
 - 可在设置中为 Codex、Grok、Antigravity / AGY 添加多个 Multica 或其他隔离运行时目录；各工具默认目录仍会继续扫描
 - 订阅配额读取对齐 macOS：Codex 优先读取实时官方用量、离线回退会话日志；Claude 使用无工具、无提示、无会话持久化的只读探测，不修改 Claude 状态栏配置
