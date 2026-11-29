@@ -233,11 +233,12 @@ public class SettingsModelTests
         "get_launch_at_login", "get_sync_history", "get_update_info", "get_zcode_credential_status", "get_cursor_login",
     ];
 
-    private static (AppModel App, SettingsModel Settings, ConcurrentQueue<string> Sent) Start(string? scene = null)
+    private static (AppModel App, SettingsModel Settings, ConcurrentQueue<string> Sent) Start(string? scene = null,
+        SynchronizationContext? eventContext = null)
     {
         ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
         SynchronizationContext.SetSynchronizationContext(new Inline());
-        var backend = DemoBackend.Create(DemoScenario.Subscriptions, SynchronizationContext.Current!, scene == null ? null : DemoSettings.Find(scene));
+        var backend = DemoBackend.Create(DemoScenario.Subscriptions, eventContext ?? SynchronizationContext.Current!, scene == null ? null : DemoSettings.Find(scene));
         var sent = new ConcurrentQueue<string>();
         var inner = backend.Respond!;
         backend.Respond = (name, args) =>
@@ -527,6 +528,119 @@ public class SettingsModelTests
         Assert.False(settings.Relinking);
         Assert.Null(settings.RelinkCode);
         Assert.Null(settings.RelinkError);
+    }
+
+    [Fact]
+    public void TwoClicksWhileWaitingForApprovalRequestOnlyOneCode()
+    {
+        var (app, settings, sent) = Start("sync-unlinked");
+        using var close = app;
+        settings.StartRelink();
+        settings.StartRelink();
+        Assert.Equal(1, sent.Count(n => n == "start_device_link"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelThenReopenIgnoresALateCodeOrFailure(bool lateFailure)
+    {
+        var (app, settings, _) = Start("sync-unlinked");
+        using var close = app;
+        var fake = (FakeBackend)app.Backend;
+        var respond = fake.Respond!;
+        var first = new TaskCompletionSource<JsonElement>();
+        var cancelled = new TaskCompletionSource<JsonElement>();
+        int starts = 0;
+        fake.Respond = (name, args) => name switch
+        {
+            "start_device_link" when ++starts == 1 => first.Task,
+            "cancel_device_link" => cancelled.Task,
+            _ => respond(name, args)
+        };
+
+        var old = app.StartLinkAsync();
+        settings.CancelRelink();
+        app.PanelOpening();
+        var next = app.StartLinkAsync();
+        Assert.Equal(1, starts);
+        using var empty = JsonDocument.Parse("null");
+        cancelled.SetResult(empty.RootElement);
+        await next;
+        Assert.Equal("WDJB-MJHT", settings.RelinkCode);
+        if (lateFailure) first.SetException(new BackendException(new("backend", "已取消")));
+        else
+        {
+            using var stale = JsonDocument.Parse("""{"userCode":"OLD-CODE"}""");
+            first.SetResult(stale.RootElement.Clone());
+        }
+        await old;
+        Assert.True(app.Linking);
+        Assert.Equal("WDJB-MJHT", app.LinkCode);
+        Assert.Null(app.LinkError);
+        fake.Publish(new BackendEvent.DeviceLink(new DeviceLinkState("expired")));
+        Assert.Equal("验证码已过期，请重新登录。", settings.RelinkError);
+    }
+
+    [Fact]
+    public async Task ExpiryAlreadyQueuedForTheOldAttemptDoesNotEndTheNewOne()
+    {
+        var events = new QueuedEvents();
+        var (app, settings, _) = Start("sync-unlinked", events);
+        using var close = app;
+        events.Deliver();
+        await app.StartLinkAsync();
+        var fake = (FakeBackend)app.Backend;
+        fake.Publish(new BackendEvent.DeviceLink(new DeviceLinkState("expired")));
+        await app.CancelLinkAsync();
+        settings.StartRelink();
+        events.Deliver();
+        Assert.True(app.Linking);
+        Assert.Equal("WDJB-MJHT", app.LinkCode);
+        Assert.Null(app.LinkError);
+    }
+
+    private sealed class QueuedEvents : SynchronizationContext
+    {
+        private readonly ConcurrentQueue<Action> queue = new();
+        public override void Post(SendOrPostCallback d, object? state) => queue.Enqueue(() => d(state));
+        public void Deliver()
+        {
+            while (queue.TryDequeue(out var action)) action();
+        }
+    }
+
+    [Fact]
+    public async Task UpdateOfferWithdrawalAndInstallRetryAreSharedAcrossWindows()
+    {
+        var (app, settings, sent) = Start();
+        using var close = app;
+        var fake = (FakeBackend)app.Backend;
+        var respond = fake.Respond!;
+        var install = new TaskCompletionSource<JsonElement>();
+        int installs = 0;
+        fake.Respond = (name, args) => name == "install_update" && ++installs == 1 ? install.Task : respond(name, args);
+        var offer = new UpdateInfo("0.8.1", "https://example.invalid/update");
+        fake.Publish(new BackendEvent.UpdateAvailable(offer));
+        fake.Publish(new BackendEvent.UpdateCleared());
+        await app.InstallUpdateAsync();
+        Assert.Null(settings.UpdateOffer);
+        Assert.Equal(0, installs);
+        fake.Publish(new BackendEvent.UpdateAvailable(offer));
+        Assert.Equal(("发现更新", (string?)null), app.PanelUpdateButton);
+        var pending = app.InstallUpdateAsync();
+        settings.InstallUpdate();
+        Assert.Equal(UpdatePhase.Installing, settings.UpdatePhase);
+        Assert.Equal(1, installs);
+        install.SetException(new BackendException(new("backend", "安装包校验失败")));
+        await pending;
+        Assert.Equal("更新失败：安装包校验失败", settings.UpdateMessage);
+        Assert.Equal(("重试更新", "更新失败：安装包校验失败"), app.PanelUpdateButton);
+        Assert.Equal(UpdatePhase.Failed, app.UpdatePhase);
+        settings.InstallUpdate();
+        Assert.Equal(("正在下载更新…", (string?)null), app.PanelUpdateButton);
+        Assert.Equal(2, installs);
+        Assert.DoesNotContain("check_for_update", sent);
     }
 
     [Fact]

@@ -72,9 +72,9 @@ internal sealed class SettingsModel : IDisposable
 
     // -- 数据同步 -----------------------------------------------------------------------------------
     public SyncRecord[] History { get; private set; } = [];
-    public bool Relinking { get; private set; }
-    public string? RelinkCode { get; private set; }
-    public string? RelinkError { get; private set; }
+    public bool Relinking => app.Linking;
+    public string? RelinkCode => app.LinkCode;
+    public string? RelinkError => app.LinkError;
 
     // -- 数据目录 -----------------------------------------------------------------------------------
     public ExtraRoots? Roots { get; private set; }
@@ -83,10 +83,10 @@ internal sealed class SettingsModel : IDisposable
     private Task<ExtraRoots>? pendingRootsRead;
 
     // -- 关于 ---------------------------------------------------------------------------------------
-    public UpdateInfo? UpdateOffer { get; private set; }
-    public bool CheckingUpdate { get; private set; }
-    public string? UpdateMessage { get; private set; }
-    public UpdatePhase UpdatePhase { get; private set; }
+    public UpdateInfo? UpdateOffer => app.UpdateOffer;
+    public bool CheckingUpdate => app.CheckingUpdate;
+    public string? UpdateMessage => app.UpdateCheckMessage ?? app.InstallError;
+    public UpdatePhase UpdatePhase => app.UpdatePhase;
     public bool DiagnosticsBusy { get; private set; }
     /// <summary>What was collected and copied: the preview shows this same text.</summary>
     public string? DiagnosticsText { get; private set; }
@@ -98,27 +98,11 @@ internal sealed class SettingsModel : IDisposable
     public AppSettings? Settings => app.Settings;
     public bool IsConfigured => app.IsConfigured;
 
-    /// <summary>Subscribes once, when the window first opens: Cursor sign-in, device link, the update offer, sync results.</summary>
-    private async Task StartAsync()
+    private void Start()
     {
         if (started) return;
         started = true;
         watches.Add(backend.Subscribe(OnEvent));
-        try
-        {
-            var updates = await backend.WatchUpdatesAsync(u => Set(() =>
-            {
-                if (UpdateOffer?.Version != u?.Version) UpdatePhase = UpdatePhase.Idle;
-                UpdateOffer = u;
-                if (u != null && !CheckingUpdate) UpdateMessage = null;
-            }));
-            if (disposed) updates.Dispose();
-            else watches.Add(updates);
-        }
-        catch (Exception ex)
-        {
-            Failed("get_update_info", ex);
-        }
     }
 
     private void OnEvent(BackendEvent e)
@@ -131,17 +115,6 @@ internal sealed class SettingsModel : IDisposable
                 break;
             case BackendEvent.CursorLoginChanged:
                 if (Visible && Page == SettingsPage.Quotas) _ = ReadCursorAsync();
-                break;
-            case BackendEvent.DeviceLink link:
-                if (!Relinking) break;
-                Set(() =>
-                {
-                    Relinking = false;
-                    RelinkCode = null;
-                    RelinkError = link.Value.Status == "success" ? null : SettingsRules.RelinkError(link.Value);
-                    ShellLog.Write("settings: relink finished");
-                });
-                if (link.Value.Status == "success") _ = app.ReloadStatusAsync();
                 break;
             case BackendEvent.SyncChanged sync:
                 // The run is recorded before its result is announced.
@@ -167,7 +140,7 @@ internal sealed class SettingsModel : IDisposable
         }
         else if (destination is SettingsDestination.OnPage on) Page = on.Page;
         ShellLog.Write($"settings opened page={SettingsRules.Key(Page)}");
-        _ = StartAsync();
+        Start();
         _ = app.ReloadStatusAsync();
         Load(Page);
         Changed?.Invoke();
@@ -189,12 +162,11 @@ internal sealed class SettingsModel : IDisposable
         ZCodeError = null;
         QuotaError = null;
         CursorError = null;
-        RelinkError = null;
         DiagnosticsText = null;
         DiagnosticsCopied = false;
         DiagnosticsMessage = null;
         ExportMessage = null;
-        if (!CheckingUpdate) UpdateMessage = null;
+        app.DismissSettingsMessages();
     }
 
     public void ShowPage(SettingsPage page)
@@ -550,65 +522,22 @@ internal sealed class SettingsModel : IDisposable
     }
 
     /// <summary>「链接」 / 「重新链接」: the backend asks the server for a code and opens the browser; the result comes as an event.</summary>
-    public async void StartRelink()
-    {
-        Set(() => { RelinkError = null; RelinkCode = null; Relinking = true; });
-        ShellLog.Write("settings: relink start");
-        try
-        {
-            var code = await backend.StartDeviceLinkAsync();
-            Set(() => { if (Relinking) RelinkCode = code.UserCode; });
-        }
-        catch (Exception ex)
-        {
-            Set(() =>
-            {
-                if (!Relinking) return;
-                Relinking = false;
-                RelinkError = "无法连接服务端：" + Message(ex);
-            });
-            Failed("start_device_link", ex);
-        }
-    }
+    public void StartRelink() => _ = app.StartLinkAsync();
 
-    public async void CancelRelink()
-    {
-        ClearRelink();
-        ShellLog.Write("settings: relink cancel");
-        try
-        {
-            await backend.CancelDeviceLinkAsync();
-        }
-        catch (Exception ex)
-        {
-            Failed("cancel_device_link", ex);
-        }
-    }
-
-    private void ClearRelink() => Set(() =>
-    {
-        Relinking = false;
-        RelinkCode = null;
-        RelinkError = null;
-    });
+    public void CancelRelink() => _ = app.CancelLinkAsync();
 
     public async void ResetConfig()
     {
         ShellLog.Write("settings: reset");
         try
         {
-            if (Relinking)
-            {
-                await backend.CancelDeviceLinkAsync();
-                ClearRelink();
-            }
+            if (!await app.CancelLinkAsync()) return;
             await backend.ResetConfigAsync();
             Set(() =>
             {
                 pendingRootsRead = null;
                 Roots = null;
                 RootsError = null;
-                RelinkError = null;
             });
         }
         catch (Exception ex)
@@ -686,43 +615,9 @@ internal sealed class SettingsModel : IDisposable
     // -- 关于 ---------------------------------------------------------------------------------------
 
     /// <summary>「检查更新…」: GitHub's latest.json, only when clicked. A recheck can also withdraw an offer.</summary>
-    public async void CheckUpdate()
-    {
-        Set(() => { CheckingUpdate = true; UpdateMessage = "检查中…"; });
-        ShellLog.Write("settings: check for update");
-        try
-        {
-            var info = await backend.CheckForUpdateAsync();
-            Set(() =>
-            {
-                UpdateOffer = info;
-                UpdateMessage = info == null ? "已是最新版本" : null;
-            });
-        }
-        catch (Exception ex)
-        {
-            Set(() => UpdateMessage = "检查失败：" + Message(ex));
-            Failed("check_for_update", ex);
-        }
-        Set(() => CheckingUpdate = false);
-    }
+    public void CheckUpdate() => _ = app.CheckUpdateAsync();
 
-    /// <summary>「安装更新」: downloads, checks and starts the installer, which closes the app; a failure stays on the row.</summary>
-    public async void InstallUpdate()
-    {
-        if (UpdatePhase == UpdatePhase.Installing) return;
-        Set(() => { UpdatePhase = UpdatePhase.Installing; UpdateMessage = null; });
-        ShellLog.Write("settings: install update");
-        try
-        {
-            await backend.InstallUpdateAsync();
-        }
-        catch (Exception ex)
-        {
-            Set(() => { UpdatePhase = UpdatePhase.Failed; UpdateMessage = "更新失败：" + Message(ex); });
-            Failed("install_update", ex);
-        }
-    }
+    public void InstallUpdate() => _ = app.InstallUpdateAsync();
 
     /// <summary>
     /// 「复制诊断信息」: collected once per click (only then), copied, and the

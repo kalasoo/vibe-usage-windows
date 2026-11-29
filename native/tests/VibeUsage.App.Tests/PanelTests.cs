@@ -90,8 +90,7 @@ public class DemoDataTests
         var backend = DemoBackend.Create(scenario, new SynchronizationContext());
         var settings = await backend.GetSettingsAsync();
         var quotas = await backend.GetCachedRateLimitsAsync();
-        // Nothing cached at start: the panel reads the selected period on its first open.
-        Assert.Null(await backend.CachedUsageAsync());
+        Assert.Equal(new UsageQuery.Days(1), (await backend.CachedUsageAsync())?.Query);
         var now = DemoBackend.Find(backend)!.Now;
         var query = UsageQueries.For(UsageRange.Today, now, TimeZoneInfo.Local);
         var usage = new UsageSnapshot(query, await backend.FetchUsageAsync(query));
