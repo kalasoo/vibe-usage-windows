@@ -1,0 +1,135 @@
+name: Build Windows installer
+description: Build the selected unsigned shell into bundle/ and hash the final release installer.
+inputs:
+  shell:
+    description: tauri or native
+    required: true
+  kind:
+    description: Validated build kind from the release plan
+    required: true
+  version:
+    description: Effective X.Y.Z
+    required: true
+  rehearsal:
+    description: Include expected file hashes for the Windows rehearsal
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/native-payload
+      if: inputs.shell == 'native'
+      with:
+        version: ${{ inputs.version }}
+
+    - uses: pnpm/action-setup@v6
+      if: inputs.shell == 'tauri'
+      with:
+        version: 10
+
+    - uses: actions/setup-node@v7
+      if: inputs.shell == 'tauri'
+      with:
+        node-version: 22
+        cache: pnpm
+
+    - uses: dtolnay/rust-toolchain@stable
+      if: inputs.shell == 'tauri'
+      with:
+        toolchain: 1.88.0
+
+    - uses: Swatinem/rust-cache@v2
+      if: inputs.shell == 'tauri'
+      with:
+        workspaces: ". -> target"
+
+    - name: Install frontend deps
+      if: inputs.shell == 'tauri'
+      shell: pwsh
+      run: pnpm install --frozen-lockfile
+
+    - name: Version consistency
+      shell: pwsh
+      run: node scripts/check-version.mjs
+
+    - name: CLI launcher resolves and runs latest
+      shell: pwsh
+      run: node src-tauri/resources/cli-bootstrap.mjs --version
+
+    - name: Bundle Node runtime
+      if: inputs.shell == 'tauri'
+      shell: pwsh
+      run: node scripts/fetch-node.mjs
+
+    - name: Tests
+      if: inputs.shell == 'tauri'
+      shell: pwsh
+      run: |
+        pnpm test
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        cargo test --workspace
+
+    # Both shells ship unsigned (#113). No signing credentials are passed.
+    - name: Build Tauri NSIS installer
+      if: inputs.shell == 'tauri'
+      shell: pwsh
+      env:
+        VIBE_USAGE_BUILD_KIND: ${{ inputs.kind }}
+        BUILD_VERSION: ${{ inputs.version }}
+        VIBE_USAGE_APP_COMMIT: ${{ github.sha }}
+        VIBE_USAGE_APP_BUILD: ${{ github.run_number }}
+        TAURI_FEATURES: ${{ inputs.kind == 'external-test' && 'external-test-diagnostics' || '' }}
+      run: |
+        if ($env:VIBE_USAGE_BUILD_KIND -in 'release-candidate', 'fallback') {
+          ./scripts/build-tauri-windows.ps1 -CandidateVersion $env:BUILD_VERSION
+        } else {
+          ./scripts/build-tauri-windows.ps1
+        }
+
+    - name: Package installer
+      shell: pwsh
+      env:
+        VIBE_USAGE_BUILD_KIND: ${{ inputs.kind }}
+        BUILD_VERSION: ${{ inputs.version }}
+        BUILD_SHELL: ${{ inputs.shell }}
+        REHEARSAL: ${{ inputs.rehearsal }}
+      run: |
+        $version = $env:BUILD_VERSION
+        $kind = $env:VIBE_USAGE_BUILD_KIND
+        $suffix = switch ($kind) {
+          'release-candidate' { "-Candidate-$env:GITHUB_RUN_NUMBER" }
+          'native-candidate' { "-Candidate-$env:GITHUB_RUN_NUMBER" }
+          'fallback' { "-Fallback-$env:GITHUB_RUN_NUMBER" }
+          default { '' }
+        }
+        $name = "VibeUsage-$version-Windows${suffix}-Setup.exe"
+        New-Item -ItemType Directory bundle | Out-Null
+        $dest = "bundle/$name"
+        if ($env:BUILD_SHELL -eq 'native') {
+          node native/installer/build.mjs --app out/app --out $dest --version $version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+        } else {
+          . ./scripts/windows-build-paths.ps1
+          $paths = Resolve-VibeBuildPaths -Workspace $pwd
+          $exe = Find-VibeInstaller $paths $version -ExternalTest:($kind -eq 'external-test')
+          Copy-Item -LiteralPath $exe.FullName -Destination $dest
+        }
+        if ($kind -notin 'release', 'external-test') {
+          $installerHash = (Get-FileHash $dest -Algorithm SHA256).Hash
+          "$name SHA-256: $installerHash" | Add-Content $env:GITHUB_STEP_SUMMARY
+        }
+        if ($env:REHEARSAL -eq 'true') {
+          $meta = @{ version = $version; release = $name; installerSha256 = $installerHash }
+          if ($env:BUILD_SHELL -eq 'native') {
+            $meta.exeSha256 = (Get-FileHash 'out/app/vibe-usage-app.exe').Hash
+            $meta.ffiSha256 = (Get-FileHash 'out/app/vibe_ffi.dll' -Algorithm SHA256).Hash
+            $meta.files = @(Get-ChildItem out/app -File -Recurse | ForEach-Object { [IO.Path]::GetRelativePath("$pwd/out/app", $_.FullName) })
+          } else {
+            $meta.exeSha256 = Get-VibePackagedAppHash $dest
+          }
+          $meta | ConvertTo-Json | Set-Content bundle/expected.json
+        }
+        if ($kind -in 'release', 'external-test') {
+          node scripts/generate-updater-manifest.mjs $dest --version $version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($kind -eq 'external-test') { Move-Item bundle/latest.json latest.json }
+        }

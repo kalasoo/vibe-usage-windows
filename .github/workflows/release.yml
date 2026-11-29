@@ -6,129 +6,114 @@ on:
   workflow_dispatch:
     inputs:
       kind:
-        description: >-
-          external-test: the separate "Vibe Usage Test" app, never updates.
-          release-candidate: same identity as the released app, for upgrade
-          testing; Actions artifact only, no latest.json.
+        description: Tauri external test or candidate, native candidate, Tauri fallback, or the full upgrade rehearsal
         type: choice
-        options: [external-test, release-candidate]
+        options: [external-test, release-candidate, native-candidate, fallback, rehearsal]
         default: external-test
+      version:
+        description: X.Y.Z candidate version (required for fallback). For rehearsal this is the starting native version.
+        type: string
 
 permissions:
-  actions: read
-  contents: write
+  contents: read
 
 jobs:
-  build-windows:
-    runs-on: windows-2022
-    env:
-      # Only a pushed v* tag builds a release. A manual run always builds a
-      # test kind and never touches the GitHub Release, even on a tag ref.
-      VIBE_USAGE_BUILD_KIND: ${{ github.event_name == 'workflow_dispatch' && inputs.kind || 'release' }}
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 10
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.88.0
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target"
-
-      - name: Install frontend deps
-        run: pnpm install --frozen-lockfile
-
-      - name: Version consistency
-        run: node scripts/check-version.mjs
-
-      # The app no longer bundles the CLI: `cli-bootstrap.mjs` resolves
-      # `@vibe-cafe/vibe-usage@latest` in the user's machine and runs it with the
-      # bundled Node. It is the only path from this build to the CLI, so a build
-      # whose launcher cannot resolve and execute latest is broken for every
-      # user — this exercises that path for real (registry + integrity + run)
-      # instead of comparing a checked-in snapshot.
-      - name: CLI launcher resolves and runs latest
-        run: node src-tauri/resources/cli-bootstrap.mjs --version
-
-      - name: Bundle Node runtime
-        run: node scripts/fetch-node.mjs
-
-      - name: Tests
-        run: |
-          pnpm test
-          cargo test --workspace
-
-      # Releases are not code-signed for now. The SignPath account signed with a
-      # self-signed certificate that Windows never trusted (SmartScreen treats it
-      # the same as no signature), and its free yearly artifact-size quota ran
-      # out during the v0.7.11 release. The app's own updater checks the
-      # installer's SHA-256 from latest.json, not the Authenticode signature.
-      # build-tauri-windows.ps1 still signs through SignPath when
-      # SIGNPATH_API_TOKEN is passed, so re-enabling is a one-line change once
-      # there is a certificate Windows trusts.
-      - name: Build NSIS installer
-        shell: pwsh
+      - run: node --test scripts/test-windows-release.mjs
+      - id: plan
         env:
-          VIBE_USAGE_APP_COMMIT: ${{ github.sha }}
-          VIBE_USAGE_APP_BUILD: ${{ github.run_number }}
-          TAURI_FEATURES: ${{ env.VIBE_USAGE_BUILD_KIND == 'external-test' && 'external-test-diagnostics' || '' }}
-        run: ./scripts/build-tauri-windows.ps1
-
-      - name: Collect artifacts
-        id: artifacts
-        shell: pwsh
+          CHANNEL: ${{ vars.WINDOWS_RELEASE_SHELL }}
+          KIND: ${{ inputs.kind }}
+          VERSION: ${{ inputs.version }}
         run: |
-          $version = (Get-Content package.json | ConvertFrom-Json).version
-          $installer = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*$version*setup.exe" |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
+          builds=$(node scripts/windows-release-plan.mjs "$GITHUB_EVENT_NAME" "$GITHUB_REF_NAME" "$CHANNEL" "$KIND" "$VERSION" "$GITHUB_RUN_NUMBER")
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
 
-          if (-not $installer) {
-            throw "NSIS installer not found."
-          }
-
-          if ($env:VIBE_USAGE_BUILD_KIND -eq "release-candidate") {
-            # A candidate carries the released app's identity, so its name says
-            # what it is, and it gets no update manifest that could point users at it.
-            $dest = "VibeUsage-$version-Windows-Candidate-$($env:GITHUB_RUN_NUMBER)-Setup.exe"
-            Copy-Item $installer.FullName $dest -Force
-          } else {
-            $dest = "VibeUsage-$version-Windows-Setup.exe"
-            Copy-Item $installer.FullName $dest -Force
-            node scripts/generate-updater-manifest.mjs $dest
-          }
-          "installer=$dest" >> $env:GITHUB_OUTPUT
-
-      - name: Upload to Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
+  build-windows:
+    if: github.event_name == 'workflow_dispatch'
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+    runs-on: ${{ matrix.shell == 'native' && 'windows-2025' || 'windows-2022' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-installer
         with:
-          files: |
-            ${{ steps.artifacts.outputs.installer }}
-            latest.json
-
-      # Installer and updater manifest are separate artifacts so testers
-      # download a zip containing exactly one obvious .exe.
-      - name: Upload installer artifact
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v7
+          shell: ${{ matrix.shell }}
+          version: ${{ matrix.version }}
+          kind: ${{ matrix.kind }}
+          rehearsal: ${{ inputs.kind == 'rehearsal' }}
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.VIBE_USAGE_BUILD_KIND == 'release-candidate' && format('windows-installer-candidate-{0}', github.run_number) || 'windows-installer-external-test' }}
-          path: ${{ steps.artifacts.outputs.installer }}
-
-      - name: Upload updater manifest artifact
-        if: github.event_name == 'workflow_dispatch' && env.VIBE_USAGE_BUILD_KIND == 'external-test'
-        uses: actions/upload-artifact@v7
+          name: ${{ matrix.artifact }}
+          path: bundle/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: matrix.kind == 'external-test'
         with:
           name: updater-manifest
           path: latest.json
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: plan
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+    runs-on: ${{ matrix.shell == 'native' && 'windows-2025' || 'windows-2022' }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-installer
+        with:
+          shell: ${{ matrix.shell }}
+          version: ${{ matrix.version }}
+          kind: ${{ matrix.kind }}
+      - uses: softprops/action-gh-release@v3
+        with:
+          make_latest: 'true'
+          fail_on_unmatched_files: true
+          files: |
+            bundle/VibeUsage-*-Windows-Setup.exe
+            bundle/latest.json
+
+  rehearsal:
+    if: github.event_name == 'workflow_dispatch' && inputs.kind == 'rehearsal'
+    needs: build-windows
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [slow-0.7.10, slow-0.7.11, fallback-in-app, fallback-manual]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rehearse-*
+          path: C:\vu\packages
+      - shell: pwsh
+        # Leave time to upload progress.log even if a Windows operation stalls.
+        # 0.7.10 needs two transfers (~600 + 620 s), 0.7.11 one (~620 s).
+        timeout-minutes: ${{ matrix.scenario == 'slow-0.7.10' && 34 || matrix.scenario == 'slow-0.7.11' && 22 || 12 }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: ./native/installer/ci/scenarios.ps1 -Scenario $env:SCENARIO -Installers C:\vu\packages\rehearse-native -OutDir C:\vu\out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rehearsal-${{ matrix.scenario }}
+          path: C:\vu\out
+          retention-days: 14

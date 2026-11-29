@@ -18,7 +18,12 @@ param(
     [Parameter(Mandatory = $true)][string]$OutDir
 )
 
+$rehearsal = $Scenario -in 'slow-0.7.10', 'slow-0.7.11', 'fallback-in-app', 'fallback-manual'
+if ($rehearsal -and $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Run the upgrade rehearsal on a disposable GitHub-hosted Windows runner.'
+}
 . "$PSScriptRoot/../../ci/common.ps1"
+. "$PSScriptRoot/timed-command.ps1"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 if (-not ('VuInst' -as [type])) {
@@ -113,7 +118,7 @@ $Expected = Get-Content (Join-Path $Installers 'expected.json') -Raw | ConvertFr
 $Version = $Expected.version
 $NextVersion = $Expected.nextVersion
 $Setup = Join-Path $Installers $Expected.release
-$TestSetup = Join-Path $Installers $Expected.externalTest
+$TestSetup = if ($Expected.externalTest) { Join-Path $Installers $Expected.externalTest }
 $NextSetup = Join-Path $Installers 'ci-next-version.exe'
 $ExitAfterUnpack = Join-Path $Installers 'ci-exit-after-unpack.exe'
 $ExitAfterMoves = Join-Path $Installers 'ci-exit-after-moves.exe'
@@ -299,6 +304,7 @@ function Invoke-Setup([string]$Exe, [string]$Arguments = '', [string]$Product = 
     $logPath = $Logs[$Product]
     if ($TempDir) { $logPath = Join-Path $TempDir (Split-Path $logPath -Leaf) }
     $mark = Get-FileMark $logPath
+    Write-Host "Waiting up to $TimeoutSec s for setup $Exe [$Arguments] to exit"
     $t = Get-Date
     $p = Start-Setup $Exe $Arguments $TempDir
     if (-not $p.WaitForExit($TimeoutSec * 1000)) {
@@ -482,15 +488,17 @@ function Assert-Uninstalled([string]$Label, [string]$Product, [string[]]$Log) {
 function Install-Tauri([string]$V) {
     $dir = "C:\vu\baseline\$V"
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    gh release download "v$V" -R $env:GITHUB_REPOSITORY -p "VibeUsage-$V-Windows-Setup.exe" -p 'latest.json' -D $dir --clobber
+    Write-Host "Downloading baseline v$V and latest.json (120 s)"
+    Invoke-TimedCommand gh @('release', 'download', "v$V", '-R', $env:GITHUB_REPOSITORY, '-p',
+        "VibeUsage-$V-Windows-Setup.exe", '-p', 'latest.json', '-D', $dir, '--clobber') 120 "v$V baseline download"
     $exe = Join-Path $dir "VibeUsage-$V-Windows-Setup.exe"
     $want = (Get-Content (Join-Path $dir 'latest.json') -Raw | ConvertFrom-Json).sha256
     $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-    if ($want -and $sha -ne $want) { throw "v$V installer sha256 $sha does not match latest.json $want" }
-    $p = Start-Process $exe -ArgumentList '/S' -PassThru -Wait
+    if ($sha -ne $want) { throw "v$V installer sha256 $sha does not match latest.json $want" }
+    $r = Invoke-Setup $exe '/S'
     $reg = Get-ItemProperty "$UninstRoot\Vibe Usage" -ErrorAction SilentlyContinue
     $script:TauriExeHash = (Get-FileHash $RelExe -Algorithm SHA256).Hash
-    Add-Result "基线：Tauri $V 正式安装包（sha256 与 latest.json 一致）静默安装，退出码 $($p.ExitCode)，登记 $($reg.DisplayVersion)，文件 $((Get-RelFiles $Rel) -join ', ')" ($p.ExitCode -eq 0 -and $reg.DisplayVersion -eq $V)
+    Add-Result "基线：Tauri $V 正式安装包（sha256 与 latest.json 一致）静默安装，退出码 $($r.Code)，登记 $($reg.DisplayVersion)，文件 $((Get-RelFiles $Rel) -join ', ')" ($r.Code -eq 0 -and $reg.DisplayVersion -eq $V)
 }
 
 # A small NTFS volume mounted under C:\vu: TEMP and staging even share a
@@ -534,6 +542,9 @@ Block-Outbound
 
 try {
 switch ($Scenario) {
+    { $rehearsal } {
+        . "$PSScriptRoot/rehearse-update.ps1"
+    }
     'tauri-app-update' {
         # 0.7.6+ Tauri updaters: /P /UPDATE /R. Worst case: the app is still running.
         Install-Tauri '0.7.10'

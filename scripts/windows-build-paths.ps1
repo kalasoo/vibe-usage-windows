@@ -64,3 +64,15 @@ function Find-VibeInstaller {
   }
   return $installer
 }
+
+# Tauri restores the unpatched build-tree binary after makensis finishes.
+function Get-VibePackagedAppHash([string]$Installer) {
+  $dir = Join-Path ([IO.Path]::GetTempPath()) ('vbu-nsis-' + [guid]::NewGuid())
+  try {
+    7z e "-o$dir" $Installer vibe-usage-app.exe | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not extract vibe-usage-app.exe from $Installer (7z exit $LASTEXITCODE)" }
+    return (Get-FileHash -LiteralPath (Join-Path $dir 'vibe-usage-app.exe') -Algorithm SHA256 -ErrorAction Stop).Hash
+  } finally {
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+  }
+}

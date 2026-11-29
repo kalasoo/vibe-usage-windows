@@ -1,3 +1,4 @@
+param([string]$CandidateVersion)
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'windows-build-paths.ps1')
 . (Join-Path $PSScriptRoot 'windows-build-tools.ps1')
@@ -91,13 +92,29 @@ if ($useSignPath) {
 }
 
 try {
+  if ($CandidateVersion) {
+    if ($CandidateVersion -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -or
+        $env:VIBE_USAGE_BUILD_KIND -notin 'release-candidate', 'fallback') {
+      throw 'Version overrides require an X.Y.Z candidate or fallback build.'
+    }
+    $overlay = @{ version = $CandidateVersion }
+    if ($env:VIBE_USAGE_BUILD_KIND -eq 'fallback') {
+      $overlay.bundle = @{ windows = @{ nsis = @{ installerHooks = 'windows/fallback-hooks.nsh' } } }
+    }
+    $config = Join-Path ([IO.Path]::GetTempPath()) "tauri-candidate-$PID.json"
+    $tempFiles += $config
+    $overlay | ConvertTo-Json -Depth 5 | Set-Content $config -Encoding utf8
+    $buildArgs += @('--config', $config)
+  } elseif ($env:VIBE_USAGE_BUILD_KIND -eq 'fallback') {
+    throw 'The fallback requires a candidate version newer than the installed native version.'
+  }
   Invoke-VibeRustPathRemapping -Workspace $buildPaths.Workspace -Build { & pnpm @buildArgs }
   if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
   }
 
   if ($signingEnabled) {
-    $version = (Get-Content package.json | ConvertFrom-Json).version
+    $version = if ($CandidateVersion) { $CandidateVersion } else { (Get-Content package.json | ConvertFrom-Json).version }
     $installer = Find-VibeInstaller -BuildPaths $buildPaths -Version $version -ExternalTest:($env:VIBE_USAGE_BUILD_KIND -eq 'external-test')
 
     $artifactsToVerify = if ($useSignPath) {

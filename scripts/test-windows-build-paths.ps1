@@ -44,6 +44,17 @@ try {
   Set-Content -LiteralPath (Join-Path $pnpmBin 'pnpm.cmd') -Value '@rem fixture'
   Assert-PathTest ((Resolve-VibePnpmBin -PnpmEntry $pnpmEntry) -eq $pnpmBin) 'isolated pnpm entry recovers its existing shim directory'
 
+  # Tauri patches the executable for NSIS, then restores the build-tree copy.
+  Push-Location $testRoot
+  try {
+    Set-Content vibe-usage-app.exe 'synthetic packaged bytes'
+    $packagedHash = (Get-FileHash vibe-usage-app.exe).Hash
+    7z a -t7z 'candidate setup.exe' vibe-usage-app.exe | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create synthetic candidate' }
+    Set-Content vibe-usage-app.exe 'synthetic restored bytes'
+    Assert-PathTest ((Get-VibePackagedAppHash 'candidate setup.exe') -eq $packagedHash) 'fallback metadata identifies the packaged executable'
+  } finally { Pop-Location }
+
   # Exercise both wrappers, including locating/copying and verifying artifacts
   # outside workspace/target. Never invoke the actual compiler or signing tool.
   $fixtureScripts = Join-Path $longWorkspace 'scripts'
@@ -60,6 +71,12 @@ try {
   }
   function pnpm {
     if ($args[0] -eq 'tauri') {
+      if ($testState.CheckOverlay) {
+        $index = [Array]::IndexOf($args, '--config')
+        $testState.Overlay = if ($index -ge 0) {
+          Get-Content -LiteralPath $args[$index + 1] -Raw | ConvertFrom-Json
+        }
+      }
       Assert-PathTest ((Get-Location).Path -eq $longWorkspace) 'Vite runs from the original source directory'
       $paths = Resolve-VibeBuildPaths -Workspace $longWorkspace
       New-Item -ItemType Directory -Path $paths.InstallerDirectory -Force | Out-Null
@@ -92,6 +109,25 @@ try {
     Assert-PathTest ($copied.Trim() -eq 'test installer') 'release copies the external installer from the actual target'
     Assert-PathTest ($testState.VerifiedArtifacts[-2] -eq (Join-Path (Join-Path $expected 'release') 'vibe-usage-app.exe')) 'signing verifies the relocated application'
   }
+  $env:CARGO_TARGET_DIR = $null
+  $env:WINDOWS_CODESIGN_CERT_THUMBPRINT = $null
+  $testState.CheckOverlay = $true
+  foreach ($kind in 'fallback', 'release-candidate', 'release') {
+    $env:VIBE_USAGE_BUILD_KIND = $kind
+    $parameters = if ($kind -eq 'release') { @{} } else { @{ CandidateVersion = '1.2.3' } }
+    & (Join-Path $fixtureScripts 'build-tauri-windows.ps1') @parameters
+    $config = $testState.Overlay
+    if ($kind -eq 'release') {
+      Assert-PathTest ($null -eq $config) 'ordinary Tauri releases get no version or hook overlay'
+    } else {
+      Assert-PathTest ($config.version -eq '1.2.3') "$kind uses the requested version at build time"
+      $hook = $config.bundle.windows.nsis.installerHooks
+      Assert-PathTest (($kind -eq 'fallback' -and $hook -eq 'windows/fallback-hooks.nsh') -or
+        ($kind -eq 'release-candidate' -and -not $hook)) 'only the fallback loads native manifest cleanup'
+    }
+  }
+  # The Tauri wrapper leaves its chosen target in the process. Start the
+  # Cargo no-override case with the caller state it is expected to restore.
   $env:CARGO_TARGET_DIR = $null
   $testState.CargoExit = 101
   & (Join-Path $fixtureScripts 'cargo-windows.ps1') test --workspace --features external-test-diagnostics

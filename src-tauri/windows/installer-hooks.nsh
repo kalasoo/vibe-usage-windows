@@ -78,10 +78,14 @@ FunctionEnd
 ; overwrites in place, so remove that obsolete payload here, only when both of
 ; its entry files show it is ours.
 !macro NSIS_HOOK_POSTINSTALL
-  ${If} ${FileExists} "$INSTDIR\cli\bin\vibe-usage.js"
-  ${AndIf} ${FileExists} "$INSTDIR\cli\package.json"
-    RMDir /r "$INSTDIR\cli"
-  ${EndIf}
+  !ifdef VU_NATIVE_FALLBACK
+    Call VuCleanNativeInstall
+  !else
+    ${If} ${FileExists} "$INSTDIR\cli\bin\vibe-usage.js"
+    ${AndIf} ${FileExists} "$INSTDIR\cli\package.json"
+      RMDir /r "$INSTDIR\cli"
+    ${EndIf}
+  !endif
 !macroend
 
 ; Retry only the known bundled runtime after normal Tauri uninstall. Never
