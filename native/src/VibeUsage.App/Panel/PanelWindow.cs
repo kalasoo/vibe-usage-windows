@@ -1,13 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Numerics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using VibeUsage.App.Shell;
@@ -106,6 +104,7 @@ internal sealed partial class PanelWindow : Window
         root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => DismissRemainder(e.GetCurrentPoint(root).Position)), true);
         Content = root;
 
+        root.PreviewKeyDown += (_, _) => SetFocusVisuals(true);
         root.KeyDown += OnKeyDown;
         root.Loaded += (_, _) => ShellLog.Write("panel content loaded");
         foreach (var part in new FrameworkElement[] { cards, rowHost, footerHost, headerHost })
@@ -144,7 +143,7 @@ internal sealed partial class PanelWindow : Window
         Win32.SetDwmInt(Hwnd, Win32.DWMWA_BORDER_COLOR, Theme.BorderColorRef);
 
         ApplyUsageScene();
-        model.Changed += Render;
+        model.PanelChanged += Render;
         Render();
     }
 
@@ -167,6 +166,13 @@ internal sealed partial class PanelWindow : Window
         root.Measure(new Windows.Foundation.Size(WidthDip, double.PositiveInfinity));
         return Math.Ceiling(root.DesiredSize.Height);
     }
+
+    // Render creates a new header and two main cards. Their hosts keep the
+    // previous open's size, so check the current children after arrangement.
+    // Even a usage-only refresh replaces the second card, so it identifies
+    // the version of the tree that passed this layout check.
+    public UIElement? ArrangedOpeningCard => headerHost.Children[0].ActualSize.Y > 0
+        && cards.Children[0].ActualSize.Y > 0 && cards.Children[1].ActualSize.Y > 0 ? cards.Children[1] : null;
 
     /// <summary>
     /// Called on every real open, after the model reset the navigation. The
@@ -247,45 +253,6 @@ internal sealed partial class PanelWindow : Window
         clock.Start();
     }
 
-    /// <summary>Windows 11 flyouts slide in from the taskbar and fade up; nothing moves when the system turns animations off.</summary>
-    public void PlayEntrance(TaskbarEdge edge)
-    {
-        try
-        {
-            var visual = ElementCompositionPreview.GetElementVisual(root);
-            if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
-            {
-                visual.Opacity = 1;
-                return;
-            }
-            ElementCompositionPreview.SetIsTranslationEnabled(root, true);
-            var compositor = visual.Compositor;
-            const float distance = 28f;
-            var from = edge switch
-            {
-                TaskbarEdge.Top => new Vector3(0, -distance, 0),
-                TaskbarEdge.Left => new Vector3(-distance, 0, 0),
-                TaskbarEdge.Right => new Vector3(distance, 0, 0),
-                _ => new Vector3(0, distance, 0),
-            };
-            var decelerate = compositor.CreateCubicBezierEasingFunction(new Vector2(0.1f, 0.9f), new Vector2(0.2f, 1f));
-            var slide = compositor.CreateVector3KeyFrameAnimation();
-            slide.InsertKeyFrame(0f, from);
-            slide.InsertKeyFrame(1f, Vector3.Zero, decelerate);
-            slide.Duration = TimeSpan.FromMilliseconds(300);
-            var fade = compositor.CreateScalarKeyFrameAnimation();
-            fade.InsertKeyFrame(0f, 0f);
-            fade.InsertKeyFrame(1f, 1f, compositor.CreateLinearEasingFunction());
-            fade.Duration = TimeSpan.FromMilliseconds(167);
-            visual.StartAnimation("Translation", slide);
-            visual.StartAnimation("Opacity", fade);
-        }
-        catch (Exception ex)
-        {
-            ShellLog.Write("entrance animation failed: " + ex.Message);
-        }
-    }
-
     /// <summary>
     /// The panel was activated (keyboard open, a start of the exe): put the
     /// keyboard on the first control so Tab and Esc work; the focus ring only
@@ -297,7 +264,7 @@ internal sealed partial class PanelWindow : Window
         {
             string? key = focusables.ContainsKey("overview") ? "overview" : focusables.ContainsKey("web") ? "web" : null;
             if (key == null) return;
-            bool ok = focusables[key].Focus(ring ? FocusState.Keyboard : FocusState.Programmatic);
+            bool ok = focusables[key].Focus(ring ? FocusState.Keyboard : FocusState.Pointer);
             ShellLog.Write($"focus {key} ring={ring} ok={ok}");
         });
     }

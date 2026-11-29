@@ -4,7 +4,7 @@ C 签名见 [vibe_ffi.h](vibe_ffi.h)。Windows x64 加载 `vibe_ffi.dll`，macOS
 
 ## 调用和内存
 
-1. 每个应用进程初始化一个后端。传入接口版本、回调和包含 `roamingConfig`、`localData`、`resources`（三个绝对路径）、`version`、`autostart` 的 JSON。版本不符会在启动任何服务前返回 `versionMismatch`。正式版和外测版在编译期区分，外测启用 `external-test-diagnostics`。
+1. 每个应用进程初始化一个后端。传入接口版本、回调和包含 `roamingConfig`、`localData`、`resources`（三个绝对路径）、`version`、`autostart` 的 JSON。可选的 `appBuild`、`appCommit` 标识宿主的构建号和提交号。诊断日志使用宿主的 `version`，缺少的构建号或提交号记为 `unknown`。版本不符会在启动任何服务前返回 `versionMismatch`。正式版和外测版在编译期区分，外测启用 `external-test-diagnostics`。
 2. 宿主为每次调用分配大于零、递增的 64 位请求号，在提交前登记接收者。多个提交线程应共用同一把提交锁。接受时立即返回同一请求号和空错误指针。拒绝时返回零和错误字符串，宿主直接处理。每个已接受请求恰好收到一个结果，任务可以交错完成。JSON 不合法、未知命令和任务 panic 都通过该请求的结果返回。
 3. 输入字符串由宿主分配，调用期间有效。Rust 为每个非空的同步错误和每个回调信封分配独立的 UTF-8 C 字符串。宿主复制或解码后，在 finally 中将原指针交给 `vibe_free` 一次。结果中字符串可以包含 JSON 转义的 NUL；`vibe_free(NULL)` 可直接调用。
 4. 回调在后台线程运行，初始化返回前也可能收到事件。回调只复制消息、归还字符串并投递到宿主队列。宿主保持回调有效直至关闭返回。进入其他 DLL 操作前应退出回调栈，尤其是收到 `request-exit` 时应投递退出动作。
@@ -38,6 +38,8 @@ C 签名见 [vibe_ffi.h](vibe_ffi.h)。Windows x64 加载 `vibe_ffi.dll`，macOS
 ## 状态订阅
 
 `panel_opened` 和 `select_period` 带 `query` 和生效的 `filters`（`sources`、`hostnames` 字符串数组）。旧宿主省略打开命令的筛选时使用空筛选。`select_period` 返回所选周期的用量。`change_filters` 只按当前周期更新活跃时长。`activity-updated` 携带同样的周期和筛选，以及包含 `series` 的服务端时长结果；`data: null` 表示读取失败。面板打开或切换条件时可直接收到缓存结果。同条件的在途请求由后端合并。
+
+外壳可在 `panel_opened` 传入本地 `context`。后台预取完成后，`shortcut-ready` 在进程内交付同一 `context` 和一份 `usage` 或 `activity` 快照。外壳按账号、时区和日期核对归属，提前准备显示数据。用量数据和时长快照的 `desktopReadId` 由后端按读取结果分配。选择周期时可传 `knownReadId`，用量版本相同就返回 `null`，新版本继续返回完整用量。省略该参数时成功结果始终包含用量。时长按周期、工具和终端独立交付。
 
 C# 外壳共用一个 `IBackend`。创建 `NativeBackend` 时传入界面线程的 `SynchronizationContext`，或在已有该上下文的界面线程创建。结果以 Task 返回，事件在同一队列上按顺序转交。窗口关闭时释放它的订阅，应用退出时释放后端。`NativeBackend.Dispose()` 遇到原生关闭错误时将结果保存在 `CloseError`，成功时该属性为 null。`shutdown` 表示子进程退出未能确认，重复释放可以安全返回。
 

@@ -81,8 +81,19 @@ internal sealed partial class PanelWindow
 
     private void SelectPeriod(UsageRange range)
     {
-        CloseMenu();
+        var watch = options.RectFile == null ? null : System.Diagnostics.Stopwatch.StartNew();
+        CloseMenu(redraw: model.Panel.Range == range);
         model.SelectPeriod(range);
+        if (watch == null) return;
+        var state = model.Figures(model.Now).State;
+        bool activity = model.Activity().Report != null;
+        double drawn = watch.Elapsed.TotalMilliseconds;
+        CompositionTarget.Rendered += FirstFrame;
+        void FirstFrame(object? sender, RenderedEventArgs args)
+        {
+            CompositionTarget.Rendered -= FirstFrame;
+            ShellLog.Write($"period frame {range.Label} figures={state} activity={activity} drawMs={drawn:F1} renderedMs={watch.Elapsed.TotalMilliseconds:F1}");
+        }
     }
 
     /// <summary>A title-row chip: 20 DIP, 8 DIP padding; lit at 10 % with the primary colour, otherwise secondary and brightening under the pointer.</summary>
@@ -133,7 +144,7 @@ internal sealed partial class PanelWindow
         Render();
     }
 
-    private void CloseMenu()
+    private void CloseMenu(bool redraw = true)
     {
         if (!model.Panel.FilterMenuOpen && menuLayer.Children.Count == 0) return;
         model.Panel.FilterMenuOpen = false;
@@ -141,7 +152,7 @@ internal sealed partial class PanelWindow
         customDraft = null;
         dateText.Clear();
         menuLayer.Children.Clear();
-        Render();
+        if (redraw) Render(usageOnly: true);
     }
 
     /// <summary>Draws the open menu under the filter icon (right edges aligned), the submenu 4 DIP to its left, inside the panel.</summary>
@@ -383,8 +394,7 @@ internal sealed partial class PanelWindow
         var apply = Bare(pill, "date-apply", "应用", () =>
         {
             var (from, to) = customDraft ?? draft;
-            CloseMenu();
-            model.SelectPeriod(new UsageRange(from, to));
+            SelectPeriod(new UsageRange(from, to));
         });
         apply.HorizontalAlignment = HorizontalAlignment.Right;
         apply.Margin = new Thickness(0, 8, 0, 0);

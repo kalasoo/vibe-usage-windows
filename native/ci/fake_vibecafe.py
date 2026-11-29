@@ -20,11 +20,24 @@ args = parser.parse_args()
 log = Log(args.log)
 
 
-def usage():
+def usage(days):
     # Today only (the runner's clock is UTC, as the panel's "today" there), so the
     # panel's total is exactly $12.34 and 4.2M tokens whatever the hour.
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     midnight = now.replace(hour=0)
+    if days == '30':
+        count = 14400
+        buckets = []
+        for i in range(count):
+            tokens = 38_000_000_000 // count + (i < 38_000_000_000 % count)
+            cents = 1_561_900 // count + (i < 1_561_900 % count)
+            buckets.append({
+                'source': 'codex', 'model': f'model-{i % 5}', 'project': 'chain-test',
+                'hostname': f'host-{i % 22}', 'bucketStart': (now - timedelta(hours=i // 22)).isoformat(),
+                'inputTokens': tokens, 'outputTokens': 0, 'cachedInputTokens': 0,
+                'reasoningOutputTokens': 0, 'totalTokens': tokens, 'estimatedCost': cents / 100,
+            })
+        return {'buckets': buckets, 'hasAnyData': True}
     mix = [('claude-code', 'claude-opus-4-5', 0.45), ('codex', 'gpt-5.1-codex', 0.35), ('cursor', 'composer-1', 0.20)]
     buckets = []
     for hours_back, weight in ((2, 0.3), (1, 0.3), (0, 0.4)):
@@ -63,16 +76,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._record()
+        days = parse_qs(urlsplit(self.path).query).get('days', [None])[0]
         if urlsplit(self.path).path == '/api/usage':
             if args.fail_usage and os.path.exists(args.fail_usage):
                 self._send(500, {'error': 'internal'})
             else:
-                self._send(200, usage())
+                self._send(200, usage(days))
         elif urlsplit(self.path).path == '/api/usage/activity':
             start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-            self._send(200, {'activeSeconds': 2220, 'workSeconds': 4440, 'parallel': 2,
+            active = 7200 if days == '30' else 2220
+            self._send(200, {'activeSeconds': active, 'workSeconds': 2 * active, 'parallel': 2,
                              'firstBucketStart': start,
-                             'series': [{'periodStart': start, 'activeSeconds': 2220, 'workSeconds': 4440}]})
+                             'series': [{'periodStart': start, 'activeSeconds': active, 'workSeconds': 2 * active}]})
         else:
             self._send(404, {'error': 'not found'})
 

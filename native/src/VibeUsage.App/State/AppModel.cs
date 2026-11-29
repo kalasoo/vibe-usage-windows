@@ -34,6 +34,13 @@ internal sealed partial class AppModel : IDisposable
 
     /// <summary>Something the panel draws changed.</summary>
     public event Action? Changed;
+    public event Action<bool>? PanelChanged;
+
+    private void NotifyChanged(bool usageOnly = false)
+    {
+        PanelChanged?.Invoke(usageOnly);
+        Changed?.Invoke();
+    }
 
     /// <summary>The backend asked the host to quit (an update is being installed).</summary>
     public event Action? ExitRequested;
@@ -61,12 +68,14 @@ internal sealed partial class AppModel : IDisposable
         watches.Add(backend.Subscribe(e =>
         {
             if (e is BackendEvent.ExitRequested) ExitRequested?.Invoke();
-            if (e is BackendEvent.ActivityChanged activity) Set(() => ReceiveActivity(activity.Value));
+            if (e is BackendEvent.ShortcutReady shortcut) ReceiveShortcut(shortcut.Value);
+            if (e is BackendEvent.ActivityChanged activity && activity.Value.Query == SelectionQuery
+                && ReceiveActivity(activity.Value, Panel.Range)) NotifyChanged(usageOnly: true);
             // The reason can name the server; the log keeps only that a read failed.
             if (e is BackendEvent.UsageFailed failed)
             {
                 ShellLog.Write("usage: read failed");
-                Set(() => { waitingForStartupUsage = false; UsageReadFailed(failed.Value.Query); });
+                Set(() => { waitingForStartupUsage = false; UsageReadFailed(failed.Value.Query); }, usageOnly: true);
             }
         }));
         watches.Add(await backend.WatchQuotasAsync(q => Set(() => { Quotas = q; LogQuotas(q); })));
@@ -81,10 +90,10 @@ internal sealed partial class AppModel : IDisposable
             e => e is BackendEvent.SettingsChanged s ? (true, s.Value) : (false, null),
             s => Set(() => { Settings = s; UpdateActivityFilters(); })));
         watches.Add(await backend.WatchAsync(backend.CachedUsageAsync,
-            e => e is BackendEvent.UsageChanged u ? (true, u.Value) : (false, null), u => Set(() => { ReceiveUsage(u); LogUsage(u); })));
+            e => e is BackendEvent.UsageChanged u ? (true, u.Value) : (false, null), u => Set(() => { ReceiveUsage(u); LogUsage(u); }, usageOnly: true)));
         ApplyStatus(await backend.GetAppStatusAsync());
         ShellLog.Write($"status: linked={Status!.Configured}");
-        Changed?.Invoke();
+        NotifyChanged();
         ReadDetected();
         watches.Add(await backend.WatchUpdatesAsync(u => Set(() => ReceiveOffer(u))));
     }
@@ -130,11 +139,11 @@ internal sealed partial class AppModel : IDisposable
         if (snapshot != null) ShellLog.Write($"usage: {snapshot.Data.Buckets.Length} buckets ({snapshot.Query.GetType().Name})");
     }
 
-    private void Set(Action change)
+    private void Set(Action change, bool usageOnly = false)
     {
         if (disposed) return;
         change();
-        Changed?.Invoke();
+        NotifyChanged(usageOnly);
     }
 
     // -- what the panel draws ---------------------------------------------------------------
@@ -182,14 +191,14 @@ internal sealed partial class AppModel : IDisposable
     {
         Panel.SelectedSubscription = provider;
         UpdateActivityFilters();
-        Changed?.Invoke();
+        NotifyChanged();
     }
 
     public void ToggleDetails()
     {
         Panel.DetailsExpanded = !Panel.DetailsExpanded;
         ShellLog.Write($"details {(Panel.DetailsExpanded ? "expanded" : "collapsed")}");
-        Changed?.Invoke();
+        NotifyChanged();
     }
 
     /// <summary>A quota read is in flight (any subscription, or the start-up wait): 「刷新额度」 and 「重试」 wait.</summary>
@@ -246,7 +255,7 @@ internal sealed partial class AppModel : IDisposable
     public async Task ReloadStatusAsync()
     {
         await RefreshAccountAsync();
-        Changed?.Invoke();
+        NotifyChanged();
     }
 
     /// <summary>「重新检测」 in Settings found the products again: the panel's 「未检测到安装」 follows.</summary>

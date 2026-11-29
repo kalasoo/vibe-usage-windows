@@ -258,6 +258,8 @@ mod tests {
                 resources: dir.into(),
                 local_data: dir.into(),
                 version: "1.0".into(),
+                app_build: None,
+                app_commit: None,
                 autostart: true,
             },
             Arc::new(Host),

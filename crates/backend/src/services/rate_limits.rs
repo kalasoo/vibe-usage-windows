@@ -139,7 +139,7 @@ async fn read_selected(
             return cached_rate_limits(app).snapshots;
         }
     }
-    test_diagnostics::record_refresh_started(&app.options().local_data, selected.clone());
+    test_diagnostics::record_refresh_started(app.options(), selected.clone());
     let due: Vec<_> = selected
         .into_iter()
         .filter(|p| needs_refresh(app, *p, force))
@@ -179,7 +179,7 @@ async fn read_selected(
         .iter()
         .filter(|row| scope.is_none_or(|p| p == row.provider))
     {
-        test_diagnostics::record_result(&app.options().local_data, snapshot);
+        test_diagnostics::record_result(app.options(), snapshot);
     }
     result
 }
@@ -237,7 +237,7 @@ pub(crate) async fn read_due(
             Err(error) => {
                 log::debug!("CLI quota unavailable: {error}");
                 test_diagnostics::record_failure(
-                    &app.options().local_data,
+                    app.options(),
                     cli_providers.clone(),
                     error.diagnostic_code(),
                 );

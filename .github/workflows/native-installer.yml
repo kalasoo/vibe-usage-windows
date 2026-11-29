@@ -73,7 +73,7 @@ jobs:
         run: |
           ./scripts/cargo-windows.ps1 build --locked --release -p vibe-ffi --features external-test-diagnostics
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:NativeBuildKind=external-test "-p:VibeFfiDll=$env:CARGO_TARGET_DIR\release\vibe_ffi.dll" --artifacts-path out/build-external-test -o out/app-external-test
+          dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 "-p:VibeAppBuild=${{ github.run_number }}" "-p:VibeAppCommit=${{ github.event.pull_request.head.sha || github.sha }}" -p:NativeBuildKind=external-test "-p:VibeFfiDll=$env:CARGO_TARGET_DIR\release\vibe_ffi.dll" --artifacts-path out/build-external-test -o out/app-external-test
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Installers
         shell: pwsh
@@ -119,6 +119,7 @@ jobs:
           Write-Host ("all built in {0:N0} s" -f ((Get-Date) - $t).TotalSeconds)
           $sha = { param($p) (Get-FileHash $p -Algorithm SHA256).Hash }
           [ordered]@{
+            appBuild = "${{ github.run_number }}"; appCommit = "${{ github.event.pull_request.head.sha || github.sha }}"
             version = $version; nextVersion = $next; release = $release; externalTest = $test
             exeSha256 = & $sha 'out/app/vibe-usage-app.exe'; ffiSha256 = & $sha 'out/app/vibe_ffi.dll'; files = $files
             testExeSha256 = & $sha 'out/app-external-test/vibe-usage-app.exe'; testFfiSha256 = & $sha 'out/app-external-test/vibe_ffi.dll'

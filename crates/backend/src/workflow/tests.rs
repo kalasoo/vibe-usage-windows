@@ -148,7 +148,10 @@ struct TestHost {
 }
 impl Host for TestHost {
     fn event(&self, name: &str, value: Value) {
-        if matches!(name, "usage-updated" | "usage-error" | "activity-updated") {
+        if matches!(
+            name,
+            "usage-updated" | "usage-error" | "activity-updated" | "shortcut-ready"
+        ) {
             self.dashboard_events
                 .lock()
                 .unwrap()
@@ -195,6 +198,8 @@ impl Fixture {
             local_data: dir.path().join("local"),
             resources: dir.path().join("resources"),
             version: "1.0".into(),
+            app_build: None,
+            app_commit: None,
             autostart,
         };
         let net = Arc::new(Fake::default());
@@ -268,6 +273,55 @@ fn usage_error_matches_the_host_fixture() {
         error: "未配置".into(),
     };
     assert_eq!(serde_json::to_value(failure).unwrap(), sample["payload"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn prefetched_shortcut_is_delivered_before_selection_and_only_new_usage_crosses_again() {
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    f.net.take();
+    f.app
+        .panel_opened_for_host(today(), Default::default(), Some(42));
+    settle().await;
+    assert_eq!(f.net.take().len(), 8);
+    let thirty = UsageQuery::Days { days: 30 };
+    let id = {
+        let events = f.host.dashboard_events.lock().unwrap();
+        let shortcuts: Vec<_> = events
+            .iter()
+            .filter(|(name, _)| name == "shortcut-ready")
+            .collect();
+        assert_eq!(shortcuts.len(), 8);
+        assert!(shortcuts.iter().all(|(_, e)| e["context"] == 42));
+        let q = serde_json::to_value(&thirty).unwrap();
+        assert!(shortcuts.iter().any(|(_, e)| e["activity"]["query"] == q));
+        shortcuts
+            .iter()
+            .find(|(_, e)| e["usage"]["query"] == q)
+            .unwrap()
+            .1["usage"]["data"]["desktopReadId"]
+            .as_u64()
+            .unwrap()
+    };
+    f.host.dashboard_events.lock().unwrap().clear();
+    let select = || {
+        f.app
+            .select_period_for_host(thirty.clone(), Default::default(), Some(id))
+    };
+    assert_eq!(select().await.unwrap(), Value::Null);
+    assert!(f.net.take().is_empty());
+    assert!(!f
+        .host
+        .dashboard_events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(name, _)| name == "usage-updated"));
+
+    f.advance(61).await;
+    let updated = select().await.unwrap();
+    assert!(updated["desktopReadId"].as_u64().unwrap() > id);
+    assert_eq!(f.net.take().len(), 2);
 }
 
 #[tokio::test(start_paused = true)]

@@ -14,8 +14,8 @@ using VibeUsage.Display;
 namespace VibeUsage.App.Panel;
 
 /// <summary>
-/// What the panel draws, rebuilt from <see cref="State.AppModel"/> on every
-/// change. The container is final: header (Mac <c>ModernHeaderBar</c>), the
+/// What the panel draws from <see cref="State.AppModel"/>. Period, filter and
+/// activity changes update the usage cards. The header (Mac <c>ModernHeaderBar</c>), the
 /// 概览 row (<c>ModernSubscriptionRow</c>), the scrolling cards, the footer
 /// (<c>ModernFooterBar</c>), sizes and type from the Mac theme. The 订阅配额
 /// card is <c>QuotaCard.cs</c> (#95); 近期消耗 is <c>RecentUsage.cs</c> with
@@ -28,11 +28,14 @@ namespace VibeUsage.App.Panel;
 internal sealed partial class PanelWindow
 {
     private readonly Dictionary<string, Control> focusables = [];
+    private readonly HashSet<string> usageFocusKeys = [];
+    private bool buildingFixedControls;
     private string? focusKey;
     private bool focusByKeyboard;
+    private bool showFocusVisuals;
     private string? lastSyncKind;
 
-    private void Render()
+    private void Render(bool usageOnly = false)
     {
         if (drag?.Active == true)
         {
@@ -41,18 +44,37 @@ internal sealed partial class PanelWindow
             return;
         }
         var now = model.Now;
-        focusables.Clear();
+        // Removing the focused control can move focus to the new header.
+        // Restore the user's target from before the tree was replaced.
+        var previousKey = focusKey;
+        bool previousKeyboard = focusByKeyboard;
+        if (usageOnly)
+        {
+            if (previousKey == null || !usageFocusKeys.Contains(previousKey)) previousKey = null;
+            foreach (var key in usageFocusKeys) focusables.Remove(key);
+        }
+        else focusables.Clear();
+        usageFocusKeys.Clear();
         HideUsageFloat();
         remainderRows.Clear();
         filterButton = null;
-        var quota = model.QuotaDisplay(now);
-        headerHost.Children.Clear();
-        headerHost.Children.Add(Header());
-        rowHost.Children.Clear();
-        // One subscription opens straight on it and none has nothing to choose: no 概览 row (132f, 132g).
-        rowHost.Children.Add(quota.Buttons.Count > 1 ? SubscriptionRow(quota) : new Grid { Height = 4 });
-        cards.Children.Clear();
-        cards.Children.Add(QuotaCard(quota));
+        if (!usageOnly)
+        {
+            buildingFixedControls = true;
+            var quota = model.QuotaDisplay(now);
+            headerHost.Children.Clear();
+            headerHost.Children.Add(Header());
+            rowHost.Children.Clear();
+            // One subscription opens straight on it and none has nothing to choose: no 概览 row (132f, 132g).
+            rowHost.Children.Add(quota.Buttons.Count > 1 ? SubscriptionRow(quota) : new Grid { Height = 4 });
+            cards.Children.Clear();
+            cards.Children.Add(QuotaCard(quota));
+            buildingFixedControls = false;
+        }
+        else
+        {
+            while (cards.Children.Count > 1) cards.Children.RemoveAt(cards.Children.Count - 1);
+        }
         cards.Children.Add(UsageCard(now));
         if (model.IsConfigured && model.Panel.DetailsExpanded) cards.Children.Add(Details(now));
         else if (openRemainder != null)
@@ -71,16 +93,16 @@ internal sealed partial class PanelWindow
             remainderList = null;
         }
         ApplyPendingSwitch();
-        RenderFooter();
+        if (!usageOnly)
+        {
+            buildingFixedControls = true;
+            footerHost.Children.Clear();
+            footerHost.Children.Add(Footer());
+            buildingFixedControls = false;
+        }
+        RestoreFocus(previousKey, previousKeyboard);
         if (tooltip != null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PlaceTooltip);
         else HideTooltip();
-    }
-
-    private void RenderFooter()
-    {
-        footerHost.Children.Clear();
-        footerHost.Children.Add(Footer());
-        RestoreFocus();
     }
 
     /// <summary>
@@ -92,6 +114,7 @@ internal sealed partial class PanelWindow
     private void Focusable(Control c, string key)
     {
         focusables[key] = c;
+        if (!buildingFixedControls) usageFocusKeys.Add(key);
         c.GotFocus += (_, _) =>
         {
             focusKey = key;
@@ -99,12 +122,21 @@ internal sealed partial class PanelWindow
         };
     }
 
-    /// <summary>After a rebuild, the control the user just used or moved to keeps the keyboard, if the panel has it.</summary>
-    private void RestoreFocus()
+    // Activation and rebuilding the header can give a button keyboard focus
+    // before FocusFirst runs. Keep the opening modality on replacement controls too.
+    public void SetFocusVisuals(bool show)
     {
-        if (focusKey is not string key || !focusables.TryGetValue(key, out var b)) return;
+        if (showFocusVisuals == show) return;
+        showFocusVisuals = show;
+        foreach (var button in focusables.Values.OfType<Button>()) button.UseSystemFocusVisuals = show;
+    }
+
+    /// <summary>After a rebuild, the control the user just used or moved to keeps the keyboard, if the panel has it.</summary>
+    private void RestoreFocus(string? key, bool keyboard)
+    {
+        if (key == null || !focusables.TryGetValue(key, out var b)) return;
         if (Win32.GetForegroundWindow() != Hwnd) return;
-        var state = focusByKeyboard ? FocusState.Keyboard : FocusState.Programmatic;
+        var state = showFocusVisuals && keyboard ? FocusState.Keyboard : FocusState.Pointer;
         DispatcherQueue.TryEnqueue(() => b.Focus(state));
     }
 
@@ -336,6 +368,7 @@ internal sealed partial class PanelWindow
         var b = new Button
         {
             Style = (Style)Application.Current.Resources["BareButtonStyle"],
+            UseSystemFocusVisuals = showFocusVisuals,
             Content = content,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,

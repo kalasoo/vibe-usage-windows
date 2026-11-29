@@ -113,10 +113,128 @@ public class DemoUsageTests
 /// <summary>The model's usage reads against a scripted backend (no WinUI): across midnight, another account, quick round trips.</summary>
 public class AppModelUsageTests
 {
+    [Fact]
+    public void PrefetchedThirtyDaysShowsAllThreeFiguresInTheSelectionNotification()
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script();
+        var (model, backend) = Start(script, () => now);
+        using var close = model;
+        model.PanelOpening();
+        var range = new UsageRange(Period.ThirtyDays);
+        var query = new UsageQuery.Days(30);
+        const int count = 14400;
+        var buckets = Enumerable.Range(0, count).Select(i =>
+        {
+            var hour = Local(29, 15, 0).AddHours(-(i / 22));
+            long tokens = 38_000_000_000L / count + (i < 38_000_000_000L % count ? 1 : 0);
+            int cents = 1_561_900 / count + (i < 1_561_900 % count ? 1 : 0);
+            return $$"""{"source":"codex","model":"m{{i % 5}}","project":"p","hostname":"h{{i % 22}}","bucketStart":"{{hour:O}}","inputTokens":{{tokens}},"outputTokens":0,"cachedInputTokens":0,"reasoningOutputTokens":0,"totalTokens":{{tokens}},"estimatedCost":{{(cents / 100m).ToString(System.Globalization.CultureInfo.InvariantCulture)}}}""";
+        });
+        var data = J("{\"desktopReadId\":17,\"hasAnyData\":true,\"buckets\":[" + string.Join(",", buckets) + "]}");
+        var usage = Typed(data, b => b.FetchUsageAsync(query));
+        var samples = Enumerable.Range(0, 30).Select(i => new ActivitySample(now.AddDays(-i), 240, 480)).ToArray();
+        var activity = new ActivitySnapshot(query, new([], []), new(7200, 14400, samples, 2, now.AddDays(-31)), DesktopReadId: 18);
+
+        int changes = 0;
+        model.Changed += () => changes++;
+        using var prepared = new ManualResetEventSlim();
+        var context = (Inline)SynchronizationContext.Current!;
+        context.Completed = prepared.Set;
+        backend.Publish(new BackendEvent.ShortcutReady(new(script.Context, Usage: new(query, usage))));
+        Assert.True(prepared.Wait(TimeSpan.FromSeconds(5)));
+        context.Completed = null;
+        backend.Publish(new BackendEvent.ShortcutReady(new(script.Context, Activity: activity)));
+        Assert.Equal(0, changes);
+
+        var watch = new System.Diagnostics.Stopwatch();
+        bool selected = false, sentKnownId = false;
+        string[]? firstDraw = null;
+        bool allDrawnBeforeCommand = true;
+        double numberMs = 0, activityMs = 0, replyMs = 0;
+        model.Changed += () =>
+        {
+            if (!watch.IsRunning || firstDraw != null || model.Panel.Range != range) return;
+            var figures = model.Figures(now);
+            var shown = new RecentUsageFigures(figures.Snapshot?.Total, model.Activity().Report?.Summary, model.Panel);
+            if (figures.State != FiguresState.Current || shown.Text(RecentRow.Cost) != "$15619.00" || shown.Text(RecentRow.ActiveTime) != "2h") return;
+            allDrawnBeforeCommand &= !selected;
+            firstDraw = [shown.Text(RecentRow.Cost), shown.Text(RecentRow.Token), shown.Text(RecentRow.ActiveTime)];
+            numberMs = watch.Elapsed.TotalMilliseconds;
+        };
+        backend.Respond = (name, args) =>
+        {
+            Assert.Equal("select_period", name);
+            if (args.GetProperty("query").GetProperty("kind").GetString() != "days") return Usage(now, 1);
+            selected = true;
+            sentKnownId = args.TryGetProperty("knownReadId", out var id) && id.GetUInt64() == 17;
+            var start = watch.Elapsed;
+            backend.Publish(new BackendEvent.ActivityChanged(activity));
+            activityMs = (watch.Elapsed - start).TotalMilliseconds;
+            replyMs = watch.Elapsed.TotalMilliseconds;
+            return Task.FromResult(sentKnownId ? J("null") : data);
+        };
+        for (int i = 0; i < 6; i++)
+        {
+            firstDraw = null;
+            selected = false;
+            now = now.AddSeconds(7);
+            watch.Restart();
+            model.SelectPeriod(range);
+            watch.Stop();
+            Assert.NotNull(firstDraw);
+            Assert.Equal(["$15619.00", "38B", "2h"], firstDraw);
+            Assert.True(selected);
+            Console.WriteLine($"30D sample {i}: click-to-figures={numberMs:F3}ms reply-ready={replyMs:F3}ms activity-event={activityMs:F3}ms handler={watch.Elapsed.TotalMilliseconds:F3}ms");
+            model.SelectPeriod(UsageRange.Today);
+        }
+        Assert.True(allDrawnBeforeCommand && sentKnownId);
+
+        var held = new TaskCompletionSource<System.Text.Json.JsonElement>();
+        backend.Respond = (_, _) => held.Task;
+        // The card has drawn today; a never-prefetched period keeps it faded while it waits.
+        model.Figures(now);
+        model.SelectPeriod(new UsageRange(Period.NinetyDays));
+        Assert.Equal(FiguresState.Faded, model.Figures(now).State);
+        Assert.True(model.Activity().Loading);
+        prepared.Reset();
+        context.Completed = prepared.Set;
+        held.SetResult(UsageJson(now, 9));
+        Assert.True(prepared.Wait(TimeSpan.FromSeconds(5)));
+        context.Completed = null;
+        Assert.Equal(FiguresState.Current, model.Figures(now).State);
+        Assert.Equal(9, model.Figures(now).Snapshot!.Total.Cost);
+    }
+
     private sealed class Inline : SynchronizationContext
     {
+        public Action? Completed;
+        public override void OperationCompleted() => Completed?.Invoke();
         public override void Post(SendOrPostCallback d, object? state) => d(state);
         public override void Send(SendOrPostCallback d, object? state) => d(state);
+    }
+
+    [Fact]
+    public void LateShortcutFromThePreviousAccountCannotWarmTheNewAccountsPeriod()
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script();
+        var (model, backend) = Start(script, () => now);
+        using var close = model;
+        model.PanelOpening();
+        var oldContext = script.Context;
+        script.Key = "vu-****bbbb";
+        model.PanelOpening();
+        Assert.NotEqual(oldContext, script.Context);
+        var query = new UsageQuery.Days(7);
+        backend.Publish(new BackendEvent.ShortcutReady(new(oldContext, Usage: new(query,
+            Typed(UsageJson(now, 123), b => b.FetchUsageAsync(query))))));
+        backend.Publish(new BackendEvent.ShortcutReady(new(oldContext, Activity: new(query, new([], []),
+            new(72, 144, [], 2, now.AddDays(-10))))));
+        script.Usage = _ => Task.FromException<System.Text.Json.JsonElement>(new BackendException(new("backend", "读取失败")));
+        model.SelectPeriod(new UsageRange(Period.SevenDays));
+        Assert.Equal(FiguresState.Unavailable, model.Figures(now).State);
+        Assert.Null(model.Activity().Report);
     }
 
     /// <summary>
@@ -126,6 +244,7 @@ public class AppModelUsageTests
     private sealed class Script
     {
         public string Key = "vu-****aaaa";
+        public long Context;
         public Func<string, Task<System.Text.Json.JsonElement>>? Usage;
         public Task<System.Text.Json.JsonElement>? Status;
         /// <summary>Requests to the service, by query.</summary>
@@ -169,6 +288,7 @@ public class AppModelUsageTests
         backend.Respond = (name, args) =>
         {
             script.Commands.AddOrUpdate(name, 1, (_, n) => n + 1);
+            if (args.TryGetProperty("context", out var context)) script.Context = context.GetInt64();
             return name switch
             {
                 "get_app_status" => script.Status ?? Task.FromResult(Status(script.Key)),
@@ -250,20 +370,20 @@ public class AppModelUsageTests
         {
             // Rust can announce syncing before its worker passes the proxy wait.
             backend.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
-            Assert.Equal("Vibe Usage", model.TrayTooltip());
+            Assert.Equal(AppIdentity.Product, model.TrayTooltip());
             backend.Publish(new BackendEvent.UsageChanged(Typed(Snapshot(query, data), b => b.CachedUsageAsync())!));
             Assert.EndsWith("同步中…", model.TrayTooltip());
             backend.Publish(new BackendEvent.SyncChanged(new SyncState("idle")));
         }
-        Assert.Equal("Vibe Usage · $7.50", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · $7.50", model.TrayTooltip());
         var settings = model.Settings!;
         backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowCostInTray = false, ShowTokensInTray = true }));
-        Assert.Equal("Vibe Usage · 20 tokens", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · 20 tokens", model.TrayTooltip());
         backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowTokensInTray = true }));
-        Assert.Equal("Vibe Usage · $7.50 · 20 tokens", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · $7.50 · 20 tokens", model.TrayTooltip());
         backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowCostInTray = false }));
         backend.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
-        Assert.Equal("Vibe Usage · 同步中…", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · 同步中…", model.TrayTooltip());
         backend.Publish(new BackendEvent.SyncChanged(new SyncState("error", "同步失败：网络超时")));
         Assert.EndsWith("同步失败：网络超时", model.TrayTooltip());
         backend.Publish(new BackendEvent.SyncChanged(new SyncState("success", null, (ulong)now.AddMinutes(-3).ToUnixTimeMilliseconds())));
@@ -297,7 +417,7 @@ public class AppModelUsageTests
         Assert.DoesNotContain("$30.00", model.TrayTooltip());
         var data = J($$"""{"buckets":[{{Bucket(Local(28, 22, 0), 30)}},{{Bucket(Local(29, 1, 0), 4)}}],"hasAnyData":true}""");
         backend.Publish(new BackendEvent.UsageChanged(Typed(Snapshot(lastQuery, data), b => b.CachedUsageAsync())!));
-        Assert.Equal("Vibe Usage · $4.00", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · $4.00", model.TrayTooltip());
         Assert.Equal(1, script.TotalReads);
     }
 

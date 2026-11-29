@@ -7,6 +7,7 @@ public abstract record BackendEvent
     public sealed record DeviceLink(DeviceLinkState Value) : BackendEvent;
     public sealed record SyncChanged(SyncState Value) : BackendEvent;
     public sealed record UsageChanged(UsageSnapshot Value) : BackendEvent;
+    public sealed record ShortcutReady(ShortcutSnapshot Value) : BackendEvent;
     public sealed record UsageFailed(UsageError Value) : BackendEvent;
     public sealed record ActivityChanged(ActivitySnapshot Value) : BackendEvent;
     public sealed record SettingsChanged(AppSettings Value) : BackendEvent;
@@ -22,6 +23,7 @@ public abstract record BackendEvent
         "device-link" => new DeviceLink(Wire.Read<DeviceLinkState>(payload)),
         "sync-state" => new SyncChanged(Wire.Read<SyncState>(payload)),
         "usage-updated" => new UsageChanged(Wire.Read<UsageSnapshot>(payload)),
+        "shortcut-ready" => new ShortcutReady(Wire.Read<ShortcutSnapshot>(payload)),
         "usage-error" => new UsageFailed(Wire.Read<UsageError>(payload)),
         "activity-updated" => new ActivityChanged(Wire.Read<ActivitySnapshot>(payload)),
         "settings-updated" => new SettingsChanged(Wire.Read<AppSettings>(payload)),

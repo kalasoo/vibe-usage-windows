@@ -56,6 +56,40 @@ function Get-Dpi([string[]]$Lines) {
     if ($m) { return [int]$m.Matches[0].Groups[1].Value }
     return 96
 }
+# Check the rendered top edge at the UIA button bounds. A focus request in
+# shell.log cannot tell whether WinUI subsequently painted a ring on another button.
+function Check-OpenFocus([string]$Shot, [bool]$Keyboard) {
+    $path = Join-Path $OutDir "$Tag-$Shot.png"
+    $elements = Join-Path $OutDir "$Tag-$Shot-elements.txt"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $elements
+    Save-Screen $path
+    $bmp = [System.Drawing.Bitmap]::new($path)
+    $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    try {
+        foreach ($name in '网页版', '概览') {
+            $row = Get-Content $elements -Encoding utf8 | Where-Object { $_.StartsWith("Button`t$name`t") } | Select-Object -First 1
+            if (-not $row) { Add-Result "$Shot 找不到「$name」按钮" $false; continue }
+            $f = $row.Split("`t")
+            $x = [int]$f[2] - $screen.Left
+            $y = [int]$f[3] - $screen.Top
+            $width = [int]$f[4]
+            $ring = $false
+            # BareButtonStyle uses a -3 DIP margin. Look for a continuous
+            # bright line across the middle half, away from the rounded corners.
+            for ($dy = -[int][Math]::Ceiling(5 * $s); $dy -le [int](2 * $s); $dy++) {
+                $bright = $true
+                for ($dx = [int]($width / 4); $dx -le [int](3 * $width / 4); $dx++) {
+                    if ($bmp.GetPixel(($x + $dx), ($y + $dy)).R -lt 175) { $bright = $false; break }
+                }
+                if ($bright) { $ring = $true; break }
+            }
+            $expected = $Keyboard -and $name -eq '概览'
+            # Save-Screen reports a failed desktop capture as a black bitmap.
+            $captured = $width -gt 0 -and $bmp.GetPixel($x, $y).R -gt 0
+            Add-Result "$Shot「$name」焦点框实像，应为 $expected" ($captured -and $ring -eq $expected)
+        }
+    } finally { $bmp.Dispose() }
+}
 function Set-Promoted([int]$Value) {
     $done = $false
     Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
@@ -126,7 +160,7 @@ if ($inOverflow) {
         Pump 2000
         $l = New-LogLines
         $pr = Get-PanelRect
-        $m = [Math]::Round(12 * (Get-Dpi $l) / 96)
+        $m = [Math]::Round(6 * (Get-Dpi $l) / 96)
         $gap = if ($pr) { $work.Bottom - ($pr[1] + $pr[3]) } else { -1 }
         $pass = (Any $l 'show source=TrayMouse.*overflow=True') -and -not (Any $l 'hide reason=') -and [Math]::Abs($gap - $m) -le 1
         Add-Result "O1 「^」里点图标：面板贴任务栏弹出（离任务栏 $gap / 应为 $m 像素），不一闪就没" $pass $l
@@ -148,6 +182,8 @@ if ($inOverflow) {
 # --- Icon on the taskbar for the rest (the user can drag it out; Explorer reads this at add) --
 Stop-App
 Set-Promoted 1 | Out-Null
+# Reproduce the dark panel against the light Windows theme from the device report.
+Set-RunnerTheme -Light
 $proc = Start-App ($base + @('--autostart'))
 $ic = Wait-IconCenter 15000
 if (-not $ic) {
@@ -176,14 +212,15 @@ $l = New-LogLines
 Check 'A 点托盘图标：面板弹出' $l 'show source=TrayMouse'
 $dpi = Get-Dpi $l
 $s = $dpi / 96
-$m = [Math]::Round(12 * $s)
+$taskbarGap = [Math]::Round(6 * $s)
+$edgeInset = [Math]::Round(8 * $s)
 $pr = Get-PanelRect
 if ($pr) {
     $bottomGap = $work.Bottom - ($pr[1] + $pr[3]); $rightGap = $work.Right - ($pr[0] + $pr[2])
-    Add-Result "A' 面板离任务栏 $bottomGap、离屏幕右边 $rightGap 像素（应各为 12 DIP = $m）" ([Math]::Abs($bottomGap - $m) -le 1 -and [Math]::Abs($rightGap - $m) -le 1)
-}
+    Add-Result "A' 面板离任务栏 $bottomGap、离屏幕右边 $rightGap 像素（应为 6 / 8 DIP = $taskbarGap / $edgeInset 物理像素）" ([Math]::Abs($bottomGap - $taskbarGap) -le 1 -and [Math]::Abs($rightGap - $edgeInset) -le 1)
+} else { Add-Result "A' 未取得面板可见边框" $false }
 Add-Result 'H 鼠标打开不抢前台（输入法中/英不受影响）' (Any $l 'show source=TrayMouse.*isForeground=False')
-Save-Screen (Join-Path $OutDir "$Tag-5-click-open.png")
+Check-OpenFocus '5-click-open' $false
 
 # E: decision 4, no global Esc hotkey.
 Key 0x1B
@@ -248,12 +285,20 @@ Pump 1500
 $l = New-LogLines
 Add-Result 'D 按住图标 0.9 秒再松开：收起不重开' ((-not (Any $l 'show source=')) -and (Any $l 'hide reason=')) $l
 
-# F: six clicks one second apart end closed.
-for ($i = 0; $i -lt 6; $i++) { Click $ix $iy; Pump 1000 }
+# F1-F3 at the original cadence, F4-F6 close on first visibility and reopen.
+$beforeOpeningChecks = $script:Results.Count
+try {
+    # Add-Result writes to this script's $script:Results.
+    . "$PSScriptRoot/panel-opening.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-tray-open")
+} finally { Set-DarkTheme }
+# Each open contributes backdrop, brightness and first-frame content checks.
+$openingChecks = $script:Results.Count - $beforeOpeningChecks
+Add-Result "F 六次打开的采样结果已记入汇总（$openingChecks / 18）" ($openingChecks -eq 18)
 Pump 800
 $l = New-LogLines
 $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
-Add-Result "F 隔 1 秒连点 6 次：开 $shows 次 / 关 $hides 次（应各 3 次）" ($shows -eq 3 -and $hides -eq 3)
+Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次）" ($shows -eq 6 -and $hides -eq 6) ($l | Where-Object { $_ -match 'presentWaitMs=|hide reason=' })
+Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|DwmFlush before reveal failed'))
 
 # X: 展开详情 inside the non-activated panel: it stays open and grows away from the taskbar.
 Click $ix $iy
@@ -367,7 +412,7 @@ $lp = [IntPtr]((1 -shl 16) -bor 0x401)
 Pump 1500
 $l = New-LogLines
 Add-Result 'K 键盘选中托盘图标回车：面板拿到键盘，焦点框落在第一个控件' ((Any $l 'show source=TrayKeyboard.*activate=True.*isForeground=True') -and (Any $l 'focus \w+ ring=True ok=True')) $l
-Save-Screen (Join-Path $OutDir "$Tag-10-keyboard-open.png")
+Check-OpenFocus '10-keyboard-open' $true
 Key 0x09
 Pump 300
 Key 0x1B
@@ -408,6 +453,7 @@ $proc = Start-App $base
 Pump 5000
 $l = New-LogLines
 Add-Result 'S1 手动启动：面板打开并拿到键盘' (Any $l 'show source=Startup.*activate=True.*isForeground=True') $l
+Check-OpenFocus 'startup-open' $false
 Click $fx $fy
 Pump 1500
 Check 'S2 手动启动后点回原窗口：面板收起' (New-LogLines) 'hide reason=(deactivated|foreground-changed)'

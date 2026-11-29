@@ -1,6 +1,7 @@
 //! Local, exportable diagnostics for debug and explicitly flagged external
 //! test builds. Ordinary release builds retain only inert stubs.
 
+use crate::Options;
 use std::path::Path;
 use vibe_core::{ProviderRateLimit, RateLimitProvider};
 
@@ -27,7 +28,7 @@ mod enabled {
 
     #[derive(Debug, Serialize)]
     #[serde(rename_all = "camelCase")]
-    struct Entry {
+    struct Entry<'a> {
         timestamp: String,
         event: &'static str,
         providers: Vec<RateLimitProvider>,
@@ -37,10 +38,10 @@ mod enabled {
         meter_count: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error_code: Option<&'static str>,
-        app_version: &'static str,
-        app_build: &'static str,
+        app_version: &'a str,
+        app_build: &'a str,
         build_kind: &'static str,
-        app_commit: &'static str,
+        app_commit: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         cli_version: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,9 +59,9 @@ mod enabled {
         commit: Option<String>,
     }
 
-    pub(super) fn record_discovery(base: &Path, providers: Vec<RateLimitProvider>) {
+    pub(super) fn record_discovery(options: &Options, providers: Vec<RateLimitProvider>) {
         record(
-            base,
+            options,
             "quota_products_discovered",
             providers,
             None,
@@ -70,20 +71,20 @@ mod enabled {
     }
 
     pub(super) fn record_selection(
-        base: &Path,
+        options: &Options,
         event: &'static str,
         providers: Vec<RateLimitProvider>,
     ) {
-        record(base, event, providers, None, None, None);
+        record(options, event, providers, None, None, None);
     }
 
-    pub(super) fn record_refresh_started(base: &Path, providers: Vec<RateLimitProvider>) {
-        record(base, "quota_refresh_started", providers, None, None, None);
+    pub(super) fn record_refresh_started(options: &Options, providers: Vec<RateLimitProvider>) {
+        record(options, "quota_refresh_started", providers, None, None, None);
     }
 
-    pub(super) fn record_result(base: &Path, snapshot: &ProviderRateLimit) {
+    pub(super) fn record_result(options: &Options, snapshot: &ProviderRateLimit) {
         record(
-            base,
+            options,
             "quota_refresh_result",
             vec![snapshot.provider],
             Some(status_code(&snapshot.status)),
@@ -93,12 +94,12 @@ mod enabled {
     }
 
     pub(super) fn record_failure(
-        base: &Path,
+        options: &Options,
         providers: Vec<RateLimitProvider>,
         error_code: &'static str,
     ) {
         record(
-            base,
+            options,
             "quota_refresh_failed",
             providers,
             None,
@@ -107,13 +108,13 @@ mod enabled {
         );
     }
 
-    pub(super) fn export(base: &Path, destination: &Path) -> Result<(), String> {
-        record(base, "diagnostics_exported", Vec::new(), None, None, None);
+    pub(super) fn export(options: &Options, destination: &Path) -> Result<(), String> {
+        record(options, "diagnostics_exported", Vec::new(), None, None, None);
         let _guard = WRITE_LOCK
             .get_or_init(|| Mutex::new(()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let directory = base.join("Test Diagnostics");
+        let directory = options.local_data.join("Test Diagnostics");
         let mut combined = Vec::new();
         for filename in [PREVIOUS, CURRENT] {
             if let Ok(data) = fs::read(directory.join(filename)) {
@@ -124,7 +125,7 @@ mod enabled {
     }
 
     fn record(
-        base: &Path,
+        options: &Options,
         event: &'static str,
         providers: Vec<RateLimitProvider>,
         status: Option<&'static str>,
@@ -139,8 +140,8 @@ mod enabled {
             status,
             meter_count,
             error_code,
-            app_version: env!("CARGO_PKG_VERSION"),
-            app_build: option_env!("VIBE_USAGE_APP_BUILD").unwrap_or("unknown"),
+            app_version: &options.version,
+            app_build: options.app_build.as_deref().unwrap_or("unknown"),
             build_kind: option_env!("VIBE_USAGE_BUILD_KIND").unwrap_or(
                 if cfg!(feature = "external-test-diagnostics") {
                     "external-test"
@@ -148,16 +149,16 @@ mod enabled {
                     "debug"
                 },
             ),
-            app_commit: option_env!("VIBE_USAGE_APP_COMMIT").unwrap_or("unknown"),
+            app_commit: options.app_commit.as_deref().unwrap_or("unknown"),
             cli_version: source.version,
             cli_commit: source.commit,
             os: std::env::consts::OS,
             architecture: std::env::consts::ARCH,
         };
-        append(&base.join("Test Diagnostics"), &entry);
+        append(&options.local_data.join("Test Diagnostics"), &entry);
     }
 
-    fn append(directory: &Path, entry: &Entry) {
+    fn append(directory: &Path, entry: &Entry<'_>) {
         let _guard = WRITE_LOCK
             .get_or_init(|| Mutex::new(()))
             .lock()
@@ -238,60 +239,68 @@ mod enabled {
 }
 
 #[cfg(any(debug_assertions, feature = "external-test-diagnostics"))]
-pub fn record_discovery(base: &Path, providers: Vec<RateLimitProvider>) {
-    enabled::record_discovery(base, providers);
+pub fn record_discovery(options: &Options, providers: Vec<RateLimitProvider>) {
+    enabled::record_discovery(options, providers);
 }
 
 #[cfg(not(any(debug_assertions, feature = "external-test-diagnostics")))]
-pub fn record_discovery(_base: &Path, _providers: Vec<RateLimitProvider>) {}
+pub fn record_discovery(_options: &Options, _providers: Vec<RateLimitProvider>) {}
 
 #[cfg(any(debug_assertions, feature = "external-test-diagnostics"))]
-pub fn record_selection_initialized(base: &Path, providers: Vec<RateLimitProvider>) {
-    enabled::record_selection(base, "quota_selection_initialized", providers);
+pub fn record_selection_initialized(options: &Options, providers: Vec<RateLimitProvider>) {
+    enabled::record_selection(options, "quota_selection_initialized", providers);
 }
 
 #[cfg(not(any(debug_assertions, feature = "external-test-diagnostics")))]
-pub fn record_selection_initialized(_base: &Path, _providers: Vec<RateLimitProvider>) {}
+pub fn record_selection_initialized(_options: &Options, _providers: Vec<RateLimitProvider>) {}
 
 #[cfg(any(debug_assertions, feature = "external-test-diagnostics"))]
-pub fn record_selection_changed(base: &Path, providers: Vec<RateLimitProvider>) {
-    enabled::record_selection(base, "quota_selection_changed", providers);
+pub fn record_selection_changed(options: &Options, providers: Vec<RateLimitProvider>) {
+    enabled::record_selection(options, "quota_selection_changed", providers);
 }
 
 #[cfg(not(any(debug_assertions, feature = "external-test-diagnostics")))]
-pub fn record_selection_changed(_base: &Path, _providers: Vec<RateLimitProvider>) {}
+pub fn record_selection_changed(_options: &Options, _providers: Vec<RateLimitProvider>) {}
 
 #[cfg(any(debug_assertions, feature = "external-test-diagnostics"))]
-pub fn record_refresh_started(base: &Path, providers: Vec<RateLimitProvider>) {
-    enabled::record_refresh_started(base, providers);
+pub fn record_refresh_started(options: &Options, providers: Vec<RateLimitProvider>) {
+    enabled::record_refresh_started(options, providers);
 }
 
 #[cfg(not(any(debug_assertions, feature = "external-test-diagnostics")))]
-pub fn record_refresh_started(_base: &Path, _providers: Vec<RateLimitProvider>) {}
+pub fn record_refresh_started(_options: &Options, _providers: Vec<RateLimitProvider>) {}
 
 #[cfg(any(debug_assertions, feature = "external-test-diagnostics"))]
-pub fn record_result(base: &Path, snapshot: &ProviderRateLimit) {
-    enabled::record_result(base, snapshot);
+pub fn record_result(options: &Options, snapshot: &ProviderRateLimit) {
+    enabled::record_result(options, snapshot);
 }
 
 #[cfg(not(any(debug_assertions, feature = "external-test-diagnostics")))]
-pub fn record_result(_base: &Path, _snapshot: &ProviderRateLimit) {}
+pub fn record_result(_options: &Options, _snapshot: &ProviderRateLimit) {}
 
 #[cfg(any(debug_assertions, feature = "external-test-diagnostics"))]
-pub fn record_failure(base: &Path, providers: Vec<RateLimitProvider>, error_code: &'static str) {
-    enabled::record_failure(base, providers, error_code);
+pub fn record_failure(
+    options: &Options,
+    providers: Vec<RateLimitProvider>,
+    error_code: &'static str,
+) {
+    enabled::record_failure(options, providers, error_code);
 }
 
 #[cfg(not(any(debug_assertions, feature = "external-test-diagnostics")))]
-pub fn record_failure(_base: &Path, _providers: Vec<RateLimitProvider>, _error_code: &'static str) {
+pub fn record_failure(
+    _options: &Options,
+    _providers: Vec<RateLimitProvider>,
+    _error_code: &'static str,
+) {
 }
 
 #[cfg(any(debug_assertions, feature = "external-test-diagnostics"))]
-pub fn export(base: &Path, destination: &Path) -> Result<(), String> {
-    enabled::export(base, destination)
+pub fn export(options: &Options, destination: &Path) -> Result<(), String> {
+    enabled::export(options, destination)
 }
 
 #[cfg(not(any(debug_assertions, feature = "external-test-diagnostics")))]
-pub fn export(_base: &Path, _destination: &Path) -> Result<(), String> {
+pub fn export(_options: &Options, _destination: &Path) -> Result<(), String> {
     Err("正式版不提供测试诊断日志".into())
 }

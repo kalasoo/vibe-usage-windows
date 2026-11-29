@@ -21,6 +21,8 @@ public static class VuNative {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool GetSystemParameter(uint action, uint size, out int value, uint flags);
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool SetSystemParameter(uint action, uint size, IntPtr value, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
@@ -100,14 +102,15 @@ function Key([byte]$Vk, [byte[]]$With = @()) {
     foreach ($m in $With) { [VuNative]::keybd_event($m, 0, 2, [UIntPtr]::Zero) }
 }
 
-function Set-DarkTheme {
+function Set-RunnerTheme([switch]$Light) {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
     if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-    Set-ItemProperty -Path $key -Name AppsUseLightTheme -Value 0 -Type DWord
-    Set-ItemProperty -Path $key -Name SystemUsesLightTheme -Value 0 -Type DWord
+    Set-ItemProperty -Path $key -Name AppsUseLightTheme -Value ([int]$Light.IsPresent) -Type DWord
+    Set-ItemProperty -Path $key -Name SystemUsesLightTheme -Value ([int]$Light.IsPresent) -Type DWord
     $r = [UIntPtr]::Zero
     [VuNative]::SendMessageTimeoutString([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'ImmersiveColorSet', 2, 5000, [ref]$r) | Out-Null
 }
+function Set-DarkTheme { Set-RunnerTheme }
 
 # Tries each "WxH" in turn until the runner reports it (the default is 1024x768).
 function Set-Resolution([string[]]$Modes) {

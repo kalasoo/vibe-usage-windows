@@ -13,6 +13,23 @@ public class UsageDisplayRulesTests
         DateTimeOffset? now = null, TimeZoneInfo? zone = null) => new(data, range ?? UsageRange.Today, now ?? Now, zone ?? Zone);
 
     [Fact]
+    public void cachedSeriesMovesItsClockUntilABucketEntersOrLeaves()
+    {
+        var range = new UsageRange(Period.RollingDay);
+        var data = new[] { B("2026-11-26T07:45Z"), B("2026-11-27T07:00Z"), B("2026-11-27T07:55Z") };
+        var original = Snap(data, range);
+        var later = Now.AddMinutes(2);
+        var moved = original.AtTime(later);
+        Assert.NotNull(moved);
+        Assert.Same(original.Series, moved.Series);
+        Assert.Equal(Snap(data, range, later).Grid.Slots.ToArray(), moved.Grid.Slots.ToArray());
+        Assert.Null(moved.AtTime(Now.AddMinutes(4)));
+        var daily = Snap(data, new(Period.SevenDays));
+        Assert.Null(daily.AtTime(D("2026-11-27T07:55Z")));
+        Assert.Null(daily.AtTime(Now.AddDays(1)));
+    }
+
+    [Fact]
     public void todayStartsAtFirstLocalUsageAndCountsBothBucketFormats()
     {
         var old = B("2026-11-26T17:00Z", 120) with { CachedInputTokens = 40, OutputTokens = 20, ReasoningOutputTokens = 5 };

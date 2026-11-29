@@ -312,6 +312,14 @@ try {
         ($_.path -eq '/api/usage/activity' -and $_.granularity -ne $(if ($_.period -in 'today','1') { 'hour' } else { 'day' }))
     })
     Add-Result 'P1b 只预取四个快捷周期各两次，使用系统代理、Vibe Key 和匹配粒度' ($pairs.Count -eq 8 -and !(Compare-Object $expected $pairs) -and $badActivity.Count -eq 0)
+    $selectionAt = Get-Date
+    $clicked = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $app.Id -WindowName 'Vibe Usage' -Name '30D'
+    $ready = Wait-LogLine 'period frame 30D figures=Current activity=True' 5000
+    $frame = @(New-LogLines | Where-Object { $_ -match 'period frame' })
+    $selected = if ($n) { Read-PanelTexts $n[0] } else { @() }
+    Add-Result 'P1d 首次选 30D 同次更新费用、Token 和时长，假服务新增零请求' (
+        $clicked -eq 'invoked' -and $ready -and '$ 15619' -cin $selected -and '38B' -cin $selected -and '2h' -cin $selected -and
+        @(Read-Jsonl $fakeLog $selectionAt).Count -eq 0) $frame
     Key 0x1B
     Pump 800
     Focus-Form

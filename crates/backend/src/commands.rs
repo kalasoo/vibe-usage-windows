@@ -143,7 +143,7 @@ fn initial_quota_selection(
 pub fn get_quota_products(app: Backend) -> Vec<QuotaProduct> {
     let products = quota_product::discover();
     test_diagnostics::record_discovery(
-        &app.options().local_data,
+        app.options(),
         products
             .iter()
             .filter(|product| product.is_detected)
@@ -155,7 +155,7 @@ pub fn get_quota_products(app: Backend) -> Vec<QuotaProduct> {
 
 /// Run once before the backend is exposed to its host. Discovery commands
 /// subsequently remain read-only, including concurrent panel/settings reads.
-pub(crate) fn initialize_quota_selection(ctx: &AppCtx, local_data: &std::path::Path) {
+pub(crate) fn initialize_quota_selection(ctx: &AppCtx) -> Option<Vec<RateLimitProvider>> {
     let mut settings = ctx.settings.lock().unwrap();
     if !settings.quota_selection_initialized {
         let products = quota_product::discover();
@@ -168,7 +168,9 @@ pub(crate) fn initialize_quota_selection(ctx: &AppCtx, local_data: &std::path::P
         let selected = settings.selected_quota_product_ids.clone();
         drop(settings);
         ctx.save_settings();
-        test_diagnostics::record_selection_initialized(local_data, selected);
+        Some(selected)
+    } else {
+        None
     }
 }
 
@@ -193,7 +195,7 @@ pub async fn set_quota_product_selected(
         ctx.save_settings();
         let settings = ctx.settings.lock().unwrap().clone();
         test_diagnostics::record_selection_changed(
-            &app.options().local_data,
+            app.options(),
             settings.selected_quota_product_ids.clone(),
         );
         let _ = app.emit("settings-updated", &settings);
@@ -235,7 +237,7 @@ pub async fn set_zcode_quota_region(
         let settings = ctx.settings.lock().unwrap().clone();
         if settings.selected_quota_product_ids != previous_selection {
             test_diagnostics::record_selection_changed(
-                &app.options().local_data,
+                app.options(),
                 settings.selected_quota_product_ids.clone(),
             );
         }
@@ -277,7 +279,7 @@ pub async fn set_zcode_api_key(
         let settings = ctx.settings.lock().unwrap().clone();
         if settings.selected_quota_product_ids != previous_selection {
             test_diagnostics::record_selection_changed(
-                &app.options().local_data,
+                app.options(),
                 settings.selected_quota_product_ids.clone(),
             );
         }
@@ -409,7 +411,7 @@ pub fn export_test_diagnostics(app: Backend, destination: String) -> Result<(), 
     if destination.is_empty() {
         return Err("请选择导出位置".into());
     }
-    test_diagnostics::export(&app.options().local_data, std::path::Path::new(destination))
+    test_diagnostics::export(app.options(), std::path::Path::new(destination))
 }
 
 // -- Updates -----------------------------------------------------------------------
@@ -441,7 +443,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let ctx = crate::state::AppCtx::new(directory.path().to_path_buf());
         ctx.settings.lock().unwrap().set_quota_selection(Vec::new());
-        super::initialize_quota_selection(&ctx, directory.path());
+        assert!(super::initialize_quota_selection(&ctx).is_none());
         assert!(ctx
             .settings
             .lock()

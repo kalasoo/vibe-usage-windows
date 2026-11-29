@@ -1,7 +1,9 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 using VibeUsage.App.Panel;
 using Windows.Graphics;
 
@@ -37,8 +39,6 @@ namespace VibeUsage.App.Shell;
 /// </summary>
 internal sealed partial class FlyoutController : IDisposable
 {
-    private const double MarginDip = 12;
-
     private readonly PanelWindow panel;
     private readonly TrayIcon tray;
     private readonly LaunchOptions options;
@@ -53,6 +53,8 @@ internal sealed partial class FlyoutController : IDisposable
     private bool warmingUp;
     private bool relayoutQueued;
     private (Win32.POINT? Anchor, OpenSource Source)? pendingShow;
+    private (OpenSource Source, TaskbarEdge Edge, uint Dpi)? pendingReveal;
+    private readonly OpeningFrame openingFrame;
     private long shownAt;
     private uint shownAtTick;
     private Win32.POINT? anchor;
@@ -75,6 +77,7 @@ internal sealed partial class FlyoutController : IDisposable
         this.panel = panel;
         this.tray = tray;
         this.options = options;
+        openingFrame = new(() => panel.ArrangedOpeningCard, PresentPanelAsync, RevealPanel);
         foregroundProc = OnForegroundEvent;
         shellProc = OnShellEvent;
         appProc = OnForegroundAppEvent;
@@ -174,9 +177,13 @@ internal sealed partial class FlyoutController : IDisposable
             return;
         }
         bool activate = OpenPolicy.Activates(source);
+        panel.SetFocusVisuals(OpenPolicy.ShowsFocusRing(source));
         if (visible)
         {
-            if (activate) Activate(source);
+            if (activate && pendingReveal is { } pending)
+                pendingReveal = (source, pending.Edge, pending.Dpi);
+            else if (activate)
+                Activate(source);
             return;
         }
 
@@ -196,22 +203,54 @@ internal sealed partial class FlyoutController : IDisposable
             ApplyRect(target.Rect);
         }
 
-        if (alreadyShown) Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 0);
-        else panel.AppWindow.Show(activate);
-        bool granted = activate && (Win32.GetForegroundWindow() == panel.Hwnd || Win32.SetForegroundWindow(panel.Hwnd));
+        // PrepareForOpen rebuilt the XAML children. Show the HWND so WinUI
+        // can render them while the desktop still shows the window below.
+        if (!alreadyShown) Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 1);
         visible = true;
         shownAt = Now;
         shownAtTick = unchecked((uint)Environment.TickCount);
         InstallHooks();
-        panel.PlayEntrance(target.Edge);
+        pendingReveal = (source, target.Edge, target.Dpi);
+        CompositionTarget.Rendered += OnRendered;
+        if (!alreadyShown) panel.AppWindow.Show(activate);
+    }
+
+    private async void OnRendered(object? sender, RenderedEventArgs args) => await openingFrame.RenderedAsync();
+
+    private async Task PresentPanelAsync()
+    {
+        // Leave XAML's Rendered handler before requesting the panel's commit.
+        // DwmFlush alone only covers work that has already reached DWM.
+        await Task.Yield();
+        try
+        {
+            await panel.Compositor.RequestCommitAsync();
+        }
+        catch (Exception ex)
+        {
+            ShellLog.Write($"panel composition commit failed: 0x{ex.HResult:X8}");
+        }
+        int hr = await Task.Run(Win32.DwmFlush);
+        if (hr < 0) ShellLog.Write($"DwmFlush before reveal failed: 0x{hr:X8}");
+    }
+
+    private void RevealPanel(double presentWaitMs, int presentAttempts, bool timedOut)
+    {
+        if (pendingReveal is not { } pending) return;
+        CancelPendingReveal();
+        Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 0);
+        var (source, edge, dpi) = pending;
+        bool activate = OpenPolicy.Activates(source);
+        bool granted = activate && (Win32.GetForegroundWindow() == panel.Hwnd || Win32.SetForegroundWindow(panel.Hwnd));
         if (activate) panel.FocusFirst(OpenPolicy.ShowsFocusRing(source));
 
         var fg = Win32.GetForegroundWindow();
         if (activate && !granted) WatchForegroundApp(fg);
         var actual = Win32.VisibleRect(panel.Hwnd);
-        ShellLog.Write($"show source={source} anchor={(at?.ToString() ?? "none")} overflow={openedFromOverflow} " +
-                       $"edge={target.Edge} dpi={target.Dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
-                       $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)}");
+        ShellLog.Write($"show source={source} anchor={(anchor?.ToString() ?? "none")} overflow={openedFromOverflow} " +
+                       $"edge={edge} dpi={dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
+                       $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)} " +
+                       $"presentWaitMs={presentWaitMs:F1} presentAttempts={presentAttempts}" + (timedOut ? " reveal=timeout" : ""));
         WriteRectFile();
 
         // A mixed-DPI move can deliver WM_DPICHANGED after Show; check once more.
@@ -221,6 +260,14 @@ internal sealed partial class FlyoutController : IDisposable
             ApplyRect(ComputeRect(anchor).Rect);
             WriteRectFile();
         });
+    }
+
+    private void CancelPendingReveal()
+    {
+        if (pendingReveal == null) return;
+        CompositionTarget.Rendered -= OnRendered;
+        openingFrame.Cancel();
+        pendingReveal = null;
     }
 
     /// <summary>Already open and asked again by a start of the exe: give it the keyboard.</summary>
@@ -235,6 +282,7 @@ internal sealed partial class FlyoutController : IDisposable
     {
         if (!visible) return;
         visible = false;
+        CancelPendingReveal();
         RemoveHooks();
         bool cursorOnIcon = auto && CursorOnIcon();
         panel.AppWindow.Hide();
@@ -432,7 +480,7 @@ internal sealed partial class FlyoutController : IDisposable
         uint dpi = Win32.DpiOfMonitor(monitor);
         double scale = dpi / 96.0;
         var work = ToBox(mi.rcWork);
-        double margin = Math.Round(MarginDip * scale);
+        var monitorBox = ToBox(mi.rcMonitor);
         // Placement is about the visible window: its client area gets the
         // panel's DIP size, and Windows' invisible resize margins (8 px left,
         // right and bottom on Windows 11) are added outside it.
@@ -442,8 +490,8 @@ internal sealed partial class FlyoutController : IDisposable
         double w = Math.Round(PanelWindow.WidthDip * scale) + f.VisibleExtraW;
         double desired = panel.MeasureDesiredHeightDip();
         if (desired < 100) desired = 600; // not laid out yet (warm-up)
-        double h = PanelPlacement.Height(desired, scale, f.VisibleExtraH, work.H, margin);
-        var p = PanelPlacement.Place(ToBox(mi.rcMonitor), work, icon, w, h, margin);
+        double h = PanelPlacement.Height(desired, scale, f.VisibleExtraH, work.H, PanelPlacement.EdgeOf(monitorBox, work, icon).Edge);
+        var p = PanelPlacement.Place(monitorBox, work, icon, w, h, scale);
         return (new RectInt32((int)Math.Round(p.X) - f.Left, (int)Math.Round(p.Y) - f.Top,
             (int)w + f.Left + f.Right, (int)h + f.Top + f.Bottom), p.Edge, dpi);
     }
@@ -467,6 +515,7 @@ internal sealed partial class FlyoutController : IDisposable
     public void Dispose()
     {
         warmUpTimer?.Stop();
+        CancelPendingReveal();
         RemoveHooks();
     }
 }

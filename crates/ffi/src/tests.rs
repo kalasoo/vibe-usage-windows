@@ -17,12 +17,45 @@ fn options(root: &Path) -> Options {
         local_data: root.join("local"),
         resources: root.join("resources"),
         version: "0.8.0".into(),
+        app_build: None,
+        app_commit: None,
         autostart: false,
     }
 }
 
 extern "C" fn discard(value: *mut c_char) {
     assert!(unsafe { vibe_free(value) }.is_null());
+}
+
+#[cfg(any(debug_assertions, feature = "external-test-diagnostics"))]
+#[test]
+fn exported_diagnostics_identify_the_host_build() {
+    Runtime::new().unwrap().block_on(async {
+        for metadata in [None, Some(("321", "abc123"))] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut init = json!({
+                "roamingConfig": dir.path(), "localData": dir.path(), "resources": dir.path(),
+                "version": "0.8.0", "autostart": false
+            });
+            if let Some((build, commit)) = metadata {
+                init["appBuild"] = json!(build);
+                init["appCommit"] = json!(commit);
+            }
+            let path = dir.path().join("export.jsonl");
+            let app = Backend::initialize_fixture(
+                serde_json::from_value(init).unwrap(),
+                Arc::new(Output(discard)),
+            );
+            vibe_backend::commands::export_test_diagnostics(app, path.to_str().unwrap().into())
+                .unwrap();
+            let entry: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let (build, commit) = metadata.unwrap_or(("unknown", "unknown"));
+            assert_eq!(entry["event"], "diagnostics_exported");
+            assert_eq!(entry["appVersion"], "0.8.0");
+            assert_eq!(entry["appBuild"], build);
+            assert_eq!(entry["appCommit"], commit);
+        }
+    });
 }
 
 #[test]

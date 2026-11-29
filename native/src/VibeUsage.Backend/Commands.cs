@@ -27,11 +27,14 @@ public abstract partial class BackendClient : IBackend
     public Task<UsageSnapshot?> CachedUsageAsync() =>
         ReadOptional<UsageSnapshot>("cached_usage", Wire.Empty);
 
-    public Task PanelOpenedAsync(UsageQuery query, ActivityFilters? filters = null) =>
-        Run("panel_opened", Wire.Element(new PeriodArgs(query, filters ?? new([], []))));
+    public Task PanelOpenedAsync(UsageQuery query, ActivityFilters? filters = null, long? context = null) =>
+        Run("panel_opened", Wire.Element(new PeriodArgs(query, filters ?? new([], []), Context: context)));
 
     public Task<UsageData> SelectPeriodAsync(UsageQuery query, ActivityFilters filters) =>
         Read<UsageData>("select_period", Wire.Element(new PeriodArgs(query, filters)));
+
+    public Task<UsageData?> SelectPeriodAsync(UsageQuery query, ActivityFilters filters, ulong? knownReadId) =>
+        ReadOptional<UsageData>("select_period", Wire.Element(new PeriodArgs(query, filters, KnownReadId: knownReadId)));
 
     public Task ChangeFiltersAsync(UsageQuery query, ActivityFilters filters) =>
         Run("change_filters", Wire.Element(new PeriodArgs(query, filters)));
