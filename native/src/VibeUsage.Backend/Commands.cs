@@ -51,6 +51,9 @@ public abstract partial class BackendClient : IBackend
     public Task<Quota[]> GetRateLimitsAsync(bool force) =>
         Read<Quota[]>("get_rate_limits", Wire.Element(new RefreshArgs(force)));
 
+    public Task<Quota[]> RefreshQuotaAsync(Provider provider) =>
+        Read<Quota[]>("refresh_quota", Wire.Element(new ProviderArgs(provider)));
+
     public Task<QuotaCache> GetCachedRateLimitsAsync() =>
         Read<QuotaCache>("get_cached_rate_limits", Wire.Empty);
 

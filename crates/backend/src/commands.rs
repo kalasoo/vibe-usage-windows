@@ -112,9 +112,11 @@ pub fn get_sync_state(app: Backend) -> SyncState {
 // -- Rate limits ----------------------------------------------------------------
 
 pub async fn get_rate_limits(app: Backend, force: bool) -> Vec<ProviderRateLimit> {
-    // During a login launch's wait for the proxy this answers once it is up
-    // (`rate_limits::get_rate_limits`); the window shows its loading state.
-    app.quotas(force).await
+    rate_limits::get_rate_limits(&app, force, None).await
+}
+
+pub async fn refresh_quota(app: Backend, provider: RateLimitProvider) -> Vec<ProviderRateLimit> {
+    rate_limits::get_rate_limits(&app, true, Some(provider)).await
 }
 
 pub fn get_cached_rate_limits(app: Backend) -> rate_limits::CachedRateLimits {
@@ -337,7 +339,7 @@ pub fn update_setting(app: Backend, change: Setting) -> Result<AppSettings, Stri
     })?;
     let _ = app.emit("settings-updated", &snapshot);
     if egress_changed {
-        app.refresh_quotas();
+        app.refresh_quotas_after_change(None);
     }
     Ok(snapshot)
 }

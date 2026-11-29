@@ -93,4 +93,4 @@ public sealed record Quota(Provider Provider, QuotaStatus Status, QuotaWindow? F
     string? EmptyReason = null, string? PlanLabel = null, double? DataAsOf = null,
     double? FetchedAt = null, bool FiveHourNotEnforced = false, ulong? ResetCreditsCount = null,
     string? SignIn = null);
-public sealed record QuotaCache(Quota[] Snapshots, bool Refreshing, Provider[] Providers);
+public sealed record QuotaCache(Quota[] Snapshots, bool Refreshing, Provider[] Providers, Provider? Scope = null);

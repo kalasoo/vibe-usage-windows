@@ -26,7 +26,7 @@ function Wait-InstalledApp($Meta, [int]$Timeout = 120) {
             $p = Wait-ProcAt $RelExe 30
             if ($p -and (Get-FileHash $RelExe).Hash -eq $Meta.exeSha256) {
                 if ($Meta.files) {
-                    $line = Wait-BackendLine 0 $p.ProcessId
+                    $line = Wait-AppLine $ShellLog "\[$($p.ProcessId)\] backend: native"
                     Add-Result "真实原生后端已加载，报告版本 $($Meta.version)" ("$line".Contains("version=$($Meta.version) "))
                 } else {
                     Add-Result "Tauri 主程序版本资源为 $($Meta.version)" ((Get-Item $RelExe).VersionInfo.ProductVersion -eq $Meta.version)

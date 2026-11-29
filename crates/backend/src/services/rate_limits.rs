@@ -79,11 +79,35 @@ fn recheck_egress(snapshot: &ProviderRateLimit) -> bool {
     )
 }
 
-pub async fn get_rate_limits(app: &Backend, force: bool) -> Vec<ProviderRateLimit> {
+pub async fn get_rate_limits(
+    app: &Backend,
+    force: bool,
+    scope: Option<RateLimitProvider>,
+) -> Vec<ProviderRateLimit> {
     let ctx = app.ctx();
-    // A login launch: no quota is read before the user's proxy is up
-    // (`AppCtx::wait_launch_network`), whoever asks — the window, a
-    // selection change or a key change. The window shows its loading state.
+    // The startup read owns the first pass after the proxy becomes ready.
+    if force && !ctx.launch_network_ready() {
+        ctx.wait_launch_network().await;
+        let _finished = ctx.rate_limit_refresh.lock().await;
+        return cached_rate_limits(app).snapshots;
+    }
+    let Ok(_reading) = ctx.rate_limit_refresh.try_lock() else {
+        // Join the current read even if its start event hasn't reached the UI.
+        let _finished = ctx.rate_limit_refresh.lock().await;
+        return cached_rate_limits(app).snapshots;
+    };
+    ctx.wait_launch_network().await;
+    read_selected(app, force, scope).await
+}
+
+// A changed selection, credential or route must be evaluated after an older
+// read releases the lock: it may have used settings that are no longer valid.
+pub(crate) async fn read_after_change(
+    app: &Backend,
+    force: bool,
+    scope: Option<RateLimitProvider>,
+) -> Vec<ProviderRateLimit> {
+    let ctx = app.ctx();
     ctx.wait_launch_network().await;
     // Only a forced read completed while we waited can satisfy another
     // forced request. A startup or panel read may have skipped fresh cards.
@@ -93,21 +117,37 @@ pub async fn get_rate_limits(app: &Backend, force: bool) -> Vec<ProviderRateLimi
         let cache = ctx.rate_limits.lock().unwrap();
         force && cache.completed_forced_reads == requested_after
     };
+    read_selected(app, effective_force, scope).await
+}
+
+async fn read_selected(
+    app: &Backend,
+    force: bool,
+    scope: Option<RateLimitProvider>,
+) -> Vec<ProviderRateLimit> {
+    let ctx = app.ctx();
     // Lock order is settings -> cache, also used by credential mutation commands.
     let (region, generation) = {
         let settings = ctx.settings.lock().unwrap();
         let cache = ctx.rate_limits.lock().unwrap();
         (settings.z_code_quota_region, cache.generation())
     };
-    let selected = selected_providers(app);
+    let mut selected = selected_providers(app);
+    if let Some(provider) = scope {
+        selected.retain(|p| *p == provider);
+        if selected.is_empty() {
+            return cached_rate_limits(app).snapshots;
+        }
+    }
     test_diagnostics::record_refresh_started(&app.options().local_data, selected.clone());
     let due: Vec<_> = selected
         .into_iter()
-        .filter(|p| needs_refresh(app, *p, effective_force))
+        .filter(|p| needs_refresh(app, *p, force))
         .collect();
     {
         let mut cache = ctx.rate_limits.lock().unwrap();
         cache.refreshing = true;
+        cache.refresh_scope = scope;
         cache.refreshing_providers = due.clone();
     }
     let _ = app.emit("rate-limits-updated", cached_rate_limits(app));
@@ -123,17 +163,22 @@ pub async fn get_rate_limits(app: &Backend, force: bool) -> Vec<ProviderRateLimi
     {
         let mut cache = ctx.rate_limits.lock().unwrap();
         cache.refreshing = false;
+        cache.refresh_scope = None;
         cache.refreshing_providers.clear();
-        if effective_force {
+        if force && scope.is_none() {
             cache.completed_forced_reads += 1;
         }
     }
     let _ = app.emit("rate-limits-updated", CachedRateLimits {
         snapshots: result.clone(),
         refreshing: false,
+        scope,
         providers: due,
     });
-    for snapshot in &result {
+    for snapshot in result
+        .iter()
+        .filter(|row| scope.is_none_or(|p| p == row.provider))
+    {
         test_diagnostics::record_result(&app.options().local_data, snapshot);
     }
     result
@@ -211,6 +256,8 @@ pub struct CachedRateLimits {
     snapshots: Vec<ProviderRateLimit>,
     refreshing: bool,
     providers: Vec<RateLimitProvider>,
+    // null = all selected subscriptions; otherwise the requested provider.
+    scope: Option<RateLimitProvider>,
 }
 
 /// What the cards show without reading anything: the last results, or an
@@ -233,6 +280,7 @@ pub fn cached_rate_limits(app: &Backend) -> CachedRateLimits {
         snapshots,
         refreshing: cache.refreshing || !ctx.launch_network_ready(),
         providers: cache.refreshing_providers.clone(),
+        scope: cache.refresh_scope,
     }
 }
 
@@ -243,10 +291,10 @@ pub fn cached_rate_limits(app: &Backend) -> CachedRateLimits {
 /// selection or credential is picked up even if the panel is hidden.
 pub async fn after_settings_change(app: &Backend) -> Vec<ProviderRateLimit> {
     if !app.ctx().launch_network_ready() {
-        app.refresh_quotas();
+        app.refresh_quotas_after_change(None);
         return cached_rate_limits(app).snapshots;
     }
-    app.quotas(true).await
+    read_after_change(app, true, None).await
 }
 
 #[cfg(test)]

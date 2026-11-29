@@ -59,15 +59,18 @@ ShowUninstDetails nevershow
   !define LOGNAME "VibeUsage-Setup.log"
   !define SETUP_MUTEX "VibeUsage.Setup"
   !define IDENTIFIER "ai.vibecafe.vibe-usage.windows"
+  !define TRAY_CLASS "VibeUsage.Native.TrayHost"
 !else if "${KIND}" == "external-test"
   !define LOGNAME "VibeUsage-Test-Setup.log"
   !define SETUP_MUTEX "VibeUsage.Test.Setup"
   !define IDENTIFIER "ai.vibecafe.vibe-usage.windows.external-test"
+  !define TRAY_CLASS "VibeUsage.Test.Native.TrayHost"
 !else
   !error "KIND is release or external-test"
 !endif
 
 !define MAINEXE "vibe-usage-app.exe"
+!define WM_QUIT_REQUEST 0x8003 ; WM_APP + 3 in TrayIcon.cs
 !define MANUFACTURER "vibecafe"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 !define MANUPRODUCTKEY "Software\${MANUFACTURER}\${PRODUCT}"
@@ -247,8 +250,52 @@ Function ${UN}VU_OpenLog
   ${VU_LOG} "----- $2-$3-$4 $5:$6:$7 pid $1"
 FunctionEnd
 
-; $VuTarget: full path of a program. $VuKill 1 ends every process started
-; from it and waits up to 5 s for each to go. Result in $VuHits.
+; $1 is the open process handle whose image matched $VuTarget, $7 its PID.
+; Return the wait result in $0. A single 8 s grace period covers startup,
+; delivery and backend shutdown (up to 5 s, with the tray already removed).
+Function ${UN}VU_RequestQuit
+  Push $R0
+  ${ForEach} $R0 80 1 - 1
+    FindWindow $0 "${TRAY_CLASS}"
+    ${If} $0 <> 0
+      System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r2)'
+      ${If} $2 = $7
+        System::Call 'user32::PostMessageW(p r0, i ${WM_QUIT_REQUEST}, p 0, p 0) i .r2'
+        ${If} $2 <> 0
+          ${VU_LOG} "requested quit from pid $7"
+          IntOp $2 $R0 * 100
+          System::Call 'kernel32::WaitForSingleObject(p r1, i r2) i .r0'
+          ${If} $0 = 258
+            ${VU_LOG} "quit timed out for pid $7"
+          ${EndIf}
+          ${ExitFor}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    System::Call 'kernel32::WaitForSingleObject(p r1, i 100) i .r0'
+    ${If} $0 = 0
+      ${ExitFor}
+    ${EndIf}
+  ${Next}
+  Pop $R0
+FunctionEnd
+
+; $VuKill 2 is the main app. A leftover bundled Node has no tray protocol.
+Function ${UN}VU_EndMatchedProcess
+  ${If} $VuKill == 2
+    Call ${UN}VU_RequestQuit
+    ${If} $0 = 0
+      ${VU_LOG} "pid $7 exited before forced termination"
+      Return
+    ${EndIf}
+  ${EndIf}
+  System::Call 'kernel32::TerminateProcess(p r1, i 1) i .r2'
+  System::Call 'kernel32::WaitForSingleObject(p r1, i 5000) i .r0'
+  ${VU_LOG} "ended pid $7 ($VuTarget): terminate $2, wait $0"
+FunctionEnd
+
+; $VuTarget: full path of a program. $VuKill 0 counts matching processes,
+; 1 ends them, 2 requests a normal app exit first. Result in $VuHits.
 Function ${UN}VU_FindProcesses
   Push $0
   Push $1
@@ -264,7 +311,7 @@ Function ${UN}VU_FindProcesses
   ${If} $2 <> 0
     StrCpy $VuTarget $1
   ${EndIf}
-  ${If} $VuKill == 1
+  ${If} $VuKill != 0
     StrCpy $3 0x00101001 ; PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
   ${Else}
     StrCpy $3 0x00001000 ; PROCESS_QUERY_LIMITED_INFORMATION
@@ -294,10 +341,8 @@ Function ${UN}VU_FindProcesses
             Pop $1
             ${If} $0 == $VuTarget
               IntOp $VuHits $VuHits + 1
-              ${If} $VuKill == 1
-                System::Call 'kernel32::TerminateProcess(p r1, i 1) i .r2'
-                System::Call 'kernel32::WaitForSingleObject(p r1, i 5000) i .r0'
-                ${VU_LOG} "ended pid $7 ($VuTarget): terminate $2, wait $0"
+              ${If} $VuKill != 0
+                Call ${UN}VU_EndMatchedProcess
               ${EndIf}
             ${EndIf}
           ${EndIf}
@@ -322,11 +367,12 @@ FunctionEnd
 ; $VuEnded counts every app process this run has ended; it only grows, so
 ; a retry that finds nothing left still knows the app has to come back.
 Function ${UN}VU_StopApp
-  StrCpy $VuKill 1
+  StrCpy $VuKill 2
   StrCpy $VuTarget "$INSTDIR\${MAINEXE}"
   Call ${UN}VU_FindProcesses
   StrCpy $VuAppHits $VuHits
   IntOp $VuEnded $VuEnded + $VuHits
+  StrCpy $VuKill 1
   StrCpy $VuTarget "$INSTDIR\node\node.exe"
   Call ${UN}VU_FindProcesses
   ${VU_LOG} "stop: app $VuAppHits, node $VuHits"

@@ -10,6 +10,7 @@ using VibeUsage.App.Panel;
 using VibeUsage.App.Settings;
 using VibeUsage.App.Shell;
 using VibeUsage.App.State;
+using VibeUsage.Backend;
 
 namespace VibeUsage.App;
 
@@ -63,6 +64,7 @@ public partial class ShellApp : Application
         // The icon first: at sign-in it is the only thing the user sees.
         tray = new TrayIcon(options.TrayAddFailures);
         tray.SessionEnding += EndSession;
+        tray.QuitRequested += Quit;
 
         var context = SynchronizationContext.Current ?? new DispatcherQueueSynchronizationContext(dispatcher);
         model = new AppModel(BackendHost.Create(options, context));
@@ -76,6 +78,7 @@ public partial class ShellApp : Application
             ShellLog.Write($"backend start failed: {ex.GetType().Name}");
         }
 
+        if (quitting) return;
         panel = new PanelWindow(model, options);
         flyout = new FlyoutController(panel, tray, options) { SettingsWindowHandle = () => settings?.Hwnd ?? IntPtr.Zero };
         flyout.Opening += _ => model.PanelOpening();
@@ -214,12 +217,15 @@ public partial class ShellApp : Application
         try
         {
             model?.Dispose();
+            if (model?.Backend is NativeBackend { CloseError: { } error })
+                ShellLog.Write($"quit: backend close failed {error.Code}");
+            else
+                ShellLog.Write($"quit: backend closed in {watch.ElapsedMilliseconds} ms");
         }
         catch (Exception ex)
         {
             ShellLog.Write($"quit: backend close failed {ex.GetType().Name}");
         }
-        ShellLog.Write($"quit: backend closed in {watch.ElapsedMilliseconds} ms");
         if (panel != null)
         {
             panel.AllowClose = true;

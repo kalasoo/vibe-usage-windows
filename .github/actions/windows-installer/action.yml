@@ -122,6 +122,7 @@ runs:
         if ($env:REHEARSAL -eq 'true') {
           $meta = @{ version = $version; release = $name; installerSha256 = $installerHash; exeSha256 = (Get-FileHash $app).Hash }
           if ($env:BUILD_SHELL -eq 'native') {
+            $meta.ffiSha256 = (Get-FileHash 'out/app/vibe_ffi.dll' -Algorithm SHA256).Hash
             $meta.files = @(Get-ChildItem out/app -File -Recurse | ForEach-Object { [IO.Path]::GetRelativePath("$pwd/out/app", $_.FullName) })
           }
           $meta | ConvertTo-Json | Set-Content bundle/expected.json

@@ -6,7 +6,7 @@ rust-version.workspace = true
 description = "Backend services for the native Windows host"
 
 [features]
-external-test-diagnostics = []
+external-test-diagnostics = ["winreg/transactions"]
 ffi-fixtures = []
 
 [dependencies]
