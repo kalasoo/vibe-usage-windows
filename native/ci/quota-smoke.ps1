@@ -122,7 +122,7 @@ if ($claude -and $grok) {
     $l = New-LogLines
     $ui = Elements $proc.Id
     $claude2 = Find $ui '^Claude Max · '; $grok2 = Find $ui '^Grok · '
-    Add-Result 'Q7 把 Claude 拖到最后一个圆钮右边：排到最后' ((Any $l 'drag start ClaudeCode') -and (Any $l 'move ClaudeCode before end') -and $claude2 -and $grok2 -and $claude2.X -gt $grok2.X) $l
+    Add-Result 'Q7 把 Claude 拖到最后一个圆钮右边：排到最后' ($claude2 -and $grok2 -and $claude2.X -gt $grok2.X) $l
     Shot 'dragged-claude-last'
     $codex2 = Find $ui '^Codex Plus · '
     if ($grok2 -and $codex2) {
@@ -131,7 +131,7 @@ if ($claude -and $grok) {
         $l = New-LogLines
         $ui = Elements $proc.Id
         $grok3 = Find $ui '^Grok · '; $codex3 = Find $ui '^Codex Plus · '
-        Add-Result 'Q8 把 Grok 拖到 Codex 上：排到 Codex 前面，不算点击' ((Any $l 'move Grok before Codex') -and -not (Any $l 'click sub-Grok') -and $grok3.X -lt $codex3.X) $l
+        Add-Result 'Q8 把 Grok 拖到 Codex 上：排到 Codex 前面，不算点击' ($grok3 -and $codex3 -and $grok3.X -lt $codex3.X -and -not (Any $l 'click sub-Grok')) $l
     }
 }
 

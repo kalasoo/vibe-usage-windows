@@ -101,7 +101,7 @@ internal sealed partial class PanelWindow
         content.Children.Add(Sized(Theme.AtBaseline(label, Theme.Ascent(13, Face.Text)), Theme.LineHeight(13, Face.Text)));
         var chevron = QuotaIcons.ChevronRight(Theme.Solid(Theme.TextC(0.7)));
         content.Children.Add(chevron);
-        var go = Bare(content, "empty-settings", "去设置", () => SettingsRequested?.Invoke());
+        var go = Bare(content, "empty-settings", "去设置", () => SettingsRequested?.Invoke(new Settings.SettingsDestination.Quotas()));
         g.Children.Add(Theme.At(go, Theme.LeadingColumnWidth, 3 + 18 + 12));
         return g;
     }
@@ -602,7 +602,7 @@ internal sealed partial class PanelWindow
             line.Children.Add(para);
             var chevron = QuotaIcons.ChevronRight(Theme.Solid(Theme.TextC(0.92 * 0.7)));
             line.Children.Add(chevron);
-            titleLine.Children.Add(Bare(line, "cursor-signin", title, () => SettingsRequested?.Invoke(), on =>
+            titleLine.Children.Add(Bare(line, "cursor-signin", title, () => SettingsRequested?.Invoke(new Settings.SettingsDestination.Quotas(Backend.Provider.Cursor, SignIn: true)), on =>
             {
                 text.Foreground = on ? Theme.Text : restBrush;
             }));

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- The shell's pure parts (open and close rules, tray retry, placement,
        click race, launch options, sync label, path markup, display mapping,
-       demo data and scenes, subscription order), compiled from the app's sources: no WinUI, runs on macOS. -->
+       demo data and scenes, subscription order, the settings window's rules and model), compiled from the app's sources: no WinUI, runs on macOS. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -28,6 +28,9 @@
     <Compile Include="../../src/VibeUsage.App/State/AppModel.cs" Link="App/AppModel.cs" />
     <Compile Include="../../src/VibeUsage.App/State/AppModel.Usage.cs" Link="App/AppModel.Usage.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/ShellLog.cs" Link="App/ShellLog.cs" />
+    <Compile Include="../../src/VibeUsage.App/State/DemoSettings.cs" Link="App/DemoSettings.cs" />
+    <Compile Include="../../src/VibeUsage.App/Settings/SettingsRules.cs" Link="App/SettingsRules.cs" />
+    <Compile Include="../../src/VibeUsage.App/Settings/SettingsModel.cs" Link="App/SettingsModel.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
