@@ -58,7 +58,7 @@ function Get-Dpi([string[]]$Lines) {
 }
 # Check the rendered top edge at the UIA button bounds. A focus request in
 # shell.log cannot tell whether WinUI subsequently painted a ring on another button.
-function Check-OpenFocus([string]$Shot, [bool]$Keyboard) {
+function Check-OpenFocus([string]$Shot, [string]$Focused = '') {
     $path = Join-Path $OutDir "$Tag-$Shot.png"
     $elements = Join-Path $OutDir "$Tag-$Shot-elements.txt"
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $elements
@@ -66,7 +66,7 @@ function Check-OpenFocus([string]$Shot, [bool]$Keyboard) {
     $bmp = [System.Drawing.Bitmap]::new($path)
     $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
     try {
-        foreach ($name in '网页版', '概览') {
+        foreach ($name in '网页版', '收起面板', '概览') {
             $row = Get-Content $elements -Encoding utf8 | Where-Object { $_.StartsWith("Button`t$name`t") } | Select-Object -First 1
             if (-not $row) { Add-Result "$Shot 找不到「$name」按钮" $false; continue }
             $f = $row.Split("`t")
@@ -83,7 +83,7 @@ function Check-OpenFocus([string]$Shot, [bool]$Keyboard) {
                 }
                 if ($bright) { $ring = $true; break }
             }
-            $expected = $Keyboard -and $name -eq '概览'
+            $expected = $name -eq $Focused
             # Save-Screen reports a failed desktop capture as a black bitmap.
             $captured = $width -gt 0 -and $bmp.GetPixel($x, $y).R -gt 0
             Add-Result "$Shot「$name」焦点框实像，应为 $expected" ($captured -and $ring -eq $expected)
@@ -220,7 +220,7 @@ if ($pr) {
     Add-Result "A' 面板离任务栏 $bottomGap、离屏幕右边 $rightGap 像素（应为 6 / 8 DIP = $taskbarGap / $edgeInset 物理像素）" ([Math]::Abs($bottomGap - $taskbarGap) -le 1 -and [Math]::Abs($rightGap - $edgeInset) -le 1)
 } else { Add-Result "A' 未取得面板可见边框" $false }
 Add-Result 'H 鼠标打开不抢前台（输入法中/英不受影响）' (Any $l 'show source=TrayMouse.*isForeground=False')
-Check-OpenFocus '5-click-open' $false
+Check-OpenFocus '5-click-open'
 
 # E: decision 4, no global Esc hotkey.
 Key 0x1B
@@ -330,12 +330,33 @@ Pump 1000
 Add-Result "X' 点过面板里的按钮后键盘仍留在原处（按 Esc 不收起）" (-not (Any (New-LogLines) 'hide reason='))
 Close-Panel
 
-# P: 「设置」 in the panel: the panel closes, settings comes to the front.
+# Dismiss from a mouse-opened panel, then use the same tray icon and settings link.
 Click $ix $iy
 Pump 1500
 New-LogLines | Out-Null
-$pr = Get-PanelRect
-Click ($pr[0] + $pr[2] - [int](40 * $s)) ($pr[1] + [int](22 * $s))
+$headerElements = Join-Path $OutDir "$Tag-header-elements.txt"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $headerElements
+if ($LASTEXITCODE -ne 0) { throw 'Could not read header buttons' }
+$dismiss = Get-ButtonRect $headerElements '收起面板'
+$settingsButton = Get-ButtonRect $headerElements '设置'
+$hwnd = [IntPtr]((Read-Numbers $rectFile)[0])
+$dx = [int]($dismiss[0] + $dismiss[2] / 2)
+$dy = [int]($dismiss[1] + $dismiss[3] / 2)
+Move-Cursor $dx $dy
+Pump 2500
+Check '顶栏 × 悬停显示收起提示' (New-LogLines) 'panel tooltip dismiss'
+Click $dx $dy
+Pump 1000
+$l = New-LogLines
+Add-Result '点击 × 收起面板，原进程继续运行' ((Any $l 'hide reason=dismiss-button auto=False') -and
+    -not [VuNative]::IsWindowVisible($hwnd) -and -not $proc.HasExited) $l
+Click $ix $iy
+Pump 1500
+Add-Result '收起后点托盘图标重新显示同一面板' ((Any (New-LogLines) 'show source=TrayMouse') -and
+    [VuNative]::IsWindowVisible($hwnd) -and -not $proc.HasExited)
+
+# P: 「设置」 in the panel: the panel closes, settings comes to the front.
+Click ($settingsButton[0] + $settingsButton[2] / 2) ($settingsButton[1] + $settingsButton[3] / 2)
 Pump 2000
 $l = New-LogLines
 Add-Result 'P 点面板「设置」：面板收起，设置窗口到最前面' ((Any $l 'hide reason=open-settings') -and (Any $l 'settings shown foreground=True')) $l
@@ -415,12 +436,28 @@ $lp = [IntPtr]((1 -shl 16) -bor 0x401)
 Pump 1500
 $l = New-LogLines
 Add-Result 'K 键盘选中托盘图标回车：面板拿到键盘，焦点框落在第一个控件' ((Any $l 'show source=TrayKeyboard.*activate=True.*isForeground=True') -and (Any $l 'focus \w+ ring=True ok=True')) $l
-Check-OpenFocus '10-keyboard-open' $true
+Check-OpenFocus '10-keyboard-open' '概览'
 Key 0x09
 Pump 300
 Key 0x1B
 Pump 1000
 Check "K' 键盘打开后按 Esc：面板收起" (New-LogLines) 'hide reason=esc'
+
+# The header's last button precedes 概览 in the tab order.
+foreach ($key in 0x20, 0x0D) {
+    Focus-Form
+    [VuNative]::AllowSetForegroundWindow([uint32]$appPid) | Out-Null
+    [VuNative]::PostMessageW($trayHost, 0x8001, $wp, $lp) | Out-Null
+    Pump 1500
+    Key 0x09 @(0x10)
+    Pump 300
+    Check-OpenFocus "dismiss-key-$key" '收起面板'
+    Key $key
+    Pump 1000
+    Add-Result "键盘激活收起按钮（VK $key），面板隐藏、进程仍在" (
+        (Any (New-LogLines) 'hide reason=dismiss-button') -and
+        -not [VuNative]::IsWindowVisible($hwnd) -and -not $proc.HasExited)
+}
 
 # R: a second start of the exe (Start menu, shortcut, restart after an update),
 # launched from the test window so the launcher is the foreground process, as Explorer is.
@@ -456,7 +493,7 @@ $proc = Start-App $base
 Pump 5000
 $l = New-LogLines
 Add-Result 'S1 手动启动：面板打开并拿到键盘' (Any $l 'show source=Startup.*activate=True.*isForeground=True') $l
-Check-OpenFocus 'startup-open' $false
+Check-OpenFocus 'startup-open'
 Click $fx $fy
 Pump 1500
 Check 'S2 手动启动后点回原窗口：面板收起' (New-LogLines) 'hide reason=(deactivated|foreground-changed)'

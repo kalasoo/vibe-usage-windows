@@ -185,6 +185,15 @@ function Read-Numbers([string]$File) {
     return @($txt.Split(' ') | ForEach-Object { [long]$_ })
 }
 
+# Button bounds in physical screen pixels from ui-elements.ps1.
+function Get-ButtonRect([string]$Elements, [string]$Name) {
+    foreach ($line in Get-Content $Elements -Encoding utf8) {
+        $f = $line.Split([char]9)
+        if ($f[0] -eq 'Button' -and $f[1] -eq $Name) { return [int[]]($f[2..5]) }
+    }
+    throw "Missing button $Name"
+}
+
 # Reads the window with PrintWindow (PW_RENDERFULLCONTENT, so other windows
 # on top don't matter), cropped to the visible frame when supplied.
 function Get-WindowCapture([long]$Hwnd, [int[]]$Visible, [string]$Path) {

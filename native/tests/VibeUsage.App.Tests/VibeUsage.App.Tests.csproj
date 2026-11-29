@@ -21,6 +21,7 @@
     <Compile Include="../../src/VibeUsage.App/Shell/PanelMotion.cs" Link="App/PanelMotion.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/PanelPlacement.cs" Link="App/PanelPlacement.cs" />
     <Compile Include="../../src/VibeUsage.App/Panel/SyncLabel.cs" Link="App/SyncLabel.cs" />
+    <Compile Include="../../src/VibeUsage.App/Panel/PanelWindow.Commands.cs" Link="App/PanelWindow.Commands.cs" />
     <Compile Include="../../src/VibeUsage.App/Panel/PathMarkup.cs" Link="App/PathMarkup.cs" />
     <Compile Include="../../src/VibeUsage.App/Panel/ProviderMarks.cs" Link="App/ProviderMarks.cs" />
     <Compile Include="../../src/VibeUsage.App/State/DisplayMapping.cs" Link="App/DisplayMapping.cs" />
