@@ -13,8 +13,9 @@ namespace VibeUsage.App.Shell;
 ///    icon reported a button-down shortly after the auto-close. The next
 ///    click within <see cref="SwallowExpiryMs"/> is swallowed. This covers a
 ///    slow press-and-hold, which a pure timer would miss.
-/// 2. If the icon position is unknown, use the short auto-close grace.
-///    A confirmed click elsewhere must allow a fresh press to reverse the close.
+/// 2. A taskbar touch can leave the mouse pointer elsewhere. Keep the short
+///    grace for a taskbar dismissal. A dismissal to another app allows an
+///    immediate fresh tray press.
 /// </summary>
 public sealed class TrayToggleGate
 {
@@ -28,24 +29,30 @@ public sealed class TrayToggleGate
     private long _lastAutoClose = long.MinValue / 2;
     private long _swallowUntil = long.MinValue / 2;
     private long _lastKeySelect = long.MinValue / 2;
+    private bool _cursorWasOffIcon;
 
     /// <summary>The panel closed by itself (lost activation, foreground moved).</summary>
-    public void OnAutoClose(long now, bool? cursorOnIcon)
+    public void OnAutoClose(long now, bool? cursorOnIcon, bool fromTaskbar)
     {
-        if (cursorOnIcon == false) { Reset(); return; }
+        if (!fromTaskbar) { Reset(); return; }
+        _cursorWasOffIcon = cursorOnIcon == false;
         _lastAutoClose = now;
         if (cursorOnIcon == true) _swallowUntil = now + SwallowExpiryMs;
     }
 
-    /// <summary>The icon reported a left button-down.</summary>
-    public void OnButtonDown(long now, bool panelVisible)
+    /// <summary>Explorer can report the icon press before or after auto-close.</summary>
+    public void OnButtonDown(long now, bool panelVisible, bool? cursorOnIcon)
     {
-        if (!panelVisible && now - _lastAutoClose <= ButtonDownWindowMs) _swallowUntil = now + SwallowExpiryMs;
+        if (!panelVisible && _cursorWasOffIcon && cursorOnIcon == true)
+            Reset(); // pointer moved onto the icon for a fresh press
+        else if (panelVisible || now - _lastAutoClose <= ButtonDownWindowMs)
+            _swallowUntil = now + SwallowExpiryMs;
     }
 
     /// <summary>Right-click menu, explicit open or close: forget pending swallows.</summary>
     public void Reset()
     {
+        _cursorWasOffIcon = false;
         _swallowUntil = long.MinValue / 2;
         _lastAutoClose = long.MinValue / 2;
     }

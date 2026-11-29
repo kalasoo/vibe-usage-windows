@@ -100,7 +100,7 @@ public partial class ShellApp : Application
         panel.QuitRequested += Quit;
         panel.SettingsRequested += destination =>
         {
-            flyout.Hide("open-settings", auto: false);
+            flyout.Hide("open-settings");
             OpenSettings(destination);
         };
         if (options.IconFile is string file) StartIconFile(file, dispatcher);
@@ -213,8 +213,9 @@ public partial class ShellApp : Application
         ShellLog.Write("quit");
         tooltipClock?.Stop();
         iconFileTimer?.Stop();
-        flyout?.Hide("quit", auto: false);
         flyout?.Dispose();
+        if (options.RectFile != null && panel != null)
+            ShellLog.Write($"quit: panel visible before backend close={Win32.IsWindowVisible(panel.Hwnd)}");
         settingsModel?.Dispose();
         if (settings != null)
         {
@@ -257,7 +258,6 @@ public partial class ShellApp : Application
         try
         {
             iconFileTimer?.Stop();
-            flyout?.Hide("session-end", auto: false);
             flyout?.Dispose();
             settingsModel?.Dispose();
             settings?.AppWindow.Hide();

@@ -47,8 +47,12 @@ internal sealed partial class PanelWindow
     public void PlaceCard(Box card, Box host, double scale, TaskbarEdge edge, bool farCorner)
     {
         (cardBounds, hostBounds, dpiScale) = (card, host, scale);
-        Canvas.SetLeft(surface, (card.X - host.X) / scale);
-        Canvas.SetTop(surface, (card.Y - host.Y) / scale);
+        // Canvas positions are client-relative. The layered input bitmap below
+        // is window-relative. A non-client inset must not move the visible card.
+        var origin = new Win32.POINT();
+        bool located = Win32.ClientToScreen(Hwnd, ref origin);
+        Canvas.SetLeft(surface, (card.X - (located ? origin.X : host.X)) / scale);
+        Canvas.SetTop(surface, (card.Y - (located ? origin.Y : host.Y)) / scale);
         surface.Width = card.W / scale;
         surface.Height = card.H / scale;
         surfaceVisual.CenterPoint = PanelMotion.Pivot(edge, farCorner, (float)surface.Width, (float)surface.Height);

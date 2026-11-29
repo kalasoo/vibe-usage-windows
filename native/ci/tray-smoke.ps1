@@ -285,9 +285,9 @@ Pump 1500
 $l = New-LogLines
 Add-Result 'D 按住图标 0.9 秒再松开：收起不重开' ((-not (Any $l 'show source=')) -and (Any $l 'hide reason=')) $l
 
-# F1-F3 at the original cadence, F4-F6 close on first visibility and reopen.
-Add-Type -Path "$PSScriptRoot/PanelHostEdges.cs","$PSScriptRoot/PanelFrameSampler.cs" -ReferencedAssemblies @(
-    'System.Collections', 'System.Drawing.Primitives', 'System.Threading.Thread', 'System.Runtime.InteropServices', [System.Drawing.Bitmap].Assembly.Location)
+# F4-F6 close on the first frame eligible for the ink check and reopen.
+Add-Type -Path "$PSScriptRoot/PanelHostEdges.cs","$PSScriptRoot/PanelFrameProbe.cs","$PSScriptRoot/PanelFrameSampler.cs" -ReferencedAssemblies @(
+    'System.Collections', 'System.Drawing.Primitives', 'System.Numerics.Vectors', 'System.Threading.Thread', 'System.Runtime.InteropServices', [System.Drawing.Bitmap].Assembly.Location)
 try {
     foreach ($withMotion in $false, $true) {
         $beforeOpeningChecks = $script:Results.Count
@@ -297,7 +297,7 @@ try {
         Pump 800
         $l = New-LogLines
         $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
-        Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次）" ($shows -eq 6 -and $hides -eq 6) ($l | Where-Object { $_ -match 'presentWaitMs=|hide reason=' })
+        Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次）" ($shows -eq 6 -and $hides -eq 6) ($l | Where-Object { $_ -match 'tray select|show source=|hide reason=' })
         Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|DwmFlush before reveal failed'))
     }
     $panelHandle = [IntPtr]((Read-Numbers $rectFile)[0])
@@ -526,9 +526,13 @@ if ($ic) { $ix = $ic[0]; $iy = $ic[1] }
 Click $ix $iy
 Pump 1500
 $pr = Get-PanelRect
+New-LogLines | Out-Null
 Click ($pr[0] + $pr[2] - [int](34 * $s)) ($pr[1] + $pr[3] - [int](19 * $s))
 $exited = $proc.WaitForExit(10000)
-Add-Result 'P2 底栏电源键：退出' ($exited -and (Wait-LogLine 'click quit' 1000)) (New-LogLines)
+$l = New-LogLines
+Add-Result 'P2 底栏电源键：后端关闭前窗口已隐藏，随后进程退出' ($exited -and
+    (Any $l 'click quit') -and (Any $l 'quit: panel visible before backend close=False') -and
+    (Any $l 'quit: backend closed in')) $l
 
 # ES: shutdown or sign-out: the app closes the backend and leaves in time.
 Stop-App

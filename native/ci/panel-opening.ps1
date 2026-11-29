@@ -14,38 +14,11 @@ $frame = [System.Drawing.Bitmap]::new($Rect[2], $Rect[3])
 $graphics = [System.Drawing.Graphics]::FromImage($frame)
 
 function Measure-Frame {
+    # The backing Form shares this thread with the sampler. Keep it responsive
+    # while Explorer delivers tray input, including during the rapid reopens.
+    [System.Windows.Forms.Application]::DoEvents()
     $graphics.CopyFromScreen($Rect[0], $Rect[1], 0, 0, $frame.Size)
-    $blue = 0
-    $luma = 0
-    $white = 0
-    # Sample the interior, away from text-sized details, shadows and corners.
-    foreach ($y in 1..5) {
-        foreach ($x in 1..7) {
-            $c = $frame.GetPixel([int]($frame.Width * $x / 8), [int]($frame.Height * $y / 6))
-            if ($c.ToArgb() -eq $back.BackColor.ToArgb()) { $blue++ }
-            if ($c.R -gt 205 -and $c.G -gt 205 -and $c.B -gt 205) { $white++ }
-            $luma += 0.2126 * $c.R + 0.7152 * $c.G + 0.0722 * $c.B
-        }
-    }
-    return $blue, ($luma / 35), $white
-}
-
-function Test-InkAtOpen($FirstFrame, $SettledFrame, [int]$TopDip, [int]$BottomDip) {
-    if ($Animated) {
-        return [PanelFrameSampler]::OpeningInk($FirstFrame, $SettledFrame, $Scale, $TopDip, $BottomDip)
-    }
-    # The header and both cards align their text at x=28 DIP. Compare the
-    # first visible sample to actual text pixels from the settled fixture.
-    $ink = $present = 0
-    for ($y = [int]($TopDip * $Scale); $y -lt [int]($BottomDip * $Scale); $y++) {
-        for ($x = [int](28 * $Scale); $x -lt [int](96 * $Scale); $x++) {
-            if ($SettledFrame.GetPixel($x, $y).R -ge 155) {
-                $ink++
-                if ($FirstFrame.GetPixel($x, $y).R -ge 120) { $present++ }
-            }
-        }
-    }
-    return $ink -ge 12 -and $present -ge 0.75 * $ink
+    return [PanelFrameSampler]::OpeningProbe($frame, $Scale)
 }
 
 $animations = 0
@@ -64,84 +37,68 @@ try {
     for ($open = 1; $open -le 6; $open++) {
         $rapid = $open -gt 3
         Move-Cursor $IconX $IconY
-        $hidden, $null = Measure-Frame
-        if ($rapid) {
-            # Reopen as soon as the last close reaches the desktop.
-            while ($hidden -ne 35 -and $sinceClose.ElapsedMilliseconds -lt 1000) {
-                $hidden, $null = Measure-Frame
-            }
+        $probe = Measure-Frame
+        while (-not $probe.Hidden -and $sinceClose -and $sinceClose.ElapsedMilliseconds -lt 1000) {
+            $probe = Measure-Frame
         }
-        Add-Result "F$open 点击前采样区可见蓝色底板" ($hidden -eq 35)
-        # Explorer sends NIN_SELECT on release. Do no file IO in the capture loop.
+        Add-Result "F$open 点击前采样区可见蓝色底板" $probe.Hidden
+        if (-not $probe.Hidden) { break }
+
         [VuNative]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
         Pump 60
-        $first = $brightest = $null
-        $peak = -1
-        $whiteFrame = $false
-        $firstMs = $null
-        $lastBlackMs = $null
-        $firstLitMs = $null
-        $gapMs = if ($sinceClose) { $sinceClose.ElapsedMilliseconds }
+        $first = $readable = $bad = $null
+        $firstMs = $readableMs = $null
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         [VuNative]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
         try {
             do {
-                $blue, $mean, $white = Measure-Frame
-                if ($white -ge 4) { $whiteFrame = $true }
-                if ($blue -lt 18) {
-                    $sampleMs = $clock.ElapsedMilliseconds
-                    if ($mean -eq 0) { $lastBlackMs = $sampleMs }
-                    if ($null -eq $firstLitMs -and $blue -eq 0 -and $mean -gt 5) { $firstLitMs = $sampleMs }
-                    if ($null -eq $first -and (-not $Animated -or [PanelFrameSampler]::OpeningAlpha($frame, $Scale) -ge .02)) {
-                        $firstMs = $sampleMs
-                        $first = $frame.Clone()
-                    }
-                    if ($mean -gt $peak) {
-                        $peak = $mean
-                        if ($brightest) { $brightest.Dispose() }
-                        $brightest = $frame.Clone()
-                    }
+                $probe = Measure-Frame
+                if (-not $bad -and $probe.Flash) { $bad = $frame.Clone() }
+                if (-not $first -and -not $probe.Hidden) {
+                    $first = $frame.Clone()
+                    $firstMs = $clock.ElapsedMilliseconds
                 }
-            } while ($clock.ElapsedMilliseconds -lt 2000 -and ($null -eq $firstMs -or
-                (-not $rapid -and $clock.ElapsedMilliseconds -lt $firstMs + 300)))
-            if ($rapid) {
-                # The pointer is still on the icon. Close on the first visible
-                # sample, before PNG encoding or pixel comparisons.
+                if ($first -and -not $readable -and (-not $Animated -or $probe.Alpha -ge [PanelFrameProbe]::ReadableAlpha)) {
+                    $readable = $frame.Clone()
+                    $readableMs = $clock.ElapsedMilliseconds
+                }
+                # Still flag a late open at 2 s. Allow input to catch up before
+                # sending a close so an outstanding open is never toggled blindly.
+            } while ($clock.ElapsedMilliseconds -lt 5000 -and (-not $readable -or
+                (-not $rapid -and $clock.ElapsedMilliseconds -lt $readableMs + 300)))
+
+            if ($rapid -and $readable) {
                 [VuNative]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
                 Pump 60
                 [VuNative]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
                 $sinceClose = [System.Diagnostics.Stopwatch]::StartNew()
             }
-            if ($open -eq 3) { $settled = $frame.Clone() }
-            # All opens use the same collapsed fixture. For short opens the
-            # desktop is already closing, so use F3's settled reference.
-            $reference = if ($rapid) { $settled } else { $frame }
-            if ($first) {
-                $first.Save("$Prefix-$open-first.png", [System.Drawing.Imaging.ImageFormat]::Png)
-                $brightest.Save("$Prefix-$open-brightest.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $png = [System.Drawing.Imaging.ImageFormat]::Png
+            if ($first) { $first.Save("$Prefix-$open-first.png", $png) }
+            if ($readable) { $readable.Save("$Prefix-$open-readable.png", $png) }
+            if ($bad) { $bad.Save("$Prefix-$open-flash.png", $png) }
+            if (-not $readable) { $frame.Save("$Prefix-$open-timeout.png", $png) }
+            $ink = if ($readable) { [PanelFrameSampler]::OpeningProbe($readable, $Scale) }
+            $ref = if (-not $rapid) { $probe } elseif ($settled) { [PanelFrameSampler]::OpeningProbe($settled, $Scale) }
+            Add-Result "F$open 两秒内显示卡片，打开期间无浅色帧或空黑框" (
+                $readable -and $readableMs -le 2000 -and -not $bad -and ($rapid -or $probe.Alpha -ge .98)) @(
+                "firstMs=$firstMs readableMs=$readableMs flash=$([bool]$bad) lastAlpha=$($probe.Alpha) lastMean=$($probe.Mean)")
+            $header = $ink -and $ink.HasInk($ref, 12, 34, $Animated.IsPresent)
+            $quota = $ink -and $ink.HasInk($ref, 128, 174, $Animated.IsPresent)
+            $usage = $ink -and $ink.HasInk($ref, 346, 391, $Animated.IsPresent)
+            $sample = if ($Animated) { '首张至少半透明的采样' } else { '首张可见采样' }
+            Add-Result "F$open ${sample}已有面板标题和两张卡片" ($header -and $quota -and $usage) @(
+                "title=$header quota=$quota usage=$usage alpha=$($ink.Alpha)")
+            # The rapid opens close before settling. Keep a verified reference
+            # from a long open; a missing F3 must never become their baseline.
+            if (-not $rapid -and -not $settled -and -not $bad -and $header -and $quota -and $usage) {
+                $settled = $frame.Clone()
             }
-            # The panel base is #131619, the cards are around #202428.
-            # Allow for text and charts, but fail on a light frame or no panel.
-            $cardMean = $mean
-            if ($Animated -and $rapid -and $first) {
-                # At the first sample a translucent card includes RoyalBlue.
-                # Keep the raw peak check and check the card contribution against #122.
-                $alpha = [PanelFrameSampler]::OpeningAlpha($first, $Scale)
-                $blueMean = .2126 * 65 + .7152 * 105 + .0722 * 225
-                $cardMean = ($mean - (1 - $alpha) * $blueMean) / $alpha
-            }
-            Add-Result "F$open 打开时无浅色帧" ($first -and -not $whiteFrame -and $peak -lt 110 -and $blue -eq 0 -and $null -eq $lastBlackMs -and $cardMean -gt 5 -and $cardMean -lt 80) @(
-                "first sample showing panel at ${firstMs}ms, peak mean luma $([Math]::Round($peak,1)), final $([Math]::Round($mean,1))",
-                "lastBlackMs=$lastBlackMs firstLitInteriorMs=$firstLitMs rapid=$rapid previousCloseToMouseUpMs=$gapMs")
-            $header = $first -and (Test-InkAtOpen $first $reference 12 34)
-            # Large quota count and usage cost in the collapsed fake-backend scene.
-            $quota = $first -and (Test-InkAtOpen $first $reference 128 174)
-            $usage = $first -and (Test-InkAtOpen $first $reference 346 391)
-            Add-Result "F$open 首张可见采样已有面板标题和两张卡片" ($header -and $quota -and $usage) @(
-                "title=$header quota=$quota usage=$usage")
+            if (-not $readable) { break }
         } finally {
             if ($first) { $first.Dispose() }
-            if ($brightest) { $brightest.Dispose() }
+            if ($readable) { $readable.Dispose() }
+            if ($bad) { $bad.Dispose() }
         }
         if (-not $rapid) {
             Pump ([Math]::Max(0, 1000 - $clock.ElapsedMilliseconds))

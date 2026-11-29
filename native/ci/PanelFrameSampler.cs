@@ -14,18 +14,16 @@ public sealed class PanelFrameSampler : IDisposable
     readonly double dpi;
     readonly Bitmap frame;
     readonly Graphics graphics;
-    Bitmap first, moving, edgeFailure;
+    Bitmap first, readable, moving, edgeFailure, flash;
     readonly Rectangle host;
     readonly int[] desktop, pixels;
     public string EdgeLine { get; private set; }
-    Rectangle firstBounds;
-    double firstAlpha;
     public readonly List<Rectangle> Bounds = new List<Rectangle>();
     public readonly List<double> Alphas = new List<double>();
     public long FirstVisibleMs = -1;
     public long MouseUpMs;
     public double PeakLuma;
-    public bool WhiteFrame, BlackFrame;
+    public bool Flashed => flash != null;
 
     public PanelFrameSampler(Rectangle area, Rectangle settled, double dpi, Rectangle host, Bitmap hidden)
     {
@@ -50,57 +48,41 @@ public sealed class PanelFrameSampler : IDisposable
         finally { image.UnlockBits(bits); }
     }
 
-    // The middle of the footer is the panel base (#131619). Against RoyalBlue
-    // (65,105,225), its blue channel measures the visible opacity. Find edges
-    // at half that contrast, excluding the much fainter drop shadow.
-    static Rectangle ReadBounds(Bitmap frame, Rectangle area, Rectangle settled, double dpi, out double alpha)
+    public static PanelFrameProbe OpeningProbe(Bitmap frame, double dpi)
     {
-        int x = settled.X + settled.Width / 2 - area.X;
-        int y = settled.Bottom - (int)(10 * dpi) - area.Y;
-        alpha = Math.Min(1, Math.Max(0, (225 - frame.GetPixel(x, y).B) / 200.0));
-        if (alpha < .02) return Rectangle.Empty;
-        double threshold = 225 - 100 * alpha;
-        int l = 0, t = 0, r = frame.Width - 1, b = frame.Height - 1;
-        while (l < r && frame.GetPixel(l, y).B > threshold) l++;
-        while (r > l && frame.GetPixel(r, y).B > threshold) r--;
-        while (t < b && frame.GetPixel(x, t).B > threshold) t++;
-        while (b > t && frame.GetPixel(x, b).B > threshold) b--;
-        return Rectangle.FromLTRB(l + area.X, t + area.Y, r + 1 + area.X, b + 1 + area.Y);
+        return new PanelFrameProbe(frame.GetPixel, frame.Size, new Rectangle(Point.Empty, frame.Size), dpi);
+    }
+
+    PanelFrameProbe Probe(Func<int, int, Color> pixel)
+    {
+        var local = settled;
+        local.Offset(-area.X, -area.Y);
+        return new PanelFrameProbe(pixel, frame.Size, local, dpi);
     }
 
     void Sample(long ms)
     {
         graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
+        ReadPixels(frame, pixels);
         if (edgeFailure == null)
         {
-            ReadPixels(frame, pixels);
             EdgeLine = PanelHostEdges.FindLine(pixels, desktop, area.Width, host);
             if (EdgeLine != null) edgeFailure = (Bitmap)frame.Clone();
         }
-        double luma = 0, alpha;
-        int white = 0, black = 0, n = 0;
-        for (int y = 8; y < frame.Height; y += 19)
-        for (int x = 8; x < frame.Width; x += 23)
-        {
-            Color c = frame.GetPixel(x, y);
-            luma += .2126 * c.R + .7152 * c.G + .0722 * c.B;
-            if (Math.Min(c.R, Math.Min(c.G, c.B)) > 205) white++;
-            if (Math.Max(c.R, Math.Max(c.G, c.B)) < 5) black++;
-            n++;
-        }
-        PeakLuma = Math.Max(PeakLuma, luma / n);
-        WhiteFrame |= white > n * .10;
-        BlackFrame |= black > n * .10;
-        var bounds = ReadBounds(frame, area, settled, dpi, out alpha);
+        var probe = Probe((x, y) => Color.FromArgb(pixels[y * area.Width + x]));
+        PeakLuma = Math.Max(PeakLuma, probe.Mean);
+        if (probe.Flash && flash == null) flash = (Bitmap)frame.Clone();
+        double alpha = probe.Alpha;
+        var bounds = probe.Bounds;
+        if (!bounds.IsEmpty) bounds.Offset(area.Location);
         Bounds.Add(bounds);
         Alphas.Add(alpha);
         if (!bounds.IsEmpty && first == null)
         {
             FirstVisibleMs = ms;
             first = (Bitmap)frame.Clone();
-            firstBounds = bounds;
-            firstAlpha = alpha;
         }
+        if (readable == null && alpha >= PanelFrameProbe.ReadableAlpha) readable = (Bitmap)frame.Clone();
         if (!bounds.IsEmpty && moving == null && (alpha < .95 ||
             (bounds.Top < settled.Top - 3 && bounds.Top > area.Top + 30 * dpi)))
             moving = (Bitmap)frame.Clone();
@@ -108,30 +90,30 @@ public sealed class PanelFrameSampler : IDisposable
 
     // Button-down can itself dismiss an activated panel. Capture before down,
     // through up and until settled; the optional second tap reverses a close.
-    public void Tap(Action down, Action up, bool reverse)
+    public void Tap(Action down, Action up, bool reverse, Action pump)
     {
         var clock = Stopwatch.StartNew();
         int tapEvent = 0;
-        int[] times = reverse ? new int[] { 8, 32, 68, 92 } : new int[] { 8, 32 };
         do
         {
+            pump();
             long ms = clock.ElapsedMilliseconds;
-            if (tapEvent < times.Length && ms >= times[tapEvent])
-            {
-                if ((tapEvent++ % 2) == 0) down();
-                else { MouseUpMs = ms; up(); }
-            }
+            if (tapEvent == 0 && ms >= 8) { down(); tapEvent++; }
+            else if (tapEvent == 1 && ms >= 32) { MouseUpMs = ms; up(); tapEvent++; }
             Sample(ms);
+            if (reverse && tapEvent == 2 && Alphas[Alphas.Count - 1] < .97)
+            {
+                // Send the second click during an observed fade. A fixed delay
+                // can land before Explorer delivers even the first mouse-up.
+                down(); up(); tapEvent++;
+            }
             Thread.Sleep(3);
         } while (clock.ElapsedMilliseconds < 850);
     }
 
-    // Map the #122 settled ink samples into the first detectable pose.
-    // Test their blended red channel, allowing two pixels for resampling.
-    public bool FirstHasInk(int topDip, int bottomDip)
+    public bool ReadableHasInk(int topDip, int bottomDip)
     {
-        if (first == null) return false;
-        return HasInk(first, frame, area, settled, firstBounds, firstAlpha, dpi, topDip, bottomDip);
+        return readable != null && Probe(readable.GetPixel).HasInk(Probe(frame.GetPixel), topDip, bottomDip);
     }
 
     // The receiver must see through the shadow, but the desktop image must
@@ -151,45 +133,11 @@ public sealed class PanelFrameSampler : IDisposable
         return true;
     }
 
-    // F4-F6 close on first visibility. Their reference is F3's settled frame,
-    // cropped to the original card rectangle by panel-opening.ps1.
-    public static bool OpeningInk(Bitmap first, Bitmap reference, double dpi, int topDip, int bottomDip)
-    {
-        var crop = new Rectangle(Point.Empty, first.Size);
-        double alpha;
-        var bounds = ReadBounds(first, crop, crop, dpi, out alpha);
-        return !bounds.IsEmpty && HasInk(first, reference, crop, crop, bounds, alpha, dpi, topDip, bottomDip);
-    }
-
-    public static double OpeningAlpha(Bitmap frame, double dpi)
-    {
-        return Math.Clamp((225 - frame.GetPixel(frame.Width / 2, frame.Height - (int)(10 * dpi)).B) / 200.0, 0, 1);
-    }
-
-    static bool HasInk(Bitmap first, Bitmap frame, Rectangle area, Rectangle settled, Rectangle firstBounds,
-        double firstAlpha, double dpi, int topDip, int bottomDip)
-    {
-        int ink = 0, present = 0;
-        double scale = (double)firstBounds.Width / settled.Width;
-        for (int y = (int)(topDip * dpi); y < (int)(bottomDip * dpi); y++)
-        for (int x = (int)(28 * dpi); x < (int)(96 * dpi); x++)
-        {
-            if (frame.GetPixel(settled.X - area.X + x, settled.Y - area.Y + y).R < 155) continue;
-            ink++;
-            int fx = firstBounds.X - area.X + (int)Math.Round(x * scale);
-            int fy = firstBounds.Y - area.Y + (int)Math.Round(y * scale);
-            bool found = false;
-            for (int yy = Math.Max(0, fy - 2); !found && yy <= Math.Min(first.Height - 1, fy + 2); yy++)
-            for (int xx = Math.Max(0, fx - 2); !found && xx <= Math.Min(first.Width - 1, fx + 2); xx++)
-                found = first.GetPixel(xx, yy).R >= 65 + (120 - 65) * firstAlpha;
-            if (found) present++;
-        }
-        return ink >= 12 && present >= ink * .75;
-    }
-
     public void Save(string prefix)
     {
         if (first != null) first.Save(prefix + "-first.png", ImageFormat.Png);
+        if (readable != null) readable.Save(prefix + "-readable.png", ImageFormat.Png);
+        if (flash != null) flash.Save(prefix + "-flash.png", ImageFormat.Png);
         if (moving != null) moving.Save(prefix + "-moving.png", ImageFormat.Png);
         if (edgeFailure != null) edgeFailure.Save(prefix + "-host-edge.png", ImageFormat.Png);
         frame.Save(prefix + "-end.png", ImageFormat.Png);
@@ -198,6 +146,8 @@ public sealed class PanelFrameSampler : IDisposable
     public void Dispose()
     {
         if (first != null) first.Dispose();
+        if (readable != null) readable.Dispose();
+        if (flash != null) flash.Dispose();
         if (moving != null) moving.Dispose();
         if (edgeFailure != null) edgeFailure.Dispose();
         graphics.Dispose();

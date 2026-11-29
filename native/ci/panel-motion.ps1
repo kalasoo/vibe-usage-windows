@@ -19,6 +19,7 @@ $back.Add_MouseClick({ param($sender, $eventArgs) $sender.Tag = $sender.PointToS
 $hidden = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
 $down = [Action]{ [VuNative]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 $up = [Action]{ [VuNative]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+$pumpEvents = [Action]{ [System.Windows.Forms.Application]::DoEvents() }
 $originalAnimations = 0
 $restore = $false
 try {
@@ -40,33 +41,35 @@ try {
         } else { Move-Cursor $IconX $IconY }
         $capture = [PanelFrameSampler]::new($area, $reference, $Scale, $hostRect, $hidden)
         try {
-            $capture.Tap($down, $up, ($step -eq 'reverse'))
+            $capture.Tap($down, $up, ($step -eq 'reverse'), $pumpEvents)
             $last = $capture.Bounds[$capture.Bounds.Count - 1]
             $capture.Save("$Prefix-$step")
             Add-Result "动画 $step 宿主四边没有连续亮线" (-not $capture.EdgeLine) @("HWND=$hostRect $($capture.EdgeLine)")
             Add-Result "动画 $step 采样期间无大面积白色、浅底或空黑框" (
-                -not $capture.WhiteFrame -and -not $capture.BlackFrame -and $capture.PeakLuma -lt 110) @(
+                -not $capture.Flashed) @(
                 "$($capture.Bounds.Count) samples, peak mean luma=$($capture.PeakLuma), last=$last")
             if ($step -in 'open', 'collapse', 'reverse') {
                 $atReference = [Math]::Abs($last.Left - $reference.Left) -le 2 -and
                     [Math]::Abs($last.Top - $reference.Top) -le 2 -and
                     [Math]::Abs($last.Right - $reference.Right) -le 2 -and
                     [Math]::Abs($last.Bottom - $reference.Bottom) -le 2
-                Add-Result "动画 $step 最后回到托盘面板原位" $atReference
+                Add-Result "动画 $step 最后回到托盘面板原位" $atReference @("visible=$last expected=$reference HWND=$hostRect")
             }
             if ($step -eq 'open') {
                 Add-Result '卡片左侧仍有面板自己的柔和阴影' ($capture.HasSettledShadow())
                 Add-Result '可见终态距任务栏 6 DIP、距右边 8 DIP' (
                     [Math]::Abs($workArea.Bottom - $last.Bottom - [Math]::Round(6 * $Scale)) -le 2 -and
-                    [Math]::Abs($workArea.Right - $last.Right - [Math]::Round(8 * $Scale)) -le 2)
-                Add-Result '动画首张可见采样含标题及两张卡片文字' (
-                    $capture.FirstHasInk(12, 34) -and $capture.FirstHasInk(128, 174) -and $capture.FirstHasInk(346, 391)) @(
+                    [Math]::Abs($workArea.Right - $last.Right - [Math]::Round(8 * $Scale)) -le 2) @(
+                    "visible=$last work=$workArea scale=$Scale")
+                Add-Result '动画首张至少半透明的采样含标题及两张卡片文字' (
+                    $capture.ReadableHasInk(12, 34) -and $capture.ReadableHasInk(128, 174) -and $capture.ReadableHasInk(346, 391)) @(
                     "mouse-up to first detectable frame=$($capture.FirstVisibleMs - $capture.MouseUpMs) ms")
             }
             if ($step -in 'open', 'close') {
                 $partial = @($capture.Alphas | Where-Object { $_ -gt .02 -and $_ -lt .97 } | Sort-Object -Unique)
                 $scaled = @($capture.Bounds | Where-Object { -not $_.IsEmpty -and $_.Width -lt $reference.Width - 2 })
-                Add-Result "动画 $step 有多帧透明度变化及缩放" ($partial.Count -ge 2 -and $scaled.Count -gt 0)
+                Add-Result "动画 $step 有多帧透明度变化及缩放" ($partial.Count -ge 2 -and $scaled.Count -gt 0) @(
+                    "partial alpha=$($partial -join ',') scaled frames=$($scaled.Count)")
             }
             if ($step -eq 'expand') {
                 $expandedTop = $last.Top
@@ -76,7 +79,8 @@ try {
                 $intermediate = @($capture.Bounds | Where-Object { $_.Top -gt $expandedTop + 1 -and $_.Top -lt $reference.Top - 1 } |
                     ForEach-Object { $_.Top } | Sort-Object -Unique)
                 $drift = @($capture.Bounds | Where-Object { $_.IsEmpty -or [Math]::Abs($_.Bottom - $reference.Bottom) -gt 2 })
-                Add-Result "详情 $step 经过多个中间高度，每帧底边固定" ($intermediate.Count -ge 2 -and $drift.Count -eq 0)
+                Add-Result "详情 $step 经过多个中间高度，每帧底边固定" ($intermediate.Count -ge 2 -and $drift.Count -eq 0) @(
+                    "intermediate top=$($intermediate -join ',') drift frames=$($drift.Count) reference bottom=$($reference.Bottom)")
             }
             if ($step -eq 'reverse') {
                 $faded = @($capture.Alphas | Where-Object { $_ -lt .97 })

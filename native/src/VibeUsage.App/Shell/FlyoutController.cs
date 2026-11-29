@@ -91,11 +91,11 @@ internal sealed partial class FlyoutController : IDisposable
         appProc = OnForegroundAppEvent;
 
         panel.Activated += OnPanelActivated;
-        panel.CloseRequested += reason => Hide(reason, auto: false);
+        panel.CloseRequested += reason => Hide(reason);
         panel.ContentHeightChanged += OnContentHeightChanged;
         panel.DetailsToggled += OnDetailsToggled;
         tray.Selected += OnTraySelected;
-        tray.LeftButtonDown += () => gate.OnButtonDown(Now, visible);
+        tray.LeftButtonDown += () => gate.OnButtonDown(Now, visible, visible ? null : CursorOnIcon());
     }
 
     /// <summary>
@@ -155,7 +155,7 @@ internal sealed partial class FlyoutController : IDisposable
                 Show(at, keyboard ? OpenSource.TrayKeyboard : OpenSource.TrayMouse);
                 break;
             case TrayToggleGate.Decision.Close:
-                Hide("tray-click", auto: false);
+                Hide("tray-click");
                 break;
         }
     }
@@ -163,7 +163,7 @@ internal sealed partial class FlyoutController : IDisposable
     /// <summary>Right-click: the panel closes and the menu opens, like system flyouts.</summary>
     public void PrepareForMenu()
     {
-        Hide("context-menu", auto: false);
+        Hide("context-menu");
         gate.Reset();
     }
 
@@ -305,17 +305,17 @@ internal sealed partial class FlyoutController : IDisposable
         ShellLog.Write($"show source={source} already open, activate={granted}");
     }
 
-    public void Hide(string reason, bool auto)
+    public void Hide(string reason, string? autoCloseWindow = null)
     {
         if (!visible) return;
         visible = false;
         bool cloaked = pendingReveal != null;
         CancelPendingReveal();
         RemoveHooks();
-        bool? cursorOnIcon = auto ? CursorOnIcon() : false;
-        if (auto) gate.OnAutoClose(Now, cursorOnIcon);
+        bool? cursorOnIcon = autoCloseWindow != null ? CursorOnIcon() : false;
+        if (autoCloseWindow != null) gate.OnAutoClose(Now, cursorOnIcon, DismissPolicy.IsTaskbarOrOverflow(autoCloseWindow));
         else gate.Reset();
-        ShellLog.Write($"hide reason={reason} auto={auto} cursorOnIcon={cursorOnIcon} openFor={Now - shownAt}ms");
+        ShellLog.Write($"hide reason={reason} auto={autoCloseWindow != null} cursorOnIcon={cursorOnIcon} openFor={Now - shownAt}ms");
         panel.EnableCard(false);
         motion.Play(false, !cloaked && Win32.AnimationsEnabled, () =>
         {
@@ -346,7 +346,7 @@ internal sealed partial class FlyoutController : IDisposable
         string cls = Win32.ClassName(fg);
         var reason = DismissPolicy.HideReason(DismissSignal.Deactivated, cls, Now - shownAt, IsOwnTransient(fg), openedFromOverflow);
         if (reason == null) ShellLog.Write($"deactivated to {cls} {Now - shownAt}ms after opening, staying open");
-        else Hide(reason, auto: true);
+        else Hide(reason, cls);
     }
 
     private void OnForegroundEvent(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint eventTime)
@@ -360,7 +360,7 @@ internal sealed partial class FlyoutController : IDisposable
             // only the panel's own popups don't.
             var reason = DismissPolicy.HideReason(DismissSignal.ForegroundChanged, cls, Now - shownAt, IsOwnTransient(hwnd), openedFromOverflow);
             if (reason == null) ShellLog.Write($"foreground -> {cls} {Now - shownAt}ms after opening, staying open");
-            else Hide(reason, auto: true);
+            else Hide(reason, cls);
         }
         catch (Exception ex)
         {
@@ -378,7 +378,7 @@ internal sealed partial class FlyoutController : IDisposable
             string kind = eventType == Win32.EVENT_SYSTEM_CAPTURESTART ? "capture" : "focus";
             var reason = DismissPolicy.HideReason(DismissSignal.TaskbarPressed, rootClass, Now - shownAt, false, openedFromOverflow);
             ShellLog.Write($"shell {kind} root={rootClass} window={Win32.ClassName(hwnd)} {Now - shownAt}ms -> {reason ?? "stay"}");
-            if (reason != null) Hide(reason, auto: true);
+            if (reason != null) Hide(reason, rootClass);
         }
         catch (Exception ex)
         {
@@ -410,7 +410,7 @@ internal sealed partial class FlyoutController : IDisposable
             if (unchecked((int)(eventTime - shownAtTick)) < 0) return;
             string rootClass = Win32.ClassName(Win32.GetAncestor(hwnd, Win32.GA_ROOT));
             var reason = DismissPolicy.HideReason(DismissSignal.ForegroundAppPressed, rootClass, Now - shownAt, false, openedFromOverflow);
-            if (reason != null) Hide(reason, auto: true);
+            if (reason != null) Hide(reason, rootClass);
         }
         catch (Exception ex)
         {
@@ -602,10 +602,14 @@ internal sealed partial class FlyoutController : IDisposable
 
     public void Dispose()
     {
+        visible = false;
         warmUpTimer?.Stop();
         EndResize();
         motion.Cancel();
         CancelPendingReveal();
         RemoveHooks();
+        // Quit can block in backend teardown, including during an unfinished close.
+        panel.AppWindow.Hide();
+        Hidden?.Invoke();
     }
 }
