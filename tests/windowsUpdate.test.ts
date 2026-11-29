@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, win32 } from "node:path";
 import {
   type UpdatePhase,
   createUpdateRunner,
@@ -66,6 +67,21 @@ describe("update switches", () => {
 });
 
 describe("release workflow", () => {
+  test.each(["src-tauri/windows/fallback-hooks.nsh", "native/installer/vibe-usage.nsi"])(
+    "Windows makensis can find the file-relative headers in %s",
+    (script) => {
+      const source = readFileSync(script, "utf-8");
+      const fileDir = win32.dirname(win32.normalize(script));
+      for (const [, suffix] of source.matchAll(/^\s*!include\s+"\$\{__FILEDIR__\}([^"]+)"/gm)) {
+        // Windows !include splits only at backslashes, then matches directory entries.
+        // Normalizing the suffix here would hide the mixed-separator failure.
+        const parts = (fileDir + suffix).split("\\");
+        const name = parts.pop();
+        expect(readdirSync(join(...parts)), fileDir + suffix).toContain(name);
+      }
+    },
+  );
+
   test("only a pushed tag uploads to the GitHub Release", () => {
     expect(workflow).toContain(
       "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')",

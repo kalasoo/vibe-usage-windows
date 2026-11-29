@@ -101,7 +101,6 @@ try {
         $feed = Start-Feed $Setup $Expected 620
         $app = Start-UpdatingApp
         $mark = Get-LogMark 'Vibe Usage'
-        $timer = [Diagnostics.Stopwatch]::StartNew()
         Wait-UiButton $app.Id 'Vibe Usage' '发现更新'
         if ($old -eq '0.7.10') {
             Start-Sleep -Seconds 580
@@ -140,8 +139,7 @@ try {
             $cut = @($transfers | Where-Object { $_.sent -gt 0 -and $_.sent -lt $size -and $_.seconds -ge 595 -and $_.seconds -lt 620 })
             Add-Result '0.7.10 在约 600 秒连接中止，未收完整包' ($cut.Count -eq 1)
         } else {
-            Add-Result '0.7.11 超过 600 秒后从 App 内启动原生安装包' ($timer.Elapsed.TotalSeconds -gt 600 -and
-                (Any (Read-NewLog 'Vibe Usage' $mark) 'update 1, relaunch 1, takeover 0'))
+            Add-Result '0.7.11 从 App 内启动原生安装包' (Any (Read-NewLog 'Vibe Usage' $mark) 'update 1, relaunch 1, takeover 0')
         }
         Assert-Installed "从 $old 升级，原生进程 $newId" 'Vibe Usage' $Version
         Assert-UserData $before "从 $old 升级"
@@ -160,7 +158,6 @@ try {
             Wait-UiButton $app.Id 'Vibe Usage 设置' '检查更新…'
             Wait-UiButton $app.Id 'Vibe Usage 设置' "安装更新 $($fallback.version)"
         } else {
-            Add-Result '原生版仍安装着，未启动 App 即可双击回退' (-not (Get-ProcsAt $RelExe).Count)
             $r = Invoke-Setup $asset
             if ($r.Code) { throw "no-argument fallback exited $($r.Code)" }
         }

@@ -87,7 +87,7 @@ BrandingText "${PRODUCT} ${VERSION}"
 !include WordFunc.nsh
 !include WinVer.nsh
 !include x64.nsh
-!include "${__FILEDIR__}/manifest.nsh"
+!include "${__FILEDIR__}\manifest.nsh"
 
 Var VuPassive      ; 1: /P, or a no-argument run taken over
 Var VuUpdate       ; 1: /UPDATE: no new shortcuts

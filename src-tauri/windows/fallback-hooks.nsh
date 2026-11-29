@@ -1,7 +1,7 @@
 ; Selected only by the fallback build's Tauri config overlay.
 !define VU_NATIVE_FALLBACK
-!include "${__FILEDIR__}/installer-hooks.nsh"
-!include "${__FILEDIR__}/../../native/installer/manifest.nsh"
+!include "${__FILEDIR__}\installer-hooks.nsh"
+!include "${__FILEDIR__}\..\..\native\installer\manifest.nsh"
 
 Var VuList
 Var VuFh
@@ -26,6 +26,8 @@ Function VuDeleteNativeFile
     Return
   ${EndIf}
   ; DeleteFileW takes a literal file name. Missing entries are OK on retry.
+  Push $0
+  Push $1
   System::Call 'kernel32::DeleteFileW(w "$INSTDIR\$VuEntry") i .r0 ?e'
   Pop $1
   ${If} $0 == 0
@@ -33,9 +35,11 @@ Function VuDeleteNativeFile
   ${AndIf} $1 != 3
     DetailPrint "Cannot remove $VuEntry (Windows error $1)"
     StrCpy $VuStop 1
-    Return
+  ${Else}
+    Call VU_RemoveEmptyParents
   ${EndIf}
-  Call VU_RemoveEmptyParents
+  Pop $1
+  Pop $0
 FunctionEnd
 
 Function VuCleanNativeInstall
@@ -52,6 +56,6 @@ Function VuCleanNativeInstall
   IfErrors failed done
   failed:
     SetErrorLevel 12
-    Abort "Native files could not be removed. Close the app and retry with /P /UPDATE /R."
+    Abort "未能清理旧版安装文件，请关闭 Vibe Usage 后带参数 /P /UPDATE /R 重新运行此安装包。"
   done:
 FunctionEnd

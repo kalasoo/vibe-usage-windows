@@ -115,6 +115,9 @@ try {
         ($kind -eq 'release-candidate' -and -not $hook)) 'only the fallback loads native manifest cleanup'
     }
   }
+  # The Tauri wrapper leaves its chosen target in the process. Start the
+  # Cargo no-override case with the caller state it is expected to restore.
+  $env:CARGO_TARGET_DIR = $null
   $testState.CargoExit = 101
   & (Join-Path $fixtureScripts 'cargo-windows.ps1') test --workspace --features external-test-diagnostics
   Assert-PathTest ($LASTEXITCODE -eq 101) 'Cargo wrapper preserves a native failure exit code'
