@@ -61,6 +61,9 @@ jobs:
       - name: Version consistency
         run: node scripts/check-version.mjs
 
+      - name: Windows release routing and updater manifest
+        run: node --test scripts/test-windows-release.mjs
+
       - name: Release wrapper path regression (Windows PowerShell 5.1)
         shell: powershell
         run: ./scripts/test-windows-build-paths.ps1

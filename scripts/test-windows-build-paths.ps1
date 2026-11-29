@@ -60,6 +60,12 @@ try {
   }
   function pnpm {
     if ($args[0] -eq 'tauri') {
+      if ($testState.CheckOverlay) {
+        $index = [Array]::IndexOf($args, '--config')
+        $testState.Overlay = if ($index -ge 0) {
+          Get-Content -LiteralPath $args[$index + 1] -Raw | ConvertFrom-Json
+        }
+      }
       Assert-PathTest ((Get-Location).Path -eq $longWorkspace) 'Vite runs from the original source directory'
       $paths = Resolve-VibeBuildPaths -Workspace $longWorkspace
       New-Item -ItemType Directory -Path $paths.InstallerDirectory -Force | Out-Null
@@ -93,6 +99,22 @@ try {
     Assert-PathTest ($testState.VerifiedArtifacts[-2] -eq (Join-Path (Join-Path $expected 'release') 'vibe-usage-app.exe')) 'signing verifies the relocated application'
   }
   $env:CARGO_TARGET_DIR = $null
+  $env:WINDOWS_CODESIGN_CERT_THUMBPRINT = $null
+  $testState.CheckOverlay = $true
+  foreach ($kind in 'fallback', 'release-candidate', 'release') {
+    $env:VIBE_USAGE_BUILD_KIND = $kind
+    $parameters = if ($kind -eq 'release') { @{} } else { @{ CandidateVersion = '1.2.3' } }
+    & (Join-Path $fixtureScripts 'build-tauri-windows.ps1') @parameters
+    $config = $testState.Overlay
+    if ($kind -eq 'release') {
+      Assert-PathTest ($null -eq $config) 'ordinary Tauri releases get no version or hook overlay'
+    } else {
+      Assert-PathTest ($config.version -eq '1.2.3') "$kind uses the requested version at build time"
+      $hook = $config.bundle.windows.nsis.installerHooks
+      Assert-PathTest (($kind -eq 'fallback' -and $hook -eq 'windows/fallback-hooks.nsh') -or
+        ($kind -eq 'release-candidate' -and -not $hook)) 'only the fallback loads native manifest cleanup'
+    }
+  }
   $testState.CargoExit = 101
   & (Join-Path $fixtureScripts 'cargo-windows.ps1') test --workspace --features external-test-diagnostics
   Assert-PathTest ($LASTEXITCODE -eq 101) 'Cargo wrapper preserves a native failure exit code'

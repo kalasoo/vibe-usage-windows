@@ -25,12 +25,14 @@ on:
     paths:
       - 'native/installer/**'
       - 'native/ci/common.ps1'
+      - '.github/actions/native-payload/**'
       - 'native/src/VibeUsage.App/VibeUsage.App.csproj'
       - '.github/workflows/native-installer.yml'
   pull_request:
     paths:
       - 'native/installer/**'
       - 'native/ci/common.ps1'
+      - '.github/actions/native-payload/**'
       - 'native/src/VibeUsage.App/VibeUsage.App.csproj'
       - '.github/workflows/native-installer.yml'
   workflow_dispatch:
@@ -59,36 +61,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: '10.0.x'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.88.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: native-ffi
-      - name: Backend DLL (vibe_ffi.dll, release)
-        shell: pwsh
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        run: ./scripts/cargo-windows.ps1 build --locked --release -p vibe-ffi
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - name: Bundled Node runtime
-        run: node scripts/fetch-node.mjs
-      - name: Publish (self-contained, full trimming, x64)
-        shell: pwsh
-        run: |
-          dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 "-p:VibeFfiDll=${{ github.workspace }}\target\release\vibe_ffi.dll" -o out/app
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: ./.github/actions/native-payload
       - name: Installers
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # Windows 2025 images don't ship NSIS (2022 images do).
-          if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y --no-progress | Select-Object -Last 3 }
           Write-Host "makensis $(& 'C:\Program Files (x86)\NSIS\makensis.exe' /VERSION)"
           $version = ([xml](Get-Content native/src/VibeUsage.App/VibeUsage.App.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
           $v = [version]$version

@@ -18,6 +18,10 @@ param(
     [Parameter(Mandatory = $true)][string]$OutDir
 )
 
+$rehearsal = $Scenario -in 'slow-0.7.10', 'slow-0.7.11', 'fallback-in-app', 'fallback-manual'
+if ($rehearsal -and $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Run the upgrade rehearsal on a disposable GitHub-hosted Windows runner.'
+}
 . "$PSScriptRoot/../../ci/common.ps1"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
@@ -99,7 +103,7 @@ $Expected = Get-Content (Join-Path $Installers 'expected.json') -Raw | ConvertFr
 $Version = $Expected.version
 $NextVersion = $Expected.nextVersion
 $Setup = Join-Path $Installers $Expected.release
-$TestSetup = Join-Path $Installers $Expected.externalTest
+$TestSetup = if ($Expected.externalTest) { Join-Path $Installers $Expected.externalTest }
 $NextSetup = Join-Path $Installers 'ci-next-version.exe'
 $ExitAfterUnpack = Join-Path $Installers 'ci-exit-after-unpack.exe'
 $ExitAfterMoves = Join-Path $Installers 'ci-exit-after-moves.exe'
@@ -452,7 +456,7 @@ function Install-Tauri([string]$V) {
     $exe = Join-Path $dir "VibeUsage-$V-Windows-Setup.exe"
     $want = (Get-Content (Join-Path $dir 'latest.json') -Raw | ConvertFrom-Json).sha256
     $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-    if ($want -and $sha -ne $want) { throw "v$V installer sha256 $sha does not match latest.json $want" }
+    if ($sha -ne $want) { throw "v$V installer sha256 $sha does not match latest.json $want" }
     $p = Start-Process $exe -ArgumentList '/S' -PassThru -Wait
     $reg = Get-ItemProperty "$UninstRoot\Vibe Usage" -ErrorAction SilentlyContinue
     $script:TauriExeHash = (Get-FileHash $RelExe -Algorithm SHA256).Hash
@@ -500,6 +504,9 @@ Block-Outbound
 
 try {
 switch ($Scenario) {
+    { $rehearsal } {
+        . "$PSScriptRoot/rehearse-update.ps1"
+    }
     'tauri-app-update' {
         # 0.7.6+ Tauri updaters: /P /UPDATE /R. Worst case: the app is still running.
         Install-Tauri '0.7.10'

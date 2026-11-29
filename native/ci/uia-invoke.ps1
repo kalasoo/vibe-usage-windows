@@ -6,7 +6,8 @@
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
     [Parameter(Mandatory = $true)][string]$WindowName,
-    [Parameter(Mandatory = $true)][string]$Name
+    [Parameter(Mandatory = $true)][string]$Name,
+    [switch]$ReadButtonPrefix
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -20,6 +21,13 @@ $named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty
 # A label and its button can share a name: act on the first element that is a control.
 $found = $false
 foreach ($w in $A::RootElement.FindAll($scope::Children, $window)) {
+    if ($ReadButtonPrefix) {
+        $buttons = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+        foreach ($b in $w.FindAll($scope::Descendants, $buttons)) {
+            if ($b.Current.Name.StartsWith($Name)) { $b.Current.Name; exit 0 }
+        }
+        continue
+    }
     foreach ($e in $w.FindAll($scope::Descendants, $named)) {
         $found = $true
         $pattern = $null

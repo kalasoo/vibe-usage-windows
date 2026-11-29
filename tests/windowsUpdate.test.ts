@@ -16,6 +16,7 @@ import {
 const hooks = readFileSync("src-tauri/windows/installer-hooks.nsh", "utf-8");
 const updater = readFileSync("src-tauri/src/services/updater.rs", "utf-8");
 const workflow = readFileSync(".github/workflows/release.yml", "utf-8");
+const build = readFileSync(".github/actions/windows-installer/action.yml", "utf-8");
 
 describe("update offer (#36)", () => {
   test("a check without a newer version clears the stored offer and tells the panel", () => {
@@ -69,22 +70,17 @@ describe("release workflow", () => {
     expect(workflow).toContain(
       "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')",
     );
-    expect(workflow).toContain(
-      "VIBE_USAGE_BUILD_KIND: ${{ github.event_name == 'workflow_dispatch' && inputs.kind || 'release' }}",
-    );
+    const publish = workflow.split("\n  publish:")[1].split("\n  rehearsal:")[0];
+    for (const capability of ["contents: write", "softprops/action-gh-release@", "make_latest: 'true'"]) {
+      expect(publish).toContain(capability);
+      expect(workflow.replace(publish, "")).not.toContain(capability);
+    }
   });
 
   test("a candidate is named as one and gets no update manifest", () => {
-    expect(workflow).toContain("Windows-Candidate-$($env:GITHUB_RUN_NUMBER)-Setup.exe");
-    expect(workflow).toContain("format('windows-installer-candidate-{0}', github.run_number)");
-    const candidateBranch = workflow.slice(
-      workflow.indexOf('-eq "release-candidate"'),
-      workflow.indexOf("} else {", workflow.indexOf('-eq "release-candidate"')),
-    );
-    expect(candidateBranch).not.toContain("generate-updater-manifest");
-    expect(workflow).toContain(
-      "if: github.event_name == 'workflow_dispatch' && env.VIBE_USAGE_BUILD_KIND == 'external-test'",
-    );
+    expect(build).toContain(`'release-candidate' { "-Candidate-$env:GITHUB_RUN_NUMBER" }`);
+    expect(build).toMatch(/if \(\$kind -in 'release', 'external-test'\) \{\s+node scripts\/generate-updater-manifest/);
+    expect(workflow).toMatch(/if: matrix.kind == 'external-test'\s+with:\s+name: updater-manifest/);
   });
 });
 

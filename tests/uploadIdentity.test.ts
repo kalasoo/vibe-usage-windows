@@ -48,6 +48,7 @@ test("the app resolves the CLI from npm's latest at run time", () => {
   // build only on the Windows runner.
   const windowsConf = JSON.parse(readFileSync("src-tauri/tauri.windows.conf.json", "utf-8"));
   const workflow = readFileSync(".github/workflows/release.yml", "utf-8");
+  const packageBuild = readFileSync(".github/actions/windows-installer/action.yml", "utf-8");
   const localRelease = readFileSync("scripts/release-windows.ps1", "utf-8");
 
   // A version pin is exactly what run-time resolution replaced: it is the thing
@@ -64,8 +65,9 @@ test("the app resolves the CLI from npm's latest at run time", () => {
   expect(Object.keys(windowsConf.bundle.resources)).not.toContain("resources/cli");
   // The launcher is the app's only path to the CLI, so a release has to prove it
   // can resolve and execute latest.
-  expect(workflow).toContain("cli-bootstrap.mjs --version");
-  for (const source of [workflow, localRelease]) {
+  expect(workflow).toContain("uses: ./.github/actions/windows-installer");
+  expect(packageBuild).toContain("cli-bootstrap.mjs --version");
+  for (const source of [workflow, packageBuild, localRelease]) {
     expect(source).not.toContain("scripts/vendor-cli.mjs");
   }
 });

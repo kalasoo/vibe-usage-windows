@@ -85,6 +85,8 @@ Windows 按总票 #85 决定 1 只提供新版，筛选和分布的维度为终�
 
 **退出码**：0 成功；1 用户取消；10 系统不支持（什么都没改）；11 文件被占用（什么都没改）；12 换入中途失败（再运行一次补全）；13 解压失败或不完整（什么都没改）；15 磁盘空间不够（解压前就查，什么都没改）；14 已有安装程序在运行。卸载 3010：有文件要重启后才删得掉（沿用 Tauri 卸载钩子）。每次运行追加日志到 `%TEMP%\VibeUsage-Setup.log`（外测版 `VibeUsage-Test-Setup.log`），只记版本、模式、路径和结束了哪些进程，超过 1 MB 从头写。
 
-**签名范围**（本步不签名）：要签的是我们自己的文件——`vibe-usage-app.exe`、`vibe-usage-app.dll`、`VibeUsage.Backend.dll`、`VibeUsage.Display.dll`、`vibe_ffi.dll`，以及卸载程序（makensis 的 `!uninstfinalize`）和安装包（`!finalize` 或打包后签）。`node.exe`（OpenJS 已签）和 Windows App SDK、.NET 运行库（微软已签）不重签。接 SignPath 时用 `scripts/signpath-tauri-sign.ps1 <文件>` 这个原地签名的接口。
+**回退包**沿用冻结的 Tauri 代码和原地升级参数。打包时传入高于原生版的版本，额外加载 `src-tauri/windows/fallback-hooks.nsh`。Tauri 写完自己的文件后，钩子用原生安装器共用的清单读取函数，保留两个外壳共有的四个资源，删除列出的原生专属文件及随之变空的目录，最后删除清单。遇到文件占用等清理错误，安装失败并保留清单，关闭占用程序后用同一包带 `/P /UPDATE /R` 重试。发布渠道切换见 [Windows 发版说明](../docs/RELEASING.md)，限速和双向升级的四条 CI 路线见 [Windows 一键更新](../docs/WINDOWS_UPDATE.md)。
+
+**签名范围**（SignPath 年度额度已用完，当前发布不签名）：要签的是我们自己的文件——`vibe-usage-app.exe`、`vibe-usage-app.dll`、`VibeUsage.Backend.dll`、`VibeUsage.Display.dll`、`vibe_ffi.dll`，以及卸载程序（makensis 的 `!uninstfinalize`）和安装包（`!finalize` 或打包后签）。`node.exe`（OpenJS 已签）和 Windows App SDK、.NET 运行库（微软已签）不重签。接 SignPath 时用 `scripts/signpath-tauri-sign.ps1 <文件>` 这个原地签名的接口。
 
 **CI**：`.github/workflows/native-installer.yml`。`build` 在 Windows 2025 上发布 App、打正式版和外测版安装包（体积写进运行摘要），另打几个只给 CI 用的测试包：版本号加一并多一个文件、解压完就退出、换到一半就退出、要求一个不存在的系统版本号。`scenarios` 在 Windows 2022 上每台机器跑 `installer/ci/scenarios.ps1` 的一个场景：从 GitHub Release 下载 Tauri 0.7.2 / 0.7.5 / 0.7.10 正式安装包（核对 `latest.json` 的 SHA-256）装好，写入编造的设置、CLI 登录（指向本机关闭的端口）、凭据管理器条目、开机自启项（真实的不带引号格式，和带引号的旧格式），再按各进入方式升级、首装、修复、原生版升级和降级、文件被占用（含重试后取消）、解压时真实写入失败、两种中断、拒装（含旧 App 还在退出）、外测版和正式版并存，核对退出码、安装日志、安装目录正好是清单上的文件、登记和快捷方式、哪些进程被结束或启动、用户数据原样、卸载干净。装好的 App 和它的 Node 外连都被防火墙拦住。只改安装器时不触发 `native-app.yml`；只改场景脚本时可以手动运行并填 `installers-from-run` 复用上一轮的安装包。
