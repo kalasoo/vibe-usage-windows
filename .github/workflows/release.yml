@@ -104,6 +104,9 @@ jobs:
           pattern: rehearse-*
           path: C:\vu\packages
       - shell: pwsh
+        # Leave time to upload progress.log even if a Windows operation stalls.
+        # 0.7.10 needs two transfers (~600 + 620 s), 0.7.11 one (~620 s).
+        timeout-minutes: ${{ matrix.scenario == 'slow-0.7.10' && 34 || matrix.scenario == 'slow-0.7.11' && 22 || 12 }}
         env:
           GH_TOKEN: ${{ github.token }}
           SCENARIO: ${{ matrix.scenario }}

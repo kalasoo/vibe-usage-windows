@@ -6,28 +6,41 @@ $repoCi = Join-Path $PSScriptRoot '..\..\ci'
 $manifestPath = '/vibe-cafe/vibe-usage-windows/releases/latest/download/latest.json'
 New-Item -ItemType Directory -Path $fixture | Out-Null
 
+function Write-Stage([string]$Message) {
+    $line = "[$Scenario] $Message"
+    Write-Host $line
+    Add-Content (Join-Path $OutDir 'progress.log') "$(Get-Date -Format o) $line"
+}
+
 function Wait-UiButton([int]$AppId, [string]$Window, [string]$Name, [switch]$Read) {
     $deadline = (Get-Date).AddSeconds(60)
-    $argsForUi = @('-NoProfile', '-File', "$repoCi/uia-invoke.ps1", '-ProcessId', $AppId, '-WindowName', $Window, '-Name', $Name)
+    $target = "UI control '$Name' in '$Window' (pid $AppId)"
+    Write-Stage "Waiting up to 60 s for $target"
+    $argsForUi = @('-NoProfile', '-NonInteractive', '-File', "$repoCi/uia-invoke.ps1", '-ProcessId', $AppId, '-WindowName', $Window, '-Name', $Name)
     if ($Read) { $argsForUi += '-ReadButtonPrefix' }
     do {
-        $reply = & powershell.exe @argsForUi
-        if ($LASTEXITCODE -eq 0) { Write-Host "UI: $reply"; return }
+        $remaining = [int][math]::Ceiling(($deadline - (Get-Date)).TotalSeconds)
+        if ($remaining -le 0) { break }
+        $code = Invoke-TimedCommand powershell.exe $argsForUi $remaining $target -AllowFailure
+        if ($code -eq 0) { return }
         Start-Sleep -Seconds 1
     } while ((Get-Date) -lt $deadline)
-    throw "UI control '$Name' unavailable in '$Window'"
+    throw "Timed out after 60 s waiting for $target"
 }
 
 function Wait-InstalledApp($Meta, [int]$Timeout = 120) {
     $deadline = (Get-Date).AddSeconds($Timeout)
+    Write-Stage "Waiting up to $Timeout s for registered $($Meta.version) and its built executable at $RelExe"
     do {
-        $registered = (Get-ItemProperty "$UninstRoot\Vibe Usage").DisplayVersion
+        $registered = (Get-ItemProperty "$UninstRoot\Vibe Usage" -ErrorAction SilentlyContinue).DisplayVersion
         if ($registered -eq $Meta.version) {
-            $p = Wait-ProcAt $RelExe 30
+            $p = Get-ProcsAt $RelExe | Select-Object -First 1
             if ($p -and (Get-FileHash $RelExe).Hash -eq $Meta.exeSha256) {
                 if ($Meta.files) {
-                    $line = Wait-AppLine $ShellLog "\[$($p.ProcessId)\] backend: native"
-                    Add-Result "真实原生后端已加载，报告版本 $($Meta.version)" ("$line".Contains("version=$($Meta.version) "))
+                    $pattern = "\[$($p.ProcessId)\] backend: native interface v\d+ version=$([regex]::Escape($Meta.version)) "
+                    Write-Stage "Waiting up to 30 s for '$pattern' in $ShellLog"
+                    if (-not (Wait-AppLine $ShellLog $pattern)) { throw "Timed out after 30 s waiting for '$pattern' in $ShellLog" }
+                    Add-Result "真实原生后端已加载，报告版本 $($Meta.version)" $true
                 } else {
                     Add-Result "Tauri 主程序版本资源为 $($Meta.version)" ((Get-Item $RelExe).VersionInfo.ProductVersion -eq $Meta.version)
                 }
@@ -36,10 +49,31 @@ function Wait-InstalledApp($Meta, [int]$Timeout = 120) {
         }
         Start-Sleep -Seconds 1
     } while ((Get-Date) -lt $deadline)
-    throw "Expected $($Meta.version) registered and its built executable running at $RelExe"
+    throw "Timed out after $Timeout s waiting for $($Meta.version) at $RelExe (last registered: '$registered')"
+}
+
+function Stop-FixtureProcess($Process) {
+    if ($Process -and -not $Process.HasExited) {
+        $Process.Kill()
+        if (-not $Process.WaitForExit(5000)) { throw "Timed out after 5 s stopping fixture pid $($Process.Id)" }
+    }
+}
+
+function Wait-SlowTransfer([string]$Log, [long]$From, [long]$Size, [int]$Timeout, [switch]$Cutoff) {
+    $target = if ($Cutoff) { '0.7.10 disconnect near 600 s' } else { "all $Size bytes after more than 600 s" }
+    Write-Stage "Waiting up to $Timeout s for $target in $Log"
+    $line = Wait-AppLine $Log '^\{.*\}$' $From $Timeout
+    if (-not $line) { throw "Timed out after $Timeout s waiting for $target in $Log" }
+    $transfer = $line | ConvertFrom-Json
+    $ok = if ($Cutoff) {
+        $transfer.sent -gt 0 -and $transfer.sent -lt $Size -and $transfer.seconds -ge 595 -and $transfer.seconds -lt 620
+    } else { $transfer.sent -eq $Size -and $transfer.seconds -gt 600 }
+    if (-not $ok -or $transfer.size -ne $Size) { throw "Expected $target in $Log, got $line" }
+    Add-Result "$target ($line)" $true
 }
 
 function Start-Feed([string]$Asset, $Meta, [int]$Seconds) {
+    Write-Stage "Starting localhost:18443 feed for $($Meta.version) ($Seconds s per download)"
     $p = Start-Process python -ArgumentList @("$PSScriptRoot/update_feed.py", $Asset, $Meta.version, $Seconds,
         "$fixture/test.crt", "$fixture/test.key") -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput "$OutDir/feed-$($Meta.version).log" -RedirectStandardError "$OutDir/requests-$($Meta.version).log"
@@ -47,13 +81,14 @@ function Start-Feed([string]$Asset, $Meta, [int]$Seconds) {
     do {
         if ($p.HasExited) { throw "test feed exited: $($p.ExitCode)" }
         try {
-            $m = Invoke-RestMethod -NoProxy "https://localhost:18443$manifestPath"
+            $m = Invoke-RestMethod -NoProxy -ConnectionTimeoutSeconds 2 -OperationTimeoutSeconds 2 "https://localhost:18443$manifestPath"
             if ($m.version -eq $Meta.version -and $m.sha256 -eq $Meta.installerSha256) { return $p }
-        } catch { } # The socket may not be listening yet.
+            $detail = "received version '$($m.version)' and SHA-256 '$($m.sha256)'"
+        } catch { $detail = $_.Exception.Message } # The socket may not be listening yet.
         Start-Sleep -Milliseconds 300
     } while ((Get-Date) -lt $deadline)
-    if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
-    throw 'test feed not ready or its manifest does not match the candidate'
+    Stop-FixtureProcess $p
+    throw "Timed out waiting for localhost:18443 to serve the manifest for $($Meta.version) with SHA-256 $($Meta.installerSha256): $detail"
 }
 
 function Start-UpdatingApp {
@@ -65,9 +100,11 @@ function Start-UpdatingApp {
 
 $feed = $null
 $proxy = $null
-$cert = $null
+$thumbprint = $null
+$certutil = Join-Path ([Environment]::SystemDirectory) 'certutil.exe'
 try {
     $slow = $Scenario.StartsWith('slow-')
+    Write-Stage 'Installing and checking baseline'
     if ($slow) {
         $old = $Scenario.Substring(5)
         Install-Tauri $old
@@ -77,45 +114,68 @@ try {
         Assert-Installed '回退前' 'Vibe Usage' $Version
     }
     Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+    Write-Stage 'Writing synthetic user data'
     Set-FakeUserData -Approved disabled
+    Write-Stage 'Reading back synthetic user data'
     $before = Get-UserData
 
     # A one-day end-entity certificate for the private feed (no signing CA).
-    # No hosts-file or system-proxy change. The proxy has no external upstream.
+    # The current user's protected Root store can open a Windows confirmation dialog.
+    # Use the disposable hosted VM's machine store, as in native/ci/chain.ps1.
+    Write-Stage 'Generating one-day test leaf (30 s)'
     $env:MSYS_NO_PATHCONV = '1'
-    & openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=github.com' `
-        -addext 'subjectAltName=DNS:github.com,DNS:localhost' -addext 'basicConstraints=critical,CA:FALSE' `
-        -addext 'extendedKeyUsage=serverAuth' -keyout "$fixture/test.key" -out "$fixture/test.crt" 2>$null
-    if ($LASTEXITCODE) { throw 'test leaf creation failed' }
-    $cert = Import-Certificate -FilePath "$fixture/test.crt" -CertStoreLocation Cert:\CurrentUser\Root
+    Invoke-TimedCommand openssl @('req', '-batch', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+        '-subj', '/CN=github.com', '-addext', 'subjectAltName=DNS:github.com,DNS:localhost',
+        '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'extendedKeyUsage=serverAuth',
+        '-keyout', "$fixture/test.key", '-out', "$fixture/test.crt") 30 'generating the test leaf'
+    $thumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$fixture/test.crt").Thumbprint
+    Write-Stage "Trusting test leaf $thumbprint in disposable VM machine Root (30 s)"
+    Invoke-TimedCommand $certutil @('-f', '-addstore', 'Root', "$fixture/test.crt") 30 'trusting the test leaf'
+    Write-Stage 'Starting loopback proxy (15 s)'
     $proxyLog = "$OutDir/proxy.jsonl"
     $proxy = Start-Process python -ArgumentList @("$repoCi/logging_proxy.py", '--port', '18888', '--log', $proxyLog,
         '--tunnel', 'github.com=18443') -PassThru -WindowStyle Hidden
     $deadline = (Get-Date).AddSeconds(15)
     while (-not (Test-Path $proxyLog)) {
-        if ($proxy.HasExited -or (Get-Date) -gt $deadline) { throw 'test proxy not ready' }
+        if ($proxy.HasExited -or (Get-Date) -gt $deadline) { throw "Expected proxy listening on localhost:18888 within 15 s ($proxyLog)" }
         Start-Sleep -Milliseconds 250
     }
 
     if ($slow) {
         $feed = Start-Feed $Setup $Expected 620
+        $transferLog = Join-Path $OutDir "feed-$Version.log"
+        $size = (Get-Item $Setup).Length
         $app = Start-UpdatingApp
         $mark = Get-LogMark 'Vibe Usage'
         Wait-UiButton $app.Id 'Vibe Usage' '发现更新'
+        $requests = Join-Path $OutDir "requests-$Version.log"
+        Write-Stage "Waiting up to 30 s for GET /candidate.exe in $requests"
+        if (-not (Wait-AppLine $requests 'GET /candidate\.exe HTTP/.*" 200' 0 30)) {
+            throw "Timed out after 30 s waiting for the app's GET /candidate.exe in $requests"
+        }
         if ($old -eq '0.7.10') {
-            Start-Sleep -Seconds 580
+            Wait-SlowTransfer $transferLog 0 $size 650 -Cutoff
             Wait-UiButton $app.Id 'Vibe Usage' '更新失败：下载失败' -Read
             $reg = (Get-ItemProperty "$UninstRoot\Vibe Usage").DisplayVersion
             $partialExe = Join-Path $env:TEMP "VibeUsage-$Version-Setup.exe"
-            Add-Result "0.7.10 下载失败，仍运行旧版本 ($reg)，没有启动安装" `
-                (-not $app.HasExited -and $reg -eq $old -and -not (Test-Path $partialExe) -and (Get-LogMark 'Vibe Usage') -eq $mark)
+            if ($app.HasExited -or $reg -ne $old -or (Test-Path $partialExe) -or (Get-LogMark 'Vibe Usage') -ne $mark) {
+                throw "Expected v$old still running with no installer after the failed download (registered: $reg)"
+            }
+            Add-Result "0.7.10 下载失败，仍运行旧版本 ($reg)，没有启动安装" $true
             # Same candidate, same 620-second transfer, this time outside the app.
             $manual = "$fixture/manual-setup.exe"
-            Invoke-WebRequest -NoProxy 'https://localhost:18443/candidate.exe' -OutFile $manual -TimeoutSec 750
+            $retryMark = Get-FileMark $transferLog
+            Write-Stage 'Downloading the same package manually over 620 s (750 s limit)'
+            $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
+            Invoke-TimedCommand $curl @('--fail', '--silent', '--show-error', '--noproxy', '*',
+                '--output', $manual, 'https://localhost:18443/candidate.exe') 750 '620 s manual candidate download'
             if ((Get-FileHash $manual).Hash -ne $Expected.installerSha256) { throw 'manual download hash mismatch' }
+            Wait-SlowTransfer $transferLog $retryMark $size 10
+            Write-Stage 'Installing the verified manual download without arguments (240 s)'
             $r = Invoke-Setup $manual
             Add-Result '手动下载后无参数运行，接管覆盖安装' ($r.Code -eq 0 -and (Any $r.Log 'update 1, relaunch 1, takeover 1'))
         } else {
+            Write-Stage 'Waiting up to 45 s for the Tauri .part file to grow'
             $first = 0
             $growing = $false
             $deadline = (Get-Date).AddSeconds(45)
@@ -128,17 +188,13 @@ try {
                 Start-Sleep -Seconds 2
             } while ((Get-Date) -lt $deadline)
             Add-Result "0.7.11 下载期间临时文件从 $first 增至 $($part.Length) 字节" $growing
+            if (-not $growing) { throw 'Timed out after 45 s waiting for VibeUsage-??????.part to grow' }
+            Wait-SlowTransfer $transferLog 0 $size 660
         }
-        $newId = Wait-InstalledApp $Expected 710
-        $transfers = @(Get-Content "$OutDir/feed-$Version.log" | ForEach-Object { $_ | ConvertFrom-Json })
-        # The HTTPS server measures each request from first byte to disconnect/completion.
-        $size = (Get-Item $Setup).Length
-        $complete = @($transfers | Where-Object { $_.sent -eq $size -and $_.seconds -gt 600 })
-        Add-Result '同一限速下载完整传输超过 600 秒' ($complete.Count -eq 1)
-        if ($old -eq '0.7.10') {
-            $cut = @($transfers | Where-Object { $_.sent -gt 0 -and $_.sent -lt $size -and $_.seconds -ge 595 -and $_.seconds -lt 620 })
-            Add-Result '0.7.10 在约 600 秒连接中止，未收完整包' ($cut.Count -eq 1)
-        } else {
+        $newId = Wait-InstalledApp $Expected
+        $expectedRequests = if ($old -eq '0.7.10') { 2 } else { 1 }
+        Add-Result "限速服务记录 $expectedRequests 次传输" (@(Get-Content $transferLog).Count -eq $expectedRequests)
+        if ($old -eq '0.7.11') {
             Add-Result '0.7.11 从 App 内启动原生安装包' (Any (Read-NewLog 'Vibe Usage' $mark) 'update 1, relaunch 1, takeover 0')
         }
         Assert-Installed "从 $old 升级，原生进程 $newId" 'Vibe Usage' $Version
@@ -153,11 +209,9 @@ try {
         if ($Scenario -eq 'fallback-in-app') {
             $feed = Start-Feed $asset $fallback 0
             $app = Start-UpdatingApp
-            Wait-UiButton $app.Id 'Vibe Usage' '设置'
-            Wait-UiButton $app.Id 'Vibe Usage 设置' '关于'
-            Wait-UiButton $app.Id 'Vibe Usage 设置' '检查更新…'
-            Wait-UiButton $app.Id 'Vibe Usage 设置' "安装更新 $($fallback.version)"
+            Wait-UiButton $app.Id 'Vibe Usage' '发现更新'
         } else {
+            Write-Stage "Starting the no-argument fallback installer for $($fallback.version)"
             $r = Invoke-Setup $asset
             if ($r.Code) { throw "no-argument fallback exited $($r.Code)" }
         }
@@ -174,7 +228,8 @@ try {
         # Check the newly installed Tauri updater too. Restart it against the
         # next offer to trigger its normal startup check (otherwise every 24 h).
         Stop-ProcsAt $RelExe
-        if ($feed) { $feed.Kill(); $feed.WaitForExit() }
+        if ((Get-ProcsAt $RelExe).Count) { throw "Timed out after 10 s waiting for $RelExe to stop before recovery" }
+        Stop-FixtureProcess $feed
         $folder = Join-Path $packages 'rehearse-recovered'
         $Expected = Get-Content "$folder/expected.json" -Raw | ConvertFrom-Json
         $feed = Start-Feed (Join-Path $folder $Expected.release) $Expected 0
@@ -184,8 +239,21 @@ try {
         Assert-Installed "再次升回原生，进程 $newId" 'Vibe Usage' $Expected.version
         Assert-UserData $before '再次升回原生'
     }
+} catch {
+    Write-Stage "Failed: $($_.Exception.Message)"
+    throw
 } finally {
-    foreach ($p in $feed, $proxy) { if ($p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() } }
-    if ($cert) { Remove-Item "Cert:\CurrentUser\Root\$($cert.Thumbprint)" }
-    Remove-Item $fixture -Recurse -Force
+    try {
+        Stop-FixtureProcess $feed
+        Stop-FixtureProcess $proxy
+    } finally {
+        try {
+            $storePath = "Cert:\LocalMachine\Root\$thumbprint"
+            if ($thumbprint -and (Test-Path $storePath)) {
+                Write-Stage "Removing test leaf $thumbprint from machine Root (30 s)"
+                Invoke-TimedCommand $certutil @('-delstore', 'Root', $thumbprint) 30 'removing the test leaf'
+                if (Test-Path $storePath) { throw "Test leaf still present at $storePath after cleanup" }
+            }
+        } finally { Remove-Item $fixture -Recurse -Force }
+    }
 }

@@ -67,6 +67,13 @@ describe("update switches", () => {
 });
 
 describe("release workflow", () => {
+  test("the hosted rehearsal installs and removes its leaf without an interactive user-root prompt", () => {
+    const rehearsal = readFileSync("native/installer/ci/rehearse-update.ps1", "utf-8");
+    expect(rehearsal).not.toMatch(/CurrentUser\\Root/i);
+    expect(rehearsal).toMatch(/-addstore['"],\s*['"]Root/i);
+    expect(rehearsal).toMatch(/-delstore['"],\s*['"]Root['"],\s*\$thumbprint/i);
+  });
+
   test.each(["src-tauri/windows/fallback-hooks.nsh", "native/installer/vibe-usage.nsi"])(
     "Windows makensis can find the file-relative headers in %s",
     (script) => {
