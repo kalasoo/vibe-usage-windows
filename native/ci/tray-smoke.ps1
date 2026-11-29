@@ -285,7 +285,7 @@ Pump 1500
 $l = New-LogLines
 Add-Result 'D 按住图标 0.9 秒再松开：收起不重开' ((-not (Any $l 'show source=')) -and (Any $l 'hide reason=')) $l
 
-# F: sample the first desktop frames of each of the three opens.
+# F1-F3 at the original cadence, F4-F6 close on first visibility and reopen.
 $beforeOpeningChecks = $script:Results.Count
 try {
     # Add-Result writes to this script's $script:Results.
@@ -293,11 +293,12 @@ try {
 } finally { Set-DarkTheme }
 # Each open contributes backdrop, brightness and first-frame content checks.
 $openingChecks = $script:Results.Count - $beforeOpeningChecks
-Add-Result "F 三次打开的采样结果已记入汇总（$openingChecks / 9）" ($openingChecks -eq 9)
+Add-Result "F 六次打开的采样结果已记入汇总（$openingChecks / 18）" ($openingChecks -eq 18)
 Pump 800
 $l = New-LogLines
 $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
-Add-Result "F 隔 1 秒连点 6 次：开 $shows 次 / 关 $hides 次（应各 3 次）" ($shows -eq 3 -and $hides -eq 3)
+Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次）" ($shows -eq 6 -and $hides -eq 6) ($l | Where-Object { $_ -match 'presentWaitMs=|hide reason=' })
+Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|DwmFlush before reveal failed'))
 
 # X: 展开详情 inside the non-activated panel: it stays open and grows away from the taskbar.
 Click $ix $iy

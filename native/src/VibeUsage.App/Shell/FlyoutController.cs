@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
@@ -55,7 +54,7 @@ internal sealed partial class FlyoutController : IDisposable
     private bool relayoutQueued;
     private (Win32.POINT? Anchor, OpenSource Source)? pendingShow;
     private (OpenSource Source, TaskbarEdge Edge, uint Dpi)? pendingReveal;
-    private Task<int>? pendingPresent;
+    private readonly OpeningFrame openingFrame;
     private long shownAt;
     private uint shownAtTick;
     private Win32.POINT? anchor;
@@ -78,6 +77,7 @@ internal sealed partial class FlyoutController : IDisposable
         this.panel = panel;
         this.tray = tray;
         this.options = options;
+        openingFrame = new(() => panel.ArrangedOpeningCard, PresentPanelAsync, RevealPanel);
         foregroundProc = OnForegroundEvent;
         shellProc = OnShellEvent;
         appProc = OnForegroundAppEvent;
@@ -211,24 +211,33 @@ internal sealed partial class FlyoutController : IDisposable
         shownAtTick = unchecked((uint)Environment.TickCount);
         InstallHooks();
         pendingReveal = (source, target.Edge, target.Dpi);
-        CompositionTarget.Rendered += RevealPanel;
+        CompositionTarget.Rendered += OnRendered;
         if (!alreadyShown) panel.AppWindow.Show(activate);
     }
 
-    private async void RevealPanel(object? sender, RenderedEventArgs args)
+    private async void OnRendered(object? sender, RenderedEventArgs args) => await openingFrame.RenderedAsync();
+
+    private async Task PresentPanelAsync()
     {
-        if (pendingReveal == null || pendingPresent != null || !panel.HasOpeningLayout) return;
-        // Rendered reports XAML submission. Uncloaking here can expose the
-        // black client surface before DWM presents the submitted content.
-        long started = Stopwatch.GetTimestamp();
-        var present = pendingPresent = Task.Run(Win32.DwmFlush);
-        int hr = await present;
-        double presentWaitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        // A hide or a later open can supersede this wait. A keyboard request
-        // on the same open can also have updated the pending source.
-        if (pendingPresent != present || pendingReveal is not { } pending) return;
-        CancelPendingReveal();
+        // Leave XAML's Rendered handler before requesting the panel's commit.
+        // DwmFlush alone only covers work that has already reached DWM.
+        await Task.Yield();
+        try
+        {
+            await panel.Compositor.RequestCommitAsync();
+        }
+        catch (Exception ex)
+        {
+            ShellLog.Write($"panel composition commit failed: 0x{ex.HResult:X8}");
+        }
+        int hr = await Task.Run(Win32.DwmFlush);
         if (hr < 0) ShellLog.Write($"DwmFlush before reveal failed: 0x{hr:X8}");
+    }
+
+    private void RevealPanel(double presentWaitMs, int presentAttempts)
+    {
+        if (pendingReveal is not { } pending) return;
+        CancelPendingReveal();
         Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 0);
         var (source, edge, dpi) = pending;
         bool activate = OpenPolicy.Activates(source);
@@ -241,7 +250,7 @@ internal sealed partial class FlyoutController : IDisposable
         ShellLog.Write($"show source={source} anchor={(anchor?.ToString() ?? "none")} overflow={openedFromOverflow} " +
                        $"edge={edge} dpi={dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
                        $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)} " +
-                       $"presentWaitMs={presentWaitMs:F1}");
+                       $"presentWaitMs={presentWaitMs:F1} presentAttempts={presentAttempts}");
         WriteRectFile();
 
         // A mixed-DPI move can deliver WM_DPICHANGED after Show; check once more.
@@ -256,8 +265,8 @@ internal sealed partial class FlyoutController : IDisposable
     private void CancelPendingReveal()
     {
         if (pendingReveal == null) return;
-        CompositionTarget.Rendered -= RevealPanel;
-        pendingPresent = null;
+        CompositionTarget.Rendered -= OnRendered;
+        openingFrame.Cancel();
         pendingReveal = null;
     }
 

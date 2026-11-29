@@ -29,8 +29,8 @@ function Measure-Frame {
 }
 
 function Test-InkAtOpen($FirstFrame, $SettledFrame, [int]$TopDip, [int]$BottomDip) {
-    # The header and both cards align their text at x=28 DIP. Use the ink
-    # from this open once settled, so an empty dark surface fails.
+    # The header and both cards align their text at x=28 DIP. Compare the
+    # first visible sample to actual text pixels from the settled fixture.
     $ink = $present = 0
     for ($y = [int]($TopDip * $Scale); $y -lt [int]($BottomDip * $Scale); $y++) {
         for ($x = [int](28 * $Scale); $x -lt [int](96 * $Scale); $x++) {
@@ -45,6 +45,8 @@ function Test-InkAtOpen($FirstFrame, $SettledFrame, [int]$TopDip, [int]$BottomDi
 
 $animations = 0
 $restoreAnimations = $false
+$settled = $null
+$sinceClose = $null
 try {
     if (-not [VuNative]::GetSystemParameter(0x1042, 0, [ref]$animations, 0)) { throw 'Cannot read client animation setting' }
     if ($animations -eq 0) {
@@ -53,9 +55,16 @@ try {
     }
     $back.Show()
     Pump 300
-    for ($open = 1; $open -le 3; $open++) {
+    for ($open = 1; $open -le 6; $open++) {
+        $rapid = $open -gt 3
         Move-Cursor $IconX $IconY
         $hidden, $null = Measure-Frame
+        if ($rapid) {
+            # Reopen as soon as the last close reaches the desktop.
+            while ($hidden -ne 35 -and $sinceClose.ElapsedMilliseconds -lt 1000) {
+                $hidden, $null = Measure-Frame
+            }
+        }
         Add-Result "F$open 点击前采样区可见蓝色底板" ($hidden -eq 35)
         # Explorer sends NIN_SELECT on release. Do no file IO in the capture loop.
         [VuNative]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
@@ -63,14 +72,20 @@ try {
         $first = $brightest = $null
         $peak = -1
         $firstMs = $null
+        $lastBlackMs = $null
+        $firstLitMs = $null
+        $gapMs = if ($sinceClose) { $sinceClose.ElapsedMilliseconds }
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         [VuNative]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
         try {
             do {
                 $blue, $mean = Measure-Frame
                 if ($blue -lt 18) {
+                    $sampleMs = $clock.ElapsedMilliseconds
+                    if ($mean -eq 0) { $lastBlackMs = $sampleMs }
+                    if ($null -eq $firstLitMs -and $blue -eq 0 -and $mean -gt 5) { $firstLitMs = $sampleMs }
                     if ($null -eq $first) {
-                        $firstMs = $clock.ElapsedMilliseconds
+                        $firstMs = $sampleMs
                         $first = $frame.Clone()
                     }
                     if ($mean -gt $peak) {
@@ -79,7 +94,20 @@ try {
                         $brightest = $frame.Clone()
                     }
                 }
-            } while ($clock.ElapsedMilliseconds -lt 2000 -and ($null -eq $firstMs -or $clock.ElapsedMilliseconds -lt $firstMs + 300))
+            } while ($clock.ElapsedMilliseconds -lt 2000 -and ($null -eq $firstMs -or
+                (-not $rapid -and $clock.ElapsedMilliseconds -lt $firstMs + 300)))
+            if ($rapid) {
+                # The pointer is still on the icon. Close on the first visible
+                # sample, before PNG encoding or pixel comparisons.
+                [VuNative]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
+                Pump 60
+                [VuNative]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
+                $sinceClose = [System.Diagnostics.Stopwatch]::StartNew()
+            }
+            if ($open -eq 3) { $settled = $frame.Clone() }
+            # All opens use the same collapsed fixture. For short opens the
+            # desktop is already closing, so use F3's settled reference.
+            $reference = if ($rapid) { $settled } else { $frame }
             if ($first) {
                 $first.Save("$Prefix-$open-first.png", [System.Drawing.Imaging.ImageFormat]::Png)
                 $brightest.Save("$Prefix-$open-brightest.png", [System.Drawing.Imaging.ImageFormat]::Png)
@@ -87,23 +115,28 @@ try {
             # The panel base is #131619, the cards are around #202428.
             # Allow for text and charts, but fail on a light frame or no panel.
             Add-Result "F$open 打开时无浅色帧" ($first -and $peak -lt 110 -and $blue -eq 0 -and $mean -gt 5 -and $mean -lt 80) @(
-                "first sample showing panel at ${firstMs}ms, peak mean luma $([Math]::Round($peak,1)), final $([Math]::Round($mean,1))")
-            $header = $first -and (Test-InkAtOpen $first $frame 12 34)
+                "first sample showing panel at ${firstMs}ms, peak mean luma $([Math]::Round($peak,1)), final $([Math]::Round($mean,1))",
+                "lastBlackMs=$lastBlackMs firstLitInteriorMs=$firstLitMs rapid=$rapid previousCloseToMouseUpMs=$gapMs")
+            $header = $first -and (Test-InkAtOpen $first $reference 12 34)
             # Large quota count and usage cost in the collapsed fake-backend scene.
-            $quota = $first -and (Test-InkAtOpen $first $frame 128 174)
-            $usage = $first -and (Test-InkAtOpen $first $frame 346 391)
+            $quota = $first -and (Test-InkAtOpen $first $reference 128 174)
+            $usage = $first -and (Test-InkAtOpen $first $reference 346 391)
             Add-Result "F$open 首张可见采样已有面板标题和两张卡片" ($header -and $quota -and $usage) @(
                 "title=$header quota=$quota usage=$usage")
         } finally {
             if ($first) { $first.Dispose() }
             if ($brightest) { $brightest.Dispose() }
         }
-        Pump ([Math]::Max(0, 1000 - $clock.ElapsedMilliseconds))
-        Click $IconX $IconY
-        Pump 1000
+        if (-not $rapid) {
+            Pump ([Math]::Max(0, 1000 - $clock.ElapsedMilliseconds))
+            Click $IconX $IconY
+            $sinceClose = [System.Diagnostics.Stopwatch]::StartNew()
+            if ($open -lt 3) { Pump 1000 }
+        }
     }
 } finally {
     if ($restoreAnimations) { [VuNative]::SetSystemParameter(0x1043, 0, [IntPtr]::Zero, 2) | Out-Null }
+    if ($settled) { $settled.Dispose() }
     $graphics.Dispose()
     $frame.Dispose()
     $back.Dispose()

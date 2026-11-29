@@ -169,8 +169,10 @@ internal sealed partial class PanelWindow : Window
 
     // Render creates a new header and two main cards. Their hosts keep the
     // previous open's size, so check the current children after arrangement.
-    public bool HasOpeningLayout => headerHost.Children[0].ActualSize.Y > 0
-        && cards.Children[0].ActualSize.Y > 0 && cards.Children[1].ActualSize.Y > 0;
+    // Even a usage-only refresh replaces the second card, so it identifies
+    // the version of the tree that passed this layout check.
+    public UIElement? ArrangedOpeningCard => headerHost.Children[0].ActualSize.Y > 0
+        && cards.Children[0].ActualSize.Y > 0 && cards.Children[1].ActualSize.Y > 0 ? cards.Children[1] : null;
 
     /// <summary>
     /// Called on every real open, after the model reset the navigation. The
