@@ -26,7 +26,7 @@ namespace VibeUsage.App.Settings;
 /// The settings window: the Mac new-style Settings (<c>SettingsView</c> with
 /// <c>SettingsTheme.modern</c>, drawings 138–143) — a 180 DIP sidebar of five
 /// pages, the chosen page in a 520 DIP column, dark only — in a normal
-/// Windows window: system title bar in the window's colour, in the taskbar
+/// Windows window: native caption buttons in the window's colour, in the taskbar
 /// and Alt+Tab, closing only hides it. 700 DIP wide, at least 460 tall,
 /// taller by dragging, never wider (Mac: 700 × 460, width fixed).
 ///
@@ -39,6 +39,8 @@ internal sealed partial class SettingsWindow : Window
 {
     public const double ClientWidth = 700, ClientHeight = 460, SidebarWidth = 180, PageWidth = 520;
     private const double PageInset = 12, CardInner = PageWidth - 2 * PageInset - 2 * 16;
+    private const double CaptionHeight = 32;
+    private readonly double clientCaptionHeight;
 
     private readonly SettingsModel model;
     private readonly LaunchOptions options;
@@ -99,7 +101,6 @@ internal sealed partial class SettingsWindow : Window
         root.Children.Add(scroller);
         Grid.SetColumnSpan(overlay, 3);
         root.Children.Add(overlay);
-        Content = root;
         root.Loaded += (_, _) => ShellLog.Write("settings content loaded");
 
         Hwnd = WindowNative.GetWindowHandle(this);
@@ -112,6 +113,26 @@ internal sealed partial class SettingsWindow : Window
         Win32.SetDwmInt(Hwnd, Win32.DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
         if (AppWindowTitleBar.IsCustomizationSupported())
         {
+            // Both pieces of caption ink now use the same DPI-aware WinUI row.
+            // TitleBar retains the icon's system menu, drag region and caption buttons.
+            ExtendsContentIntoTitleBar = true;
+            clientCaptionHeight = CaptionHeight;
+            var caption = new TitleBar
+            {
+                Title = Title, Height = CaptionHeight, Foreground = Theme.Text,
+                // The ICO's original 32 px frame covers the 16 DIP caption up to 200%.
+                IconSource = new BitmapIconSource { UriSource = new Uri("ms-appx:///Assets/SettingsCaption.png"), ShowAsMonochrome = false },
+            };
+            caption.Resources["TitleBarLeftHeaderPaddingWidth"] = 6d;
+            caption.Resources["TitleBarIconMargin"] = new Thickness(0, 0, 7, 0);
+            var frame = new Grid { RequestedTheme = ElementTheme.Dark, Background = root.Background, Language = root.Language };
+            frame.RowDefinitions.Add(new RowDefinition { Height = new GridLength(CaptionHeight) });
+            frame.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            frame.Children.Add(caption);
+            Grid.SetRow(root, 1);
+            frame.Children.Add(root);
+            Content = frame;
+            SetTitleBar(caption);
             var bar = AppWindow.TitleBar;
             bar.BackgroundColor = bar.InactiveBackgroundColor = Theme.Panel;
             bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = Theme.Panel;
@@ -122,6 +143,7 @@ internal sealed partial class SettingsWindow : Window
             bar.ButtonPressedBackgroundColor = Theme.Hex(0xFFFFFF, 0.12);
             bar.ButtonPressedForegroundColor = Theme.TextC();
         }
+        else Content = root;
         AppWindow.Closing += (_, e) =>
         {
             if (AllowClose) return;
@@ -154,7 +176,7 @@ internal sealed partial class SettingsWindow : Window
             int width = (int)Math.Round(ClientWidth * scale) + frameW;
             info.ptMinTrackSize.X = width;
             info.ptMaxTrackSize.X = width;
-            info.ptMinTrackSize.Y = (int)Math.Round(ClientHeight * scale) + frameH;
+            info.ptMinTrackSize.Y = (int)Math.Round((ClientHeight + clientCaptionHeight) * scale) + frameH;
             Marshal.StructureToPtr(info, lParam, false);
         }
         return result;
@@ -171,7 +193,7 @@ internal sealed partial class SettingsWindow : Window
         {
             sized = true;
             double scale = Win32.GetDpiForWindow(Hwnd) / 96.0;
-            var client = new SizeInt32((int)Math.Round(ClientWidth * scale), (int)Math.Round((height ?? ClientHeight) * scale));
+            var client = new SizeInt32((int)Math.Round(ClientWidth * scale), (int)Math.Round(((height ?? ClientHeight) + clientCaptionHeight) * scale));
             AppWindow.ResizeClient(client);
             var size = AppWindow.Size;
             var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
@@ -198,8 +220,9 @@ internal sealed partial class SettingsWindow : Window
                 var origin = new Win32.POINT(0, 0);
                 Win32.ClientToScreen(Hwnd, ref origin);
                 var visible = Win32.VisibleRect(Hwnd);
+                int captionPixels = (int)Math.Round(clientCaptionHeight * Win32.GetDpiForWindow(Hwnd) / 96.0);
                 File.WriteAllText(options.SettingsRectFile,
-                    $"{(long)Hwnd} {origin.X} {origin.Y} {c.Width} {c.Height} {visible.Left} {visible.Top} {visible.Width} {visible.Height}");
+                    $"{(long)Hwnd} {origin.X} {origin.Y + captionPixels} {c.Width} {c.Height - captionPixels} {visible.Left} {visible.Top} {visible.Width} {visible.Height}");
             }
             catch (IOException ex)
             {
