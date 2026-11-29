@@ -28,6 +28,7 @@ public partial class ShellApp : Application
     private PanelWindow? panel;
     private FlyoutController? flyout;
     private SettingsWindow? settings;
+    private SettingsModel? settingsModel;
     private DispatcherQueueTimer? iconFileTimer;
     private bool quitting;
 
@@ -86,16 +87,17 @@ public partial class ShellApp : Application
             flyout.Show(null, OpenSource.Relaunch);
         };
         panel.QuitRequested += Quit;
-        panel.SettingsRequested += () =>
+        panel.SettingsRequested += destination =>
         {
             flyout.Hide("open-settings", auto: false);
-            OpenSettings();
+            OpenSettings(destination);
         };
         if (options.IconFile is string file) StartIconFile(file, dispatcher);
 
         // Started by the user: open the panel so they see where the app went.
-        // --autostart (the sign-in entry) stays in the tray.
-        flyout.WarmUp(openAfterwards: !options.Autostart);
+        // --autostart (the sign-in entry) stays in the tray. A settings scene (CI) opens Settings instead.
+        flyout.WarmUp(openAfterwards: !options.Autostart && options.SettingsScene == null);
+        if (options.SettingsScene is string scene) OpenSettingsScene(scene);
     }
 
     private void OnTrayContextMenu(Win32.POINT anchor, bool keyboard)
@@ -125,7 +127,7 @@ public partial class ShellApp : Application
                 model.TriggerSync();
                 break;
             case 3:
-                OpenSettings();
+                OpenSettings(SettingsDestination.Last);
                 break;
             case 4:
                 Quit();
@@ -133,11 +135,40 @@ public partial class ShellApp : Application
         }
     }
 
-    private void OpenSettings()
+    /// <summary>
+    /// Shows Settings at the entry point's page. Opening it reads nothing
+    /// over the network: the pages read local state, and only 订阅配额 and
+    /// 数据目录 start the CLI when they are shown (see <see cref="SettingsModel"/>).
+    /// </summary>
+    private void OpenSettings(SettingsDestination destination, double? height = null)
     {
-        settings ??= new SettingsWindow();
-        settings.ShowInFront();
-        model?.SettingsShown();
+        if (model is null) return;
+        settingsModel ??= new SettingsModel(model);
+        settings ??= new SettingsWindow(settingsModel, options);
+        settings.ShowInFront(destination, height);
+    }
+
+    /// <summary>CI: the settings window in one of <see cref="DemoSettings"/>' states, on the fake backend.</summary>
+    private void OpenSettingsScene(string id)
+    {
+        if (DemoSettings.Find(id) is not { } scene)
+        {
+            ShellLog.Write($"settings scene {id}: unknown");
+            return;
+        }
+        ShellLog.Write($"settings scene {id}");
+        var page = SettingsRules.ParsePage(scene.Page) ?? SettingsPage.General;
+        SettingsDestination destination = scene.FromCursorSignIn
+            ? new SettingsDestination.Quotas(VibeUsage.Backend.Provider.Cursor, SignIn: true)
+            : new SettingsDestination.OnPage(page);
+        if (model is null) return;
+        settingsModel ??= new SettingsModel(model);
+        settings ??= new SettingsWindow(settingsModel, options);
+        settings.OpenMenuOnLoad = scene.MenuOpen;
+        foreach (var p in scene.Expanded) settingsModel.Expanded.Add(DemoProviders.Backend(p));
+        settings.ShowInFront(destination, scene.Height);
+        if (scene.Relinking) settingsModel.StartRelink();
+        if (scene.Copied) settings.CollectDiagnosticsForScene();
     }
 
     /// <summary>
@@ -172,6 +203,7 @@ public partial class ShellApp : Application
         iconFileTimer?.Stop();
         flyout?.Hide("quit", auto: false);
         flyout?.Dispose();
+        settingsModel?.Dispose();
         if (settings != null)
         {
             settings.AllowClose = true;
@@ -211,6 +243,7 @@ public partial class ShellApp : Application
             iconFileTimer?.Stop();
             flyout?.Hide("session-end", auto: false);
             flyout?.Dispose();
+            settingsModel?.Dispose();
             settings?.AppWindow.Hide();
             tray?.Dispose();
             var close = Task.Run(() => model?.Dispose());

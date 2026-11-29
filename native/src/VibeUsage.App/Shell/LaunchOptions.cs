@@ -69,6 +69,12 @@ public sealed class LaunchOptions
     /// <summary>Keep writing the tray icon's rectangle here (only the icon's own process can ask Windows for it).</summary>
     public string? IconFile { get; private set; }
 
+    /// <summary>Start on the fake backend with the settings window open in this state (<c>State/DemoSettings.cs</c>) instead of the panel.</summary>
+    public string? SettingsScene { get; private set; }
+
+    /// <summary>After the settings window shows, write its handle, client area and visible frame here.</summary>
+    public string? SettingsRectFile { get; private set; }
+
     /// <summary>Pretend the first N tray icon adds failed, to exercise the retry.</summary>
     public int TrayAddFailures { get; private set; }
 
@@ -91,6 +97,12 @@ public sealed class LaunchOptions
             }
             else if (Value(a, "--test-data-dir=") is string data) o.DataDir = data;
             else if (Value(a, "--test-rect-file=") is string rect) o.RectFile = rect;
+            else if (Value(a, "--test-settings=") is string settings)
+            {
+                o.SettingsScene = settings;
+                o.FakeBackend = true;
+            }
+            else if (Value(a, "--test-settings-rect-file=") is string settingsRect) o.SettingsRectFile = settingsRect;
             else if (Value(a, "--test-icon-file=") is string icon) o.IconFile = icon;
             else if (Value(a, "--test-tray-add-failures=") is string n
                      && int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out var failures))

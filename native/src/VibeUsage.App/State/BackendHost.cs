@@ -22,8 +22,8 @@ internal static class BackendHost
     {
         if (options.FakeBackend)
         {
-            ShellLog.Write($"backend: fake ({options.Demo})");
-            return DemoBackend.Create(options.Demo, context);
+            ShellLog.Write($"backend: fake ({options.Demo}{(options.SettingsScene is string s ? ", settings " + s : "")})");
+            return DemoBackend.Create(options.Demo, context, options.SettingsScene is string id ? DemoSettings.Find(id) : null);
         }
         var (roaming, local) = options.DataFolders(AppPaths.RoamingConfig, AppPaths.LocalData);
         var host = new HostOptions(roaming, local, AppContext.BaseDirectory, AppVersion, options.Autostart);

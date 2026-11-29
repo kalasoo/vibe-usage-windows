@@ -57,7 +57,7 @@ internal sealed partial class PanelWindow : Window
     /// <summary>Esc (when the panel has the keyboard) or Alt+F4: close the panel, not the app.</summary>
     public event Action<string>? CloseRequested;
     public event Action? ContentHeightChanged;
-    public event Action? SettingsRequested;
+    public event Action<Settings.SettingsDestination>? SettingsRequested;
     public event Action? QuitRequested;
 
     public PanelWindow(AppModel model, LaunchOptions options)

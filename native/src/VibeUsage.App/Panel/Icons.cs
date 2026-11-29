@@ -91,7 +91,7 @@ internal static class Geo
     private static Point P(PathPoint p) => new(p.X, p.Y);
 }
 
-/// <summary>The panel's small marks, drawn after the Mac's SF Symbols at the same sizes.</summary>
+/// <summary>Small marks for the panel and settings, drawn after the Mac's SF Symbols at the same sizes.</summary>
 internal static class Icons
 {
     private static Canvas Box(double w, double h, params UIElement[] children)
@@ -104,6 +104,54 @@ internal static class Icons
     /// <summary>SF "arrow.up.right" at 7 pt bold.</summary>
     public static Canvas ArrowUpRight(Brush brush) => Box(6, 6,
         Geo.Stroke(Geo.Geometry(Geo.Poly(false, 0.8, 5.2, 5.2, 0.8), Geo.Poly(false, 1.7, 0.8, 5.2, 0.8, 5.2, 4.3)), brush, 1.15));
+
+    /// <summary>SF "menubar.rectangle", with the divider just below the top edge.</summary>
+    public static Canvas MenuBar(Brush brush) => Box(14, 14,
+        Geo.Stroke(Geo.FromMarkup("M2.6 2.1 H11.4 Q13.2 2.1 13.2 3.9 V10.1 Q13.2 11.9 11.4 11.9 H2.6 Q.8 11.9 .8 10.1 V3.9 Q.8 2.1 2.6 2.1 Z M1 4.7 H13"), brush, 1.1));
+
+    /// <summary>SF "gauge.open.with.lines.needle.33percent": 270° scale, open at the bottom.</summary>
+    public static Canvas Gauge(Brush brush)
+    {
+        const double cx = 7, cy = 7.8, radius = 5.9;
+        var dial = Geo.Arc(cx, cy, radius, -135, 135);
+        // Leave space at the 33% tick for the needle tip.
+        int[] ticks = [-135, -90, 0, 45, 90, 135];
+        foreach (int angle in ticks)
+        {
+            var outer = Geo.Polar(cx, cy, radius, angle);
+            var inner = Geo.Polar(cx, cy, radius - 1.4, angle);
+            dial.Figures.Add(Geo.Poly(false, outer.X, outer.Y, inner.X, inner.Y));
+        }
+        var tip = Geo.Polar(cx, cy, 4.1, -45);
+        dial.Figures.Add(Geo.Poly(false, cx, cy, tip.X, tip.Y));
+        return Box(14, 14, Geo.Stroke(dial, brush, 1.15), Dot(cx, cy, 1.25, brush));
+    }
+
+    /// <summary>SF "folder": raised tab on the left, with the front lip below it.</summary>
+    public static Canvas Folder(Brush brush) => Box(14, 14,
+        Geo.Stroke(Geo.FromMarkup("M2.2 2.6 H4.7 Q5.2 2.6 5.6 3 L6.6 4 H11.8 Q13.2 4 13.2 5.4 V10.6 Q13.2 12 11.8 12 H2.2 Q.8 12 .8 10.6 V4 Q.8 2.6 2.2 2.6 Z M1.2 5.9 H12.8"), brush, 1.15));
+
+    private const string Circle = "M7 1 A6 6 0 0 1 7 13 A6 6 0 0 1 7 1 Z";
+
+    private static Ellipse Dot(double cx, double cy, double radius, Brush brush)
+    {
+        var dot = new Ellipse { Width = 2 * radius, Height = 2 * radius, Fill = brush };
+        Canvas.SetLeft(dot, cx - radius);
+        Canvas.SetTop(dot, cy - radius);
+        return dot;
+    }
+
+    /// <summary>SF "info.circle".</summary>
+    public static Canvas Info(Brush brush) => Box(14, 14,
+        Geo.Stroke(Geo.FromMarkup(Circle + " M6 6.4 H7.2 V10 M5.9 10 H8.5"), brush, 1.15), Dot(7, 4.35, .8, brush));
+
+    /// <summary>SF "globe", for the website link.</summary>
+    public static Canvas Globe(Brush brush) => Box(14, 14,
+        Geo.Stroke(Geo.FromMarkup(Circle + " M7 1 A3 6 0 0 1 7 13 A3 6 0 0 1 7 1 Z M7 1 V13 M1 7 H13 M2.5 3.1 Q7 5.2 11.5 3.1 M2.5 10.9 Q7 8.8 11.5 10.9"), brush, 1.1));
+
+    /// <summary>SF "square.on.square", with the back square occluded by the front one.</summary>
+    public static Canvas Copy(Brush brush) => Box(11, 11,
+        Geo.Stroke(Geo.FromMarkup("M3.6 7.4 H2 Q.8 7.4 .8 6.2 V2 Q.8 .8 2 .8 H6 Q7.2 .8 7.2 2 V3.5 M4.8 3.5 H9 Q10.2 3.5 10.2 4.7 V8.9 Q10.2 10.1 9 10.1 H4.8 Q3.6 10.1 3.6 8.9 V4.7 Q3.6 3.5 4.8 3.5 Z"), brush, 1.1));
 
     /// <summary>SF "chevron.down" / "chevron.up" at 8 pt semibold.</summary>
     public static Canvas Chevron(bool up, Brush brush, double width = 7)

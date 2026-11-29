@@ -14,7 +14,16 @@
 #           the card driven by pointer and keyboard, on the fake backend
 #           (--test-demo=<scene> implies --fake-backend): no network, no
 #           credentials, no user data;
-#   usage — the same for 近期消耗 and 展开详情 (scenes 134, 135).
+#   usage — the same for 近期消耗 and 展开详情 (scenes 134, 135);
+#   mac-settings — the Mac new-style Settings rendered off screen by
+#           vibe-usage-app's own SettingsRenderTests (fixtures only) at the
+#           commit the native shell is checked against;
+#   settings — every state of the settings window (State/DemoSettings.cs) at
+#           100 % and 150 %, the whole window and its client area beside the
+#           Mac render of the same state, and at 100 % the window driven by
+#           pointer and keyboard, on the fake backend. Whether opening it,
+#           the sync records and 关于 send anything is checked in chain, on
+#           the real backend.
 name: Native app
 
 on:
@@ -240,5 +249,75 @@ jobs:
         if: always()
         with:
           name: native-usage-${{ matrix.percent }}
+          path: C:\vu\out\
+          retention-days: 14
+
+  mac-settings:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: vibe-cafe/vibe-usage-app
+          ref: 7645d4401f8133bc1b1d08b5363afc4ceb9db924
+          path: mac
+      - name: Render every Settings page and state (fixtures only, no network, no account)
+        working-directory: mac
+        run: |
+          mkdir -p "$RUNNER_TEMP/mac-settings"
+          VIBE_USAGE_RENDER_SETTINGS="$RUNNER_TEMP/mac-settings" swift test --filter SettingsRenderTests
+          count=$(ls "$RUNNER_TEMP/mac-settings" | grep -c '^modern-' || true)
+          echo "modern renders: $count"
+          test "$count" -gt 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac-settings-reference
+          path: ${{ runner.temp }}/mac-settings/modern-*.png
+          retention-days: 14
+
+  settings:
+    needs: [build, mac-settings]
+    if: always() && needs.build.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        percent: [100, 150]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: vibe-usage-native-x64
+          path: C:\vu\app
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: mac-settings-reference
+          path: C:\vu\mac
+      - name: Scale to ${{ matrix.percent }} %
+        id: dpi
+        if: matrix.percent != 100
+        shell: pwsh
+        run: |
+          . ./native/ci/common.ps1
+          Set-Resolution @('1920x1200', '1920x1080')
+          ./native/ci/set-dpi.ps1 -Percent ${{ matrix.percent }}
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::the runner refused ${{ matrix.percent }} %"; "scaled=false" >> $env:GITHUB_OUTPUT; exit 0 }
+          "scaled=true" >> $env:GITHUB_OUTPUT
+      - name: Settings states at ${{ matrix.percent }} %, beside the Mac
+        if: matrix.percent == 100 || steps.dpi.outputs.scaled == 'true'
+        shell: pwsh
+        run: ./native/ci/settings-screens.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag ${{ matrix.percent }} -MacDir C:\vu\mac
+      - name: Settings driven by pointer and keyboard
+        if: always() && matrix.percent == 100
+        shell: pwsh
+        run: ./native/ci/settings-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-settings-${{ matrix.percent }}
           path: C:\vu\out\
           retention-days: 14
