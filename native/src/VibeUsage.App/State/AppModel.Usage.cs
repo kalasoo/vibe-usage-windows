@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using VibeUsage.App.Shell;
+using VibeUsage.App.Panel;
 using VibeUsage.Backend;
 using VibeUsage.Display;
 using UsageBucket = VibeUsage.Display.UsageBucket;
@@ -48,6 +49,43 @@ internal sealed partial class AppModel
     private int accountChecks;
     /// <summary>The local day the panel last read on (open or day change), for the re-read at midnight.</summary>
     private DateOnly? readDay;
+    private bool waitingForStartupUsage;
+    private (UsageReadKey Key, UsageAmount Total)? todayTray;
+    private (UsageRead Read, UsageData Data, long FromHour, UsageAmount Total)? trayCache;
+
+    // The backend starts with days=1. Count its buckets against local midnight
+    // for the tray; only a matching panel query may populate the panel's cache.
+    private UsageAmount UnfilteredTotal(UsageData data, UsageRange range) =>
+        new UsageDisplaySnapshot(DisplayMapping.Buckets(data), range, Now, Zone).Total;
+
+    public string TrayTooltip()
+    {
+        if (!IsConfigured || waitingForStartupUsage || Settings is not { } settings) return "Vibe Usage";
+        var parts = new List<string> { "Vibe Usage" };
+        var key = KeyFor(Panel.Range, Now);
+        UsageAmount? total = null;
+        if (accountChecks == 0 && (settings.ShowCostInTray || settings.ShowTokensInTray))
+        {
+            if (results.TryGetValue(key, out var current))
+            {
+                // With the panel hidden, 24H rolls by the hour and 7D/30D/90D by local day.
+                long fromHour = current.Read.Range.Bounds(Now, Zone).Start.ToUnixTimeSeconds() / 3600;
+                if (trayCache is not { } cache || cache.Read != current.Read || cache.Data != current.Data || cache.FromHour != fromHour)
+                    trayCache = (current.Read, current.Data, fromHour, UnfilteredTotal(current.Data, current.Read.Range));
+                total = trayCache.Value.Total;
+            }
+            else if (todayTray is { } today && today.Key == key) total = today.Total;
+        }
+        if (total is { } t)
+        {
+            if (settings.ShowCostInTray) parts.Add(RecentUsageNumber.Cost(t.Cost));
+            if (settings.ShowTokensInTray) parts.Add(RecentUsageNumber.Tokens(t.TotalTokens) + " tokens");
+        }
+        if (Sync.Status == "syncing") parts.Add("同步中…");
+        else if (Sync.Status == "error") parts.Add(Sync.Message ?? "同步出错");
+        else if (LastSuccessfulSync is { } at) parts.Add("上次同步 " + SyncLabel.Relative(at, Now));
+        return string.Join(" · ", parts);
+    }
 
     /// <summary>The clock the panel reads. The demo fixes it (today 15:42), as the Mac renders do.</summary>
     public Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.Now;
@@ -130,11 +168,15 @@ internal sealed partial class AppModel
     private void ApplyStatus(AppStatus status)
     {
         Status = status;
+        if (!status.Configured) waitingForStartupUsage = false;
         var next = (status.Configured, status.ApiUrl, status.ApiKeyDisplay);
         if (account is { } previous && previous != next)
         {
             accountGeneration++;
+            if (!Linking) LinkError = null;
             results.Clear();
+            trayCache = null;
+            todayTray = null;
             shownKey = null;
             pendingRead = null;
             finishedReads.Clear();
@@ -163,13 +205,23 @@ internal sealed partial class AppModel
     private void ReceiveUsage(UsageSnapshot? snapshot)
     {
         if (snapshot == null) return;
+        waitingForStartupUsage = false;
         var read = pendingRead is { } p && p.Query == snapshot.Query ? p : snapshot.Query == SelectionQuery ? SelectionRead() : null;
         if (read != null) Accept(read, snapshot.Data);
+        else if (Panel.Range.Period == Period.Today && CoversToday(snapshot.Query))
+            todayTray = (KeyFor(UsageRange.Today, Now), UnfilteredTotal(snapshot.Data, UsageRange.Today));
     }
+
+    // Startup reads days=1. After midnight with the panel hidden, a successful
+    // sync can still refresh the last open's query from yesterday's midnight.
+    private bool CoversToday(UsageQuery query) => query is UsageQuery.Days { Count: 1 }
+        || query is UsageQuery.From from && DateTimeOffset.TryParse(from.FromIso, out var start)
+            && start <= UsageRange.Today.Bounds(Now, Zone).Start;
 
     private void Accept(UsageRead read, UsageData data)
     {
         if (read.Key.AccountGeneration != accountGeneration) return;
+        waitingForStartupUsage = false;
         var today = Today();
         foreach (var old in results.Keys.Where(k => k.LocalDay is { } d && d != today).ToArray()) results.Remove(old);
         results[read.Key] = (read, data);
