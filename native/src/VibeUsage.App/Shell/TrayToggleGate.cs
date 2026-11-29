@@ -13,8 +13,8 @@ namespace VibeUsage.App.Shell;
 ///    icon reported a button-down shortly after the auto-close. The next
 ///    click within <see cref="SwallowExpiryMs"/> is swallowed. This covers a
 ///    slow press-and-hold, which a pure timer would miss.
-/// 2. Fallback: any click within <see cref="AutoCloseGraceMs"/> of an
-///    auto-close (the Tauri prototype's 350 ms rule).
+/// 2. If the icon position is unknown, use the short auto-close grace.
+///    A confirmed click elsewhere must allow a fresh press to reverse the close.
 /// </summary>
 public sealed class TrayToggleGate
 {
@@ -30,10 +30,11 @@ public sealed class TrayToggleGate
     private long _lastKeySelect = long.MinValue / 2;
 
     /// <summary>The panel closed by itself (lost activation, foreground moved).</summary>
-    public void OnAutoClose(long now, bool cursorOnIcon)
+    public void OnAutoClose(long now, bool? cursorOnIcon)
     {
+        if (cursorOnIcon == false) { Reset(); return; }
         _lastAutoClose = now;
-        if (cursorOnIcon) _swallowUntil = now + SwallowExpiryMs;
+        if (cursorOnIcon == true) _swallowUntil = now + SwallowExpiryMs;
     }
 
     /// <summary>The icon reported a left button-down.</summary>

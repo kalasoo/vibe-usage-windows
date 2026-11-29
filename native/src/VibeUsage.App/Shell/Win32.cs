@@ -82,8 +82,7 @@ internal static class Win32
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_CLOAK = 13;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
-    public const int DWMWA_BORDER_COLOR = 34;
-    public const int DWMWCP_ROUND = 2;
+    public const int DWMWCP_DONOTROUND = 1;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
@@ -232,6 +231,20 @@ internal static class Win32
 
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool SystemParametersInfoW(uint action, uint size, out int value, uint flags);
+
+    public static bool AnimationsEnabled => SystemParametersInfoW(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, out int value, 0) && value != 0;
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+
+    [DllImport("user32.dll")]
+    public static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
+
+    [DllImport("gdi32.dll")]
+    public static extern bool DeleteObject(IntPtr obj);
 
     [DllImport("user32.dll")]
     public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);

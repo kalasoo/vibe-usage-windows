@@ -411,12 +411,11 @@ internal static class Gauges
     // -- the hanging block's shadow -----------------------------------------------------------
 
     /// <summary>
-    /// A soft drop shadow under <paramref name="shape"/> (a rounded rectangle
-    /// <paramref name="width"/> × <paramref name="height"/>), drawn by the
+    /// A soft drop shadow under <paramref name="shape"/> (a rounded rectangle), drawn by the
     /// compositor into <paramref name="host"/>, which sits behind it at the
     /// same place and size.
     /// </summary>
-    public static void DropShadow(FrameworkElement host, Rectangle shape, double width, double height, float blur, float dy, float opacity)
+    public static void DropShadow(FrameworkElement host, Rectangle shape, float blur, float dy, float opacity)
     {
         void Apply()
         {
@@ -430,7 +429,7 @@ internal static class Gauges
                 shadow.Opacity = opacity;
                 shadow.Mask = shape.GetAlphaMask();
                 var sprite = compositor.CreateSpriteVisual();
-                sprite.Size = new Vector2((float)width, (float)height);
+                sprite.RelativeSizeAdjustment = Vector2.One;
                 sprite.Shadow = shadow;
                 ElementCompositionPreview.SetElementChildVisual(host, sprite);
             }

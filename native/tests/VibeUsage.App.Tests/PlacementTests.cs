@@ -166,25 +166,25 @@ public class TrayToggleGateTests
     public void ButtonDownRightAfterAnAutoCloseMarksTheClickAsClose()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: false); // icon rect unknown
+        g.OnAutoClose(10_000, cursorOnIcon: null); // icon rect unknown
         g.OnButtonDown(10_050, panelVisible: false);
         Assert.Equal(TrayToggleGate.Decision.Swallow, g.OnSelect(10_900, false, false));
     }
 
     [Fact]
-    public void ClickingElsewhereThenTheIconLaterOpens()
+    public void ClickingElsewhereThenTheIconDuringTheCloseOpens()
     {
         var g = new TrayToggleGate();
         g.OnAutoClose(10_000, cursorOnIcon: false); // clicked the desktop
-        g.OnButtonDown(12_000, panelVisible: false);
-        Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(12_100, false, false));
+        g.OnButtonDown(10_030, panelVisible: false);
+        Assert.Equal(TrayToggleGate.Decision.Open, g.OnSelect(10_070, false, false));
     }
 
     [Fact]
-    public void VeryFastClickAfterAnyAutoCloseIsSwallowed()
+    public void VeryFastClickAfterAnUnlocatedAutoCloseIsSwallowed()
     {
         var g = new TrayToggleGate();
-        g.OnAutoClose(10_000, cursorOnIcon: false);
+        g.OnAutoClose(10_000, cursorOnIcon: null);
         Assert.Equal(TrayToggleGate.Decision.Swallow, g.OnSelect(10_200, false, false));
     }
 

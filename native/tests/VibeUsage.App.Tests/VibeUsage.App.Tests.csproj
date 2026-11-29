@@ -18,6 +18,7 @@
     <Compile Include="../../src/VibeUsage.App/Shell/LaunchOptions.cs" Link="App/LaunchOptions.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/TrayToggleGate.cs" Link="App/TrayToggleGate.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/OpeningFrame.cs" Link="App/OpeningFrame.cs" />
+    <Compile Include="../../src/VibeUsage.App/Shell/PanelMotion.cs" Link="App/PanelMotion.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/PanelPlacement.cs" Link="App/PanelPlacement.cs" />
     <Compile Include="../../src/VibeUsage.App/Panel/SyncLabel.cs" Link="App/SyncLabel.cs" />
     <Compile Include="../../src/VibeUsage.App/Panel/PathMarkup.cs" Link="App/PathMarkup.cs" />

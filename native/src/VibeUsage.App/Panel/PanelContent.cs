@@ -76,12 +76,22 @@ internal sealed partial class PanelWindow
             while (cards.Children.Count > 1) cards.Children.RemoveAt(cards.Children.Count - 1);
         }
         cards.Children.Add(UsageCard(now));
-        if (model.IsConfigured && model.Panel.DetailsExpanded) cards.Children.Add(Details(now));
-        else if (openRemainder != null)
+        if (model.IsConfigured && model.Panel.DetailsExpanded)
         {
-            openRemainder = null;
-            remainderLayer.Children.Clear();
-            remainderList = null;
+            detailHost.Children.Clear();
+            detailHost.Children.Add(Details(now));
+            cards.Children.Add(detailHost);
+        }
+        else
+        {
+            if (retainDetails) cards.Children.Add(detailHost);
+            else detailHost.Children.Clear();
+            if (openRemainder != null)
+            {
+                openRemainder = null;
+                remainderLayer.Children.Clear();
+                remainderList = null;
+            }
         }
         if (!model.Panel.FilterMenuOpen) menuLayer.Children.Clear();
         // A new period or filter can leave no 「其余 N 个」 on the card whose list is open: close it.
@@ -280,7 +290,7 @@ internal sealed partial class PanelWindow
             var left = new StackPanel { Orientation = Orientation.Horizontal };
             left.Children.Add(Theme.AtBaseline(label, Theme.BaselineIn(18, (13, Face.Text))));
             left.Children.Add(chevron);
-            var details = Bare(Sized(left, 18), "details", detailsText, model.ToggleDetails);
+            var details = Bare(Sized(left, 18), "details", detailsText, ToggleDetails);
             details.HorizontalAlignment = HorizontalAlignment.Left;
             g.Children.Add(details);
 

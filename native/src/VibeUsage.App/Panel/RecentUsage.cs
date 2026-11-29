@@ -332,13 +332,7 @@ internal sealed partial class PanelWindow
         g.Children.Add(new Border { CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1), BorderBrush = Theme.Solid(Theme.Hex(0x000000, 0.45)) });
         var inner = new Border { Padding = padding, Child = content };
         g.Children.Add(inner);
-        bool shadowed = false;
-        g.SizeChanged += (_, e) =>
-        {
-            if (shadowed || e.NewSize.Width <= 0) return;
-            shadowed = true;
-            Gauges.DropShadow(shadowHost, bg, e.NewSize.Width, e.NewSize.Height, 22, 8, 0.5f);
-        };
+        Gauges.DropShadow(shadowHost, bg, 22, 8, 0.5f);
         return g;
     }
 
