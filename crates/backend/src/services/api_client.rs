@@ -343,6 +343,31 @@ mod tests {
     }
 
     #[test]
+    fn activity_response_round_trips_the_event_data_including_nulls() {
+        let event: Value = serde_json::from_str(include_str!(
+            "../../../../native/contract/events/activity-updated.json"
+        ))
+        .unwrap();
+        let mut server_response = serde_json::json!({
+            "activeSeconds": 1800, "workSeconds": 3600, "parallel": 2, "since": null,
+            "firstBucketStart": "2026-11-25T00:00:00+00:00",
+            "series": [{
+                "periodStart": "2026-11-28T00:00:00+00:00", "activeSeconds": 1800, "workSeconds": 3600
+            }]
+        });
+        let round_trip = |data| {
+            let report: ActivityResponse = serde_json::from_value(data).unwrap();
+            serde_json::to_value(report).unwrap()
+        };
+        let mut expected = event["payload"]["data"].clone();
+        assert_eq!(round_trip(server_response.clone()), expected);
+
+        server_response["parallel"] = Value::Null;
+        expected["parallel"] = Value::Null;
+        assert_eq!(round_trip(server_response), expected);
+    }
+
+    #[test]
     fn custom_query_passes_the_webview_bounds_and_timezone_to_usage() {
         let query: UsageQuery = serde_json::from_value(serde_json::json!({
             "kind": "custom",

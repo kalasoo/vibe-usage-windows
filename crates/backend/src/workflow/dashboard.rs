@@ -275,8 +275,8 @@ impl Backend {
         let generation = state.generation;
         let app = self.clone();
         self.spawn(async move {
-            let (usage, activity) = tokio::join!(answer(usage), answer(activity));
-            if usage.is_ok() && activity.is_ok() {
+            let (usage, _) = tokio::join!(answer(usage), answer(activity));
+            if usage.is_ok() {
                 app.prefetch(opened, generation).await;
             }
         });
@@ -294,17 +294,14 @@ impl Backend {
                 let waiting = [&usage, &activity]
                     .into_iter()
                     .find_map(|read| state.entries.get(read)?.pending.clone());
-                if waiting.is_none() {
-                    let succeeded = [&usage, &activity].into_iter().all(|read| {
-                        state
-                            .entries
-                            .get(read)
-                            .and_then(|e| e.finished.as_ref())
-                            .is_some_and(|(_, r)| r.is_ok())
-                    });
-                    if succeeded {
-                        self.prefetch_shortcuts(&mut state, current);
-                    }
+                if waiting.is_none()
+                    && state
+                        .entries
+                        .get(&usage)
+                        .and_then(|e| e.finished.as_ref())
+                        .is_some_and(|(_, r)| r.is_ok())
+                {
+                    self.prefetch_shortcuts(&mut state, current);
                 }
                 waiting
             };
@@ -373,8 +370,9 @@ impl Backend {
         }
         let query = state.query();
         if force {
+            let current_reads = state.reads(&query);
             for (read, entry) in &mut state.entries {
-                if read.query != query {
+                if !current_reads.contains(read) {
                     entry.stale_after_sync = true;
                     entry.pending = None;
                 }

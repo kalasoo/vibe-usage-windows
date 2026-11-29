@@ -348,7 +348,7 @@ async fn failed_open_keeps_usage_and_debounces_without_prefetch_until_healthy() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn activity_failure_preserves_current_usage_and_skips_speculative_reads() {
+async fn activity_failure_preserves_current_usage_and_prefetches_shortcuts() {
     let f = Fixture::new(false, true, vec![]);
     settle().await;
     f.net.take();
@@ -356,13 +356,13 @@ async fn activity_failure_preserves_current_usage_and_skips_speculative_reads() 
     f.net.fail_activity.store(true, Ordering::SeqCst);
     f.app.panel_opened(today(), Default::default());
     settle().await;
-    assert_eq!(
-        f.net.take(),
-        [
-            Call::Usage(today()),
-            Call::Activity(today(), Default::default())
-        ]
-    );
+    let calls = f.net.take();
+    assert_eq!(calls.len(), 10);
+    let shortcuts = [1, 7, 30, 90].map(|days| UsageQuery::Days { days });
+    for query in std::iter::once(today()).chain(shortcuts) {
+        assert!(calls.contains(&Call::Usage(query.clone())));
+        assert!(calls.contains(&Call::Activity(query, Default::default())));
+    }
     assert_eq!(f.app.cached_usage().unwrap().query, today());
     let events = f.host.dashboard_events.lock().unwrap();
     let (_, activity) = events
@@ -371,6 +371,39 @@ async fn activity_failure_preserves_current_usage_and_skips_speculative_reads() 
         .find(|(name, _)| name == "activity-updated")
         .unwrap();
     assert!(activity["data"].is_null());
+}
+
+#[tokio::test(start_paused = true)]
+async fn successful_sync_refreshes_other_activity_filters_only_when_reselected() {
+    let f = Fixture::new(false, true, vec![]);
+    settle().await;
+    f.net.take();
+    let filters = ActivityFilters {
+        sources: ["codex".into()].into(),
+        ..Default::default()
+    };
+    f.app.change_filters(today(), filters.clone());
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Activity(today(), filters.clone())]);
+
+    f.net.success.store(true, Ordering::SeqCst);
+    commands::trigger_sync(f.app.clone());
+    settle().await;
+    assert_eq!(
+        f.net.take(),
+        [
+            Call::Sync,
+            Call::Usage(today()),
+            Call::Activity(today(), filters.clone())
+        ]
+    );
+
+    f.app.change_filters(today(), Default::default());
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Activity(today(), Default::default())]);
+    f.app.change_filters(today(), filters);
+    settle().await;
+    assert!(f.net.take().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
