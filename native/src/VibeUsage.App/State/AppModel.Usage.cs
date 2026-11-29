@@ -52,8 +52,8 @@ internal sealed partial class AppModel
 
     public string TrayTooltip()
     {
-        if (!IsConfigured || waitingForStartupUsage || Settings is not { } settings) return "Vibe Usage";
-        var parts = new List<string> { "Vibe Usage" };
+        if (!IsConfigured || waitingForStartupUsage || Settings is not { } settings) return AppIdentity.Product;
+        var parts = new List<string> { AppIdentity.Product };
         var key = KeyFor(Panel.Range, Now);
         UsageAmount? total = null;
         if (accountChecks == 0 && (settings.ShowCostInTray || settings.ShowTokensInTray))

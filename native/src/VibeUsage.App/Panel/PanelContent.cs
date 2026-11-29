@@ -30,6 +30,7 @@ internal sealed partial class PanelWindow
     private readonly Dictionary<string, Control> focusables = [];
     private string? focusKey;
     private bool focusByKeyboard;
+    private bool showFocusVisuals;
     private string? lastSyncKind;
 
     private void Render()
@@ -41,6 +42,10 @@ internal sealed partial class PanelWindow
             return;
         }
         var now = model.Now;
+        // Removing the focused control can move focus to the new header.
+        // Restore the user's target from before the tree was replaced.
+        var previousKey = focusKey;
+        bool previousKeyboard = focusByKeyboard;
         focusables.Clear();
         HideUsageFloat();
         remainderRows.Clear();
@@ -71,16 +76,11 @@ internal sealed partial class PanelWindow
             remainderList = null;
         }
         ApplyPendingSwitch();
-        RenderFooter();
-        if (tooltip != null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PlaceTooltip);
-        else HideTooltip();
-    }
-
-    private void RenderFooter()
-    {
         footerHost.Children.Clear();
         footerHost.Children.Add(Footer());
-        RestoreFocus();
+        RestoreFocus(previousKey, previousKeyboard);
+        if (tooltip != null) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PlaceTooltip);
+        else HideTooltip();
     }
 
     /// <summary>
@@ -99,12 +99,21 @@ internal sealed partial class PanelWindow
         };
     }
 
-    /// <summary>After a rebuild, the control the user just used or moved to keeps the keyboard, if the panel has it.</summary>
-    private void RestoreFocus()
+    // Activation and rebuilding the header can give a button keyboard focus
+    // before FocusFirst runs. Keep the opening modality on replacement controls too.
+    public void SetFocusVisuals(bool show)
     {
-        if (focusKey is not string key || !focusables.TryGetValue(key, out var b)) return;
+        if (showFocusVisuals == show) return;
+        showFocusVisuals = show;
+        foreach (var button in focusables.Values.OfType<Button>()) button.UseSystemFocusVisuals = show;
+    }
+
+    /// <summary>After a rebuild, the control the user just used or moved to keeps the keyboard, if the panel has it.</summary>
+    private void RestoreFocus(string? key, bool keyboard)
+    {
+        if (key == null || !focusables.TryGetValue(key, out var b)) return;
         if (Win32.GetForegroundWindow() != Hwnd) return;
-        var state = focusByKeyboard ? FocusState.Keyboard : FocusState.Programmatic;
+        var state = showFocusVisuals && keyboard ? FocusState.Keyboard : FocusState.Pointer;
         DispatcherQueue.TryEnqueue(() => b.Focus(state));
     }
 
@@ -336,6 +345,7 @@ internal sealed partial class PanelWindow
         var b = new Button
         {
             Style = (Style)Application.Current.Resources["BareButtonStyle"],
+            UseSystemFocusVisuals = showFocusVisuals,
             Content = content,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,

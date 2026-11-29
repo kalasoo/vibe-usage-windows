@@ -27,11 +27,15 @@ use tokio::task::{AbortHandle, JoinSet};
 use vibe_core::config::ConfigManager;
 pub use workflow::UsageSnapshot;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
     pub roaming_config: PathBuf,
     pub local_data: PathBuf,
     pub resources: PathBuf,
     pub version: String,
+    pub app_build: Option<String>,
+    pub app_commit: Option<String>,
     pub autostart: bool,
 }
 
@@ -81,7 +85,9 @@ impl Backend {
             ConfigManager::new(state::IS_DEV),
             Arc::new(workflow::Live),
             |app| {
-                commands::initialize_quota_selection(app.ctx(), &app.options().local_data);
+                if let Some(selected) = commands::initialize_quota_selection(app.ctx()) {
+                    services::test_diagnostics::record_selection_initialized(app.options(), selected);
+                }
                 services::auto_launch::migrate_run_value();
                 services::claude_usage::set_bundled_node(services::sync_engine::bundled_node(app));
             },

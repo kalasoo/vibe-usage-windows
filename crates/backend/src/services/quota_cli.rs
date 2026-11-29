@@ -179,7 +179,11 @@ pub async fn fetch(
         Ok(None)
     };
     if zcode_key.is_err() {
-        test_diagnostics::record_failure(&app.options().local_data, vec![RateLimitProvider::ZCode], "credential_store");
+        test_diagnostics::record_failure(
+            app.options(),
+            vec![RateLimitProvider::ZCode],
+            "credential_store",
+        );
     }
     let (providers, zcode_key, mut snapshots) = isolate_credential_failure(providers, zcode_key);
     if providers.is_empty() {

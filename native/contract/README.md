@@ -4,7 +4,7 @@ C 签名见 [vibe_ffi.h](vibe_ffi.h)。Windows x64 加载 `vibe_ffi.dll`，macOS
 
 ## 调用和内存
 
-1. 每个应用进程初始化一个后端。传入接口版本、回调和包含 `roamingConfig`、`localData`、`resources`（三个绝对路径）、`version`、`autostart` 的 JSON。版本不符会在启动任何服务前返回 `versionMismatch`。正式版和外测版在编译期区分，外测启用 `external-test-diagnostics`。
+1. 每个应用进程初始化一个后端。传入接口版本、回调和包含 `roamingConfig`、`localData`、`resources`（三个绝对路径）、`version`、`autostart` 的 JSON。可选的 `appBuild`、`appCommit` 标识宿主的构建号和提交号。诊断日志使用宿主的 `version`，缺少的构建号或提交号记为 `unknown`。版本不符会在启动任何服务前返回 `versionMismatch`。正式版和外测版在编译期区分，外测启用 `external-test-diagnostics`。
 2. 宿主为每次调用分配大于零、递增的 64 位请求号，在提交前登记接收者。多个提交线程应共用同一把提交锁。接受时立即返回同一请求号和空错误指针。拒绝时返回零和错误字符串，宿主直接处理。每个已接受请求恰好收到一个结果，任务可以交错完成。JSON 不合法、未知命令和任务 panic 都通过该请求的结果返回。
 3. 输入字符串由宿主分配，调用期间有效。Rust 为每个非空的同步错误和每个回调信封分配独立的 UTF-8 C 字符串。宿主复制或解码后，在 finally 中将原指针交给 `vibe_free` 一次。结果中字符串可以包含 JSON 转义的 NUL；`vibe_free(NULL)` 可直接调用。
 4. 回调在后台线程运行，初始化返回前也可能收到事件。回调只复制消息、归还字符串并投递到宿主队列。宿主保持回调有效直至关闭返回。进入其他 DLL 操作前应退出回调栈，尤其是收到 `request-exit` 时应投递退出动作。

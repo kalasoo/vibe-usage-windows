@@ -195,6 +195,8 @@ impl Fixture {
             local_data: dir.path().join("local"),
             resources: dir.path().join("resources"),
             version: "1.0".into(),
+            app_build: None,
+            app_commit: None,
             autostart,
         };
         let net = Arc::new(Fake::default());

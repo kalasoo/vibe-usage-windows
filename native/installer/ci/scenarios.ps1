@@ -905,8 +905,15 @@ switch ($Scenario) {
         Add-Result '外测版首次启动：独立漫游设置和本地外壳日志' (
             (Test-Path "$Roaming.external-test\settings.json") -and $ready -match 'backend: native interface' -and
             -not (Any (Read-FileFrom $ShellLog 0) "\[$tstPid\]"))
+        $entries = @(Read-FileFrom "$LocalData.external-test\Test Diagnostics\diagnostics.jsonl" 0 | ForEach-Object { $_ | ConvertFrom-Json })
+        if ($Expected.appBuild) {
+            $wrongBuild = @($entries | Where-Object {
+                $_.appVersion -ne $Version -or $_.appBuild -ne $Expected.appBuild -or $_.appCommit -ne $Expected.appCommit
+            })
+            Add-Result '每条外测诊断匹配安装包的版本、Actions 构建号和提交' ($entries.Count -gt 0 -and $wrongBuild.Count -eq 0)
+        }
         Add-Result '外测 DLL 将测试诊断写入自己的本地目录' (
-            (Any (Read-FileFrom "$LocalData.external-test\Test Diagnostics\diagnostics.jsonl" 0) '"buildKind":"external-test"') -and
+            ($entries.buildKind -contains 'external-test') -and
             -not (Test-Path "$LocalData\Test Diagnostics\diagnostics.jsonl"))
         Assert-SecondStart $RelExe $relPid $ShellLog
         Assert-SecondStart $TstExe $tstPid $TestShellLog

@@ -99,7 +99,7 @@ public class LifecycleTests
         try
         {
             var options = new HostOptions(dir.FullName, Path.Combine(dir.FullName, "data"),
-                Path.Combine(dir.FullName, "resources"), "0.8.0", false);
+                Path.Combine(dir.FullName, "resources"), "0.8.0", false) { AppBuild = "321", AppCommit = "abc123" };
             var mismatch = Assert.Throws<BackendException>(() => new NativeBackend(options, 0));
             Assert.Equal("versionMismatch", mismatch.Code);
 

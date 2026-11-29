@@ -2,7 +2,13 @@ using System.Text.Json.Serialization;
 
 namespace VibeUsage.Backend;
 
-public sealed record HostOptions(string RoamingConfig, string LocalData, string Resources, string Version, bool Autostart);
+public sealed record HostOptions(string RoamingConfig, string LocalData, string Resources, string Version, bool Autostart)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AppBuild { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AppCommit { get; init; }
+}
 public sealed record BackendError(string Code, string Message);
 public sealed class BackendException(BackendError error) : Exception(error.Message)
 {

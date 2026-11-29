@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 use vibe_backend::{
-    serde::Deserialize,
     serde_json::{self, json, Value},
     tokio::{self, runtime::Runtime, sync::mpsc, task::JoinSet},
     Backend, Host, Options,
@@ -183,20 +182,6 @@ enum State {
 }
 static STATE: Mutex<State> = Mutex::new(State::New);
 
-#[derive(Deserialize)]
-#[serde(
-    crate = "vibe_backend::serde",
-    rename_all = "camelCase",
-    deny_unknown_fields
-)]
-struct Init {
-    roaming_config: std::path::PathBuf,
-    local_data: std::path::PathBuf,
-    resources: std::path::PathBuf,
-    version: String,
-    autostart: bool,
-}
-
 /// # Safety
 /// `options` is borrowed NUL-terminated UTF-8. Callback lives through close.
 #[no_mangle]
@@ -210,22 +195,15 @@ pub unsafe extern "C" fn vibe_init(
             return Err(Error::Version);
         }
         let output = Arc::new(Output(callback.ok_or(Error::Arguments)?));
-        let init: Init =
+        let options: Options =
             serde_json::from_str(unsafe { input(options)? }).map_err(|_| Error::Arguments)?;
-        if !init.roaming_config.is_absolute()
-            || !init.local_data.is_absolute()
-            || !init.resources.is_absolute()
-            || init.version.is_empty()
+        if !options.roaming_config.is_absolute()
+            || !options.local_data.is_absolute()
+            || !options.resources.is_absolute()
+            || options.version.is_empty()
         {
             return Err(Error::Arguments);
         }
-        let options = Options {
-            roaming_config: init.roaming_config,
-            local_data: init.local_data,
-            resources: init.resources,
-            version: init.version,
-            autostart: init.autostart,
-        };
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
         match *state {
             State::Open(_) => return Err(Error::AlreadyOpen),

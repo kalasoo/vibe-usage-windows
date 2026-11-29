@@ -250,20 +250,20 @@ public class AppModelUsageTests
         {
             // Rust can announce syncing before its worker passes the proxy wait.
             backend.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
-            Assert.Equal("Vibe Usage", model.TrayTooltip());
+            Assert.Equal(AppIdentity.Product, model.TrayTooltip());
             backend.Publish(new BackendEvent.UsageChanged(Typed(Snapshot(query, data), b => b.CachedUsageAsync())!));
             Assert.EndsWith("同步中…", model.TrayTooltip());
             backend.Publish(new BackendEvent.SyncChanged(new SyncState("idle")));
         }
-        Assert.Equal("Vibe Usage · $7.50", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · $7.50", model.TrayTooltip());
         var settings = model.Settings!;
         backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowCostInTray = false, ShowTokensInTray = true }));
-        Assert.Equal("Vibe Usage · 20 tokens", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · 20 tokens", model.TrayTooltip());
         backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowTokensInTray = true }));
-        Assert.Equal("Vibe Usage · $7.50 · 20 tokens", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · $7.50 · 20 tokens", model.TrayTooltip());
         backend.Publish(new BackendEvent.SettingsChanged(settings with { ShowCostInTray = false }));
         backend.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
-        Assert.Equal("Vibe Usage · 同步中…", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · 同步中…", model.TrayTooltip());
         backend.Publish(new BackendEvent.SyncChanged(new SyncState("error", "同步失败：网络超时")));
         Assert.EndsWith("同步失败：网络超时", model.TrayTooltip());
         backend.Publish(new BackendEvent.SyncChanged(new SyncState("success", null, (ulong)now.AddMinutes(-3).ToUnixTimeMilliseconds())));
@@ -297,7 +297,7 @@ public class AppModelUsageTests
         Assert.DoesNotContain("$30.00", model.TrayTooltip());
         var data = J($$"""{"buckets":[{{Bucket(Local(28, 22, 0), 30)}},{{Bucket(Local(29, 1, 0), 4)}}],"hasAnyData":true}""");
         backend.Publish(new BackendEvent.UsageChanged(Typed(Snapshot(lastQuery, data), b => b.CachedUsageAsync())!));
-        Assert.Equal("Vibe Usage · $4.00", model.TrayTooltip());
+        Assert.Equal(AppIdentity.Product + " · $4.00", model.TrayTooltip());
         Assert.Equal(1, script.TotalReads);
     }
 

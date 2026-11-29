@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,7 +28,12 @@ internal static class BackendHost
             return DemoBackend.Create(options.Demo, context, options.SettingsScene is string id ? DemoSettings.Find(id) : null);
         }
         var (roaming, local) = options.DataFolders(AppIdentity.RoamingConfig, AppIdentity.LocalData);
-        var host = new HostOptions(roaming, local, AppContext.BaseDirectory, AppVersion, options.Autostart);
+        var metadata = typeof(BackendHost).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>();
+        var host = new HostOptions(roaming, local, AppContext.BaseDirectory, AppVersion, options.Autostart)
+        {
+            AppBuild = metadata.FirstOrDefault(a => a.Key == "AppBuild")?.Value,
+            AppCommit = metadata.FirstOrDefault(a => a.Key == "AppCommit")?.Value,
+        };
         try
         {
             var backend = new NativeBackend(host, context);

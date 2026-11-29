@@ -106,7 +106,7 @@ internal sealed partial class SettingsWindow : Window
         var presenter = OverlappedPresenter.Create();
         presenter.IsMaximizable = false;
         AppWindow.SetPresenter(presenter);
-        AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
+        AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "SettingsIcon.ico"));
         // Windows 10 keeps its dark title bar; Windows 11 paints it in the window's colour, so the
         // sidebar and the page run up to it like the Mac window's full-size content.
         Win32.SetDwmInt(Hwnd, Win32.DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
@@ -279,11 +279,15 @@ internal sealed partial class SettingsWindow : Window
         sidebarItems.Children.Clear();
         foreach (var p in SettingsRules.Pages) sidebarItems.Children.Add(SidebarItem(p));
         sidebarFooter.Children.Clear();
-        var name = Theme.T("Vibe Usage", 11, Face.Text, Wt.Regular, Theme.Secondary);
         var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
         left.Children.Add(AppIcon(18, small: true));
-        left.Children.Add(TextLine(name, (11, Face.Text)));
         sidebarFooter.Children.Add(left);
+        if (model.Status is { UpdatesAvailable: false } status)
+        {
+            left.Children.Add(NumberLine("版本 " + SettingsRules.Version(status), 11, Wt.Regular, Theme.Secondary));
+            return;
+        }
+        left.Children.Add(TextLine(Theme.T("Vibe Usage", 11, Face.Text, Wt.Regular, Theme.Secondary), (11, Face.Text)));
         var version = TextLine(Theme.T(model.Status?.Version ?? "", 11, Face.Mono, Wt.Regular, Theme.Secondary), (11, Face.Mono));
         version.HorizontalAlignment = HorizontalAlignment.Right;
         sidebarFooter.Children.Add(version);

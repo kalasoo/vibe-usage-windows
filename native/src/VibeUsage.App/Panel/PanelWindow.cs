@@ -106,6 +106,7 @@ internal sealed partial class PanelWindow : Window
         root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => DismissRemainder(e.GetCurrentPoint(root).Position)), true);
         Content = root;
 
+        root.PreviewKeyDown += (_, _) => SetFocusVisuals(true);
         root.KeyDown += OnKeyDown;
         root.Loaded += (_, _) => ShellLog.Write("panel content loaded");
         foreach (var part in new FrameworkElement[] { cards, rowHost, footerHost, headerHost })
@@ -297,7 +298,7 @@ internal sealed partial class PanelWindow : Window
         {
             string? key = focusables.ContainsKey("overview") ? "overview" : focusables.ContainsKey("web") ? "web" : null;
             if (key == null) return;
-            bool ok = focusables[key].Focus(ring ? FocusState.Keyboard : FocusState.Programmatic);
+            bool ok = focusables[key].Focus(ring ? FocusState.Keyboard : FocusState.Pointer);
             ShellLog.Write($"focus {key} ring={ring} ok={ok}");
         });
     }

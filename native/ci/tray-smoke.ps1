@@ -56,6 +56,40 @@ function Get-Dpi([string[]]$Lines) {
     if ($m) { return [int]$m.Matches[0].Groups[1].Value }
     return 96
 }
+# Check the rendered top edge at the UIA button bounds. A focus request in
+# shell.log cannot tell whether WinUI subsequently painted a ring on another button.
+function Check-OpenFocus([string]$Shot, [bool]$Keyboard) {
+    $path = Join-Path $OutDir "$Tag-$Shot.png"
+    $elements = Join-Path $OutDir "$Tag-$Shot-elements.txt"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $elements
+    Save-Screen $path
+    $bmp = [System.Drawing.Bitmap]::new($path)
+    $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    try {
+        foreach ($name in '网页版', '概览') {
+            $row = Get-Content $elements -Encoding utf8 | Where-Object { $_.StartsWith("Button`t$name`t") } | Select-Object -First 1
+            if (-not $row) { Add-Result "$Shot 找不到「$name」按钮" $false; continue }
+            $f = $row.Split("`t")
+            $x = [int]$f[2] - $screen.Left
+            $y = [int]$f[3] - $screen.Top
+            $width = [int]$f[4]
+            $ring = $false
+            # BareButtonStyle uses a -3 DIP margin. Look for a continuous
+            # bright line across the middle half, away from the rounded corners.
+            for ($dy = -[int][Math]::Ceiling(5 * $s); $dy -le [int](2 * $s); $dy++) {
+                $bright = $true
+                for ($dx = [int]($width / 4); $dx -le [int](3 * $width / 4); $dx++) {
+                    if ($bmp.GetPixel(($x + $dx), ($y + $dy)).R -lt 175) { $bright = $false; break }
+                }
+                if ($bright) { $ring = $true; break }
+            }
+            $expected = $Keyboard -and $name -eq '概览'
+            # Save-Screen reports a failed desktop capture as a black bitmap.
+            $captured = $width -gt 0 -and $bmp.GetPixel($x, $y).R -gt 0
+            Add-Result "$Shot「$name」焦点框实像，应为 $expected" ($captured -and $ring -eq $expected)
+        }
+    } finally { $bmp.Dispose() }
+}
 function Set-Promoted([int]$Value) {
     $done = $false
     Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
@@ -183,7 +217,7 @@ if ($pr) {
     Add-Result "A' 面板离任务栏 $bottomGap、离屏幕右边 $rightGap 像素（应各为 12 DIP = $m）" ([Math]::Abs($bottomGap - $m) -le 1 -and [Math]::Abs($rightGap - $m) -le 1)
 }
 Add-Result 'H 鼠标打开不抢前台（输入法中/英不受影响）' (Any $l 'show source=TrayMouse.*isForeground=False')
-Save-Screen (Join-Path $OutDir "$Tag-5-click-open.png")
+Check-OpenFocus '5-click-open' $false
 
 # E: decision 4, no global Esc hotkey.
 Key 0x1B
@@ -367,7 +401,7 @@ $lp = [IntPtr]((1 -shl 16) -bor 0x401)
 Pump 1500
 $l = New-LogLines
 Add-Result 'K 键盘选中托盘图标回车：面板拿到键盘，焦点框落在第一个控件' ((Any $l 'show source=TrayKeyboard.*activate=True.*isForeground=True') -and (Any $l 'focus \w+ ring=True ok=True')) $l
-Save-Screen (Join-Path $OutDir "$Tag-10-keyboard-open.png")
+Check-OpenFocus '10-keyboard-open' $true
 Key 0x09
 Pump 300
 Key 0x1B
@@ -408,6 +442,7 @@ $proc = Start-App $base
 Pump 5000
 $l = New-LogLines
 Add-Result 'S1 手动启动：面板打开并拿到键盘' (Any $l 'show source=Startup.*activate=True.*isForeground=True') $l
+Check-OpenFocus 'startup-open' $false
 Click $fx $fy
 Pump 1500
 Check 'S2 手动启动后点回原窗口：面板收起' (New-LogLines) 'hide reason=(deactivated|foreground-changed)'

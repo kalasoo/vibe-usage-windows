@@ -174,6 +174,7 @@ internal sealed partial class FlyoutController : IDisposable
             return;
         }
         bool activate = OpenPolicy.Activates(source);
+        panel.SetFocusVisuals(OpenPolicy.ShowsFocusRing(source));
         if (visible)
         {
             if (activate) Activate(source);

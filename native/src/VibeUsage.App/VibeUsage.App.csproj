@@ -56,6 +56,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <AssemblyMetadata Include="AppBuild" Value="$(VibeAppBuild)" Condition="'$(VibeAppBuild)' != ''" />
+    <AssemblyMetadata Include="AppCommit" Value="$(VibeAppCommit)" Condition="'$(VibeAppCommit)' != ''" />
     <ProjectReference Include="..\VibeUsage.Backend\VibeUsage.Backend.csproj" />
     <ProjectReference Include="..\VibeUsage.Display\VibeUsage.Display.csproj" />
   </ItemGroup>

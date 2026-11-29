@@ -10,6 +10,9 @@
     <IsPackable>false</IsPackable>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(NativeBuildKind)' == 'external-test'">
+    <DefineConstants>$(DefineConstants);EXTERNAL_TEST</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/VibeUsage.App/Shell/ShellRules.cs" Link="App/ShellRules.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/LaunchOptions.cs" Link="App/LaunchOptions.cs" />
