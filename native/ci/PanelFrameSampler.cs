@@ -78,12 +78,8 @@ public sealed class PanelFrameSampler : IDisposable
         // On every detail frame the solid card has a soft top edge. If the
         // HWND clips an older, taller frame, its dark fill meets desktop blue
         // directly and the shadow pixel above the visible edge disappears.
-        if (HardTopY < 0 && alpha >= .98 && bounds.Top > 0)
-        {
-            int pos = (bounds.Top - 1) * area.Width + bounds.Left + bounds.Width / 2;
-            int shade = (desktop[pos] & 255) - (pixels[pos] & 255);
-            if (shade < 3 || shade > 90) HardTopY = bounds.Top + area.Top;
-        }
+        if (HardTopY < 0 && probe.HasHardTop((x, y) => desktop[y * area.Width + x] & 255))
+            HardTopY = bounds.Top + area.Top;
         if (!bounds.IsEmpty) bounds.Offset(area.Location);
         Bounds.Add(bounds);
         Alphas.Add(alpha);

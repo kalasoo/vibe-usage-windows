@@ -55,6 +55,16 @@ public sealed class PanelFrameProbe
             (Alpha >= .05 && high - low <= 1); // flat, empty surface even part-way through a fade
     }
 
+    public bool HasHardTop(Func<int, int, int> desktopBlue)
+    {
+        if (Alpha < .98 || Bounds.Top <= 0) return false;
+        int x = Bounds.Left + Bounds.Width / 2, y = Bounds.Top - 1;
+        int shade = desktopBlue(x, y) - pixel(x, y).B;
+        // A strip of card content can pass the single-pixel range check.
+        // The 100% collapse capture had four identical rows at B=138.
+        return shade < 3 || shade > 90 || (y > 0 && desktopBlue(x, y - 1) - pixel(x, y - 1).B >= shade);
+    }
+
     // Register both images to their visible card. A crop may contain only
     // part of the right/bottom border; its origin is not the content origin.
     public bool HasInk(PanelFrameProbe reference, int topDip, int bottomDip, bool animated = true)

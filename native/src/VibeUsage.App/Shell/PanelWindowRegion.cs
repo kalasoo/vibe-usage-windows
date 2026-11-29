@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 namespace VibeUsage.App.Shell;
 
@@ -31,6 +32,56 @@ internal readonly record struct PanelRegion(int Left, int Top, int Right, int Bo
             (int)Math.Ceiling(left + card.W * scale + ShadowBlur * unit),
             (int)Math.Ceiling(top + card.H * scale + (ShadowOffsetY + ShadowBlur) * unit),
             (int)Math.Ceiling(2 * (CornerRadius + ShadowBlur) * unit));
+    }
+}
+
+internal sealed class PanelFrameClip(Action<PanelRegion> apply)
+{
+    private PanelRegion? target, covering;
+    private int revision;
+    private int? presenting;
+    public bool Pending => covering.HasValue;
+
+    public void Place(PanelRegion next, bool detail)
+    {
+        if (next != target)
+        {
+            revision++;
+            if ((detail || Pending) && (covering ?? target) is PanelRegion before)
+            {
+                // The HWND can change before DWM presents the new XAML frame.
+                // Keep both outlines drawable across that presentation.
+                var both = new PanelRegion(Math.Min(before.Left, next.Left), Math.Min(before.Top, next.Top),
+                    Math.Max(before.Right, next.Right), Math.Max(before.Bottom, next.Bottom),
+                    Math.Min(before.Diameter, next.Diameter));
+                covering = both == next ? null : both;
+            }
+            target = next;
+        }
+        apply(covering ?? next);
+    }
+
+    public async Task RenderedAsync(Func<Task<bool>> present)
+    {
+        if (!Pending || presenting.HasValue || target is not PanelRegion frame) return;
+        int rendered = revision;
+        presenting = rendered;
+        try
+        {
+            if (await present() && revision == rendered)
+            {
+                covering = null;
+                apply(frame);
+            }
+        }
+        finally { if (presenting == rendered) presenting = null; }
+    }
+
+    public void Reset()
+    {
+        revision++;
+        target = covering = null;
+        presenting = null;
     }
 }
 

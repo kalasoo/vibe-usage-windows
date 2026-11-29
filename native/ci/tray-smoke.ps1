@@ -299,7 +299,7 @@ try {
         $l = New-LogLines
         $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
         Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次），最终隐藏=$lastCloseReady" ($shows -eq 6 -and $hides -eq 6 -and $lastCloseReady) ($l | Where-Object { $_ -match 'tray select|show source=|hide reason=' })
-        Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|DwmFlush before reveal failed'))
+        Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|panel DwmFlush failed'))
     }
 } finally { Set-DarkTheme }
 

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.Numerics;
+using System.Threading.Tasks;
 using VibeUsage.App.Shell;
 using Xunit;
 
@@ -61,6 +62,69 @@ public class PanelWindowRegionTests
         var region = PanelRegion.ForPose(card, Vector3.Zero, 1.5, 1);
         Assert.Equal(top - 6, region.Top);
         Assert.Equal(1011, region.Bottom);
+    }
+
+    [Theory]
+    [InlineData(1, 8, 224, 478, 1026)]
+    [InlineData(1.5, 12, 91, 174, 999)]
+    public async Task DetailClipFollowsEachPresentedFrame(double dpi, int top, int mid, int end, int bottom)
+    {
+        var applied = new List<PanelRegion>();
+        var clip = new PanelFrameClip(applied.Add);
+        PanelRegion At(int y) => PanelRegion.ForPose(new Box(10 * dpi, y, 520 * dpi, bottom - y), Vector3.Zero, dpi, 1);
+        var expanded = At(top);
+        var moving = At(mid);
+        var collapsed = At(end);
+        clip.Place(collapsed, detail: false);
+        clip.Place(moving, detail: true);
+        Assert.Equal(moving, applied[^1]);
+        clip.Place(expanded, detail: true);
+        Assert.Equal(expanded, applied[^1]);
+        Assert.False(clip.Pending);
+
+        var previous = expanded;
+        foreach (var next in new[] { moving, collapsed })
+        {
+            clip.Place(next, detail: true);
+            var present = new TaskCompletionSource<bool>();
+            var wait = clip.RenderedAsync(() => present.Task);
+            Assert.True(clip.Pending);
+            Assert.Equal(previous, applied[^1]);
+            present.SetResult(true);
+            await wait;
+            Assert.Equal(next, applied[^1]);
+            Assert.False(clip.Pending);
+            previous = next;
+        }
+    }
+
+    [Fact]
+    public async Task FailedPresentationKeepsTheShadowAndAnOldWaitCannotReclipAReopenedPanel()
+    {
+        var applied = new List<PanelRegion>();
+        var clip = new PanelFrameClip(applied.Add);
+        var expanded = new PanelRegion(4, 4, 536, 1034, 28);
+        var moving = expanded with { Top = 220 };
+        clip.Place(expanded, detail: false);
+        clip.Place(moving, detail: true);
+        await clip.RenderedAsync(() => Task.FromResult(false));
+        Assert.True(clip.Pending);
+        Assert.Equal(expanded, applied[^1]);
+
+        var present = new TaskCompletionSource<bool>();
+        var wait = clip.RenderedAsync(() => present.Task);
+        clip.Reset();
+        clip.Place(expanded, detail: false);
+        clip.Place(moving, detail: true); // same geometry, new presentation
+        var reopened = new TaskCompletionSource<bool>();
+        var newWait = clip.RenderedAsync(() => reopened.Task);
+        present.SetResult(true);
+        await wait;
+        Assert.True(clip.Pending);
+        Assert.Equal(expanded, applied[^1]);
+        reopened.SetResult(true);
+        await newWait;
+        Assert.Equal(moving, applied[^1]);
     }
 
     [Fact]

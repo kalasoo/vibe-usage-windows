@@ -52,6 +52,7 @@ internal sealed partial class PanelWindow : Window
     {
         this.model = model;
         this.options = options;
+        frameClip = new(shape => windowRegion.Place(Hwnd, shape));
         Title = AppIdentity.Product;
 
         root = new Grid
@@ -207,6 +208,8 @@ internal sealed partial class PanelWindow : Window
     /// <summary>The panel was hidden.</summary>
     public void OnHidden()
     {
+        CompositionTarget.Rendered -= OnDetailRendered;
+        frameClip.Reset();
         clock?.Stop();
         if (drag != null) EndDrag();
         HideTooltip();

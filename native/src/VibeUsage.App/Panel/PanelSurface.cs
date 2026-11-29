@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Numerics;
+using System.Threading.Tasks;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -17,6 +18,8 @@ internal sealed partial class PanelWindow
     private readonly Grid detailHost = new();
     private Visual surfaceVisual = null!;
     private readonly PanelWindowRegion windowRegion = new();
+    private readonly PanelFrameClip frameClip;
+    public bool DetailFramePending => frameClip.Pending;
     private Box cardInWindow;
     private double dpiScale;
     private Action? popFinished;
@@ -46,7 +49,7 @@ internal sealed partial class PanelWindow
         return stage;
     }
 
-    public void PlaceCard(Box card, Box host, double scale, TaskbarEdge edge, bool farCorner)
+    public void PlaceCard(Box card, Box host, double scale, TaskbarEdge edge, bool farCorner, bool detailFrame)
     {
         dpiScale = scale;
         // SetWindowRgn uses the HWND origin. Canvas uses the client origin.
@@ -60,15 +63,39 @@ internal sealed partial class PanelWindow
         surface.Width = card.W / scale;
         surface.Height = card.H / scale;
         surfaceVisual.CenterPoint = PanelMotion.Pivot(edge, farCorner, (float)surface.Width, (float)surface.Height);
-        // A detail frame changes Canvas.Top and Height together. Arrange those
-        // changes before applying this frame's native clip.
         if (surface.IsLoaded) surface.UpdateLayout();
-        UpdateWindowRegion();
+        UpdateWindowRegion(detailFrame);
     }
 
-    private void UpdateWindowRegion()
+    private void UpdateWindowRegion(bool detailFrame = false)
     {
-        windowRegion.Place(Hwnd, PanelRegion.ForPose(cardInWindow, surfaceVisual.CenterPoint, dpiScale, surfaceVisual.Scale.X));
+        bool pending = frameClip.Pending;
+        frameClip.Place(PanelRegion.ForPose(cardInWindow, surfaceVisual.CenterPoint, dpiScale, surfaceVisual.Scale.X), detailFrame);
+        if (!pending && frameClip.Pending) CompositionTarget.Rendered += OnDetailRendered;
+        if (pending && !frameClip.Pending) CompositionTarget.Rendered -= OnDetailRendered;
+    }
+
+    private async void OnDetailRendered(object? sender, RenderedEventArgs args)
+    {
+        await frameClip.RenderedAsync(PresentAsync);
+        if (!frameClip.Pending) CompositionTarget.Rendered -= OnDetailRendered;
+    }
+
+    public async Task<bool> PresentAsync()
+    {
+        // Leave XAML's Rendered handler before requesting the panel's commit.
+        // DwmFlush alone only covers work that has already reached DWM.
+        await Task.Yield();
+        bool committed = true;
+        try { await Compositor.RequestCommitAsync(); }
+        catch (Exception ex)
+        {
+            committed = false;
+            ShellLog.Write($"panel composition commit failed: 0x{ex.HResult:X8}");
+        }
+        int hr = await Task.Run(Win32.DwmFlush);
+        if (hr < 0) ShellLog.Write($"panel DwmFlush failed: 0x{hr:X8}");
+        return committed && hr >= 0;
     }
 
     private void SetPose(float scale, float opacity)

@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -85,7 +84,7 @@ internal sealed partial class FlyoutController : IDisposable
         this.tray = tray;
         this.options = options;
         motion = new(panel.AnimatePop, panel.SnapPop);
-        openingFrame = new(() => panel.ArrangedOpeningCard, PresentPanelAsync, RevealPanel);
+        openingFrame = new(() => panel.ArrangedOpeningCard, panel.PresentAsync, RevealPanel);
         foregroundProc = OnForegroundEvent;
         shellProc = OnShellEvent;
         appProc = OnForegroundAppEvent;
@@ -243,23 +242,6 @@ internal sealed partial class FlyoutController : IDisposable
     }
 
     private async void OnRendered(object? sender, RenderedEventArgs args) => await openingFrame.RenderedAsync();
-
-    private async Task PresentPanelAsync()
-    {
-        // Leave XAML's Rendered handler before requesting the panel's commit.
-        // DwmFlush alone only covers work that has already reached DWM.
-        await Task.Yield();
-        try
-        {
-            await panel.Compositor.RequestCommitAsync();
-        }
-        catch (Exception ex)
-        {
-            ShellLog.Write($"panel composition commit failed: 0x{ex.HResult:X8}");
-        }
-        int hr = await Task.Run(Win32.DwmFlush);
-        if (hr < 0) ShellLog.Write($"DwmFlush before reveal failed: 0x{hr:X8}");
-    }
 
     private void RevealPanel(double presentWaitMs, int presentAttempts, bool timedOut)
     {
@@ -500,6 +482,11 @@ internal sealed partial class FlyoutController : IDisposable
         double fromOpacity = detailResize == null ? (expand ? 0 : 1) : detailOpacity;
         detailResize = new(card, expand, fromOpacity, Now);
         Place(ComputeLayout(anchor));
+        if (!ticking)
+        {
+            ticking = true;
+            CompositionTarget.Rendering += OnAnimationFrame;
+        }
         UpdateDetails();
     }
 
@@ -507,7 +494,7 @@ internal sealed partial class FlyoutController : IDisposable
 
     private void UpdateDetails()
     {
-        if (detailResize is not { } resize) return;
+        if (detailResize is not { } resize || panel.DetailFramePending) return;
         double t = PanelMotion.DetailProgress((Now - resize.Started) / options.PanelMotionTimeScale, Win32.AnimationsEnabled);
         var end = layout.Card;
         // Interpolate edges in physical pixels so rounding preserves the anchored edge.
@@ -516,16 +503,11 @@ internal sealed partial class FlyoutController : IDisposable
         SetCard(new(end.X, y, end.W, bottom - y));
         detailOpacity = PanelMotion.Lerp(resize.FromOpacity, resize.Expand ? 1 : 0, t);
         panel.PaintDetails(detailOpacity, t);
-        if (t >= 1)
+        if (t >= 1 && !panel.DetailFramePending)
         {
             EndResize();
             panel.FinishDetails();
             WriteRectFile();
-        }
-        else if (!ticking)
-        {
-            ticking = true;
-            CompositionTarget.Rendering += OnAnimationFrame;
         }
     }
 
@@ -539,7 +521,7 @@ internal sealed partial class FlyoutController : IDisposable
     private void SetCard(Box next)
     {
         card = next;
-        panel.PlaceCard(card, layout.Host, layout.Dpi / 96.0, layout.Edge, layout.FarCorner);
+        panel.PlaceCard(card, layout.Host, layout.Dpi / 96.0, layout.Edge, layout.FarCorner, detailResize != null);
     }
 
     private void Place(PanelLayout next)
