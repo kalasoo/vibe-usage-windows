@@ -25,13 +25,17 @@ on:
     paths:
       - 'native/installer/**'
       - 'native/ci/common.ps1'
+      - 'native/src/VibeUsage.App/Shell/**'
       - 'native/src/VibeUsage.App/VibeUsage.App.csproj'
+      - 'crates/backend/src/services/auto_launch.rs'
       - '.github/workflows/native-installer.yml'
   pull_request:
     paths:
       - 'native/installer/**'
       - 'native/ci/common.ps1'
+      - 'native/src/VibeUsage.App/Shell/**'
       - 'native/src/VibeUsage.App/VibeUsage.App.csproj'
+      - 'crates/backend/src/services/auto_launch.rs'
       - '.github/workflows/native-installer.yml'
   workflow_dispatch:
     inputs:
@@ -86,11 +90,11 @@ jobs:
       - name: External test backend and shell
         shell: pwsh
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/external-test
         run: |
           ./scripts/cargo-windows.ps1 build --locked --release -p vibe-ffi --features external-test-diagnostics
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:NativeBuildKind=external-test "-p:VibeFfiDll=${{ github.workspace }}\target\release\vibe_ffi.dll" --artifacts-path out/build-external-test -o out/app-external-test
+          dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:NativeBuildKind=external-test "-p:VibeFfiDll=$env:CARGO_TARGET_DIR\release\vibe_ffi.dll" --artifacts-path out/build-external-test -o out/app-external-test
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Installers
         shell: pwsh

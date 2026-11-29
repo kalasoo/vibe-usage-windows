@@ -129,6 +129,7 @@ $TstExe = Join-Path $Tst 'vibe-usage-app.exe'
 $UninstRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $ApprovedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+$DisabledApproval = [byte[]](3, 0, 0, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0xd0, 0x01)
 $Roaming = Join-Path $env:APPDATA 'ai.vibecafe.vibe-usage.windows'
 $LocalData = Join-Path $env:LOCALAPPDATA 'ai.vibecafe.vibe-usage.windows'
 $CliConfig = Join-Path $env:USERPROFILE '.vibe-usage\config.json'
@@ -169,7 +170,7 @@ function Set-FakeUserData([string]$RunForm = 'plain', [string]$Exe = $RelExe, [s
     [VuInst]::CredWrite($CredTargets[1], 'fake-zai-key-installer-ci')
     Set-RunValue $RunName $Exe $RunForm
     if (-not (Test-Path $ApprovedKey)) { New-Item -Path $ApprovedKey -Force | Out-Null }
-    $bytes = if ($Approved -eq 'disabled') { [byte[]](3, 0, 0, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0xd0, 0x01) } else { [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) }
+    $bytes = if ($Approved -eq 'disabled') { $DisabledApproval } else { [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) }
     Set-ItemProperty $ApprovedKey -Name $RunName -Value $bytes -Type Binary
     Write-Host "fake settings, CLI sign-in, two credentials, Run '$RunName' ($RunForm, $Approved in Task Manager) written"
 }
@@ -888,7 +889,8 @@ switch ($Scenario) {
         $tstPid = Start-AppAt $TstExe '外测版'
         $ready = Wait-AppLine $TestShellLog "\[$tstPid\] backend: native"
         Add-Result '外测版启动：只给本身份的旧自启登记补参数' (
-            (Get-RunValue 'Vibe Usage Test') -eq "$TstExe --autostart" -and (Get-RunValue 'Vibe Usage') -eq $before['开机自启 Run'])
+            (Get-RunValue 'Vibe Usage Test') -eq "$TstExe --autostart" -and (Get-RunValue 'Vibe Usage') -eq $before['开机自启 Run'] -and
+            (Get-UserData)['任务管理器启用项'] -eq $before['任务管理器启用项'])
         Add-Result '外测版首次启动：独立漫游设置和本地外壳日志' (
             (Test-Path "$Roaming.external-test\settings.json") -and $ready -match 'backend: native interface' -and
             -not (Any (Read-FileFrom $ShellLog 0) "\[$tstPid\]"))
@@ -906,8 +908,17 @@ switch ($Scenario) {
         Add-Result '卸载外测版：正式版进程、文件、登记都不受影响' ((Get-Process -Id $relPid -ErrorAction SilentlyContinue) -and (Get-InstallFingerprint 'Vibe Usage') -eq $relFp)
         Add-Result '卸载外测版：只删指向外测版的开机自启项' (-not (Get-RunValue 'Vibe Usage Test') -and (Get-RunValue 'Vibe Usage') -eq $before['开机自启 Run'])
         $r2 = Invoke-Setup $TestSetup '/S' 'Vibe Usage Test'
+        Set-RunValue 'Vibe Usage' $TstExe 'bare'
+        Set-ItemProperty $ApprovedKey -Name 'Vibe Usage' -Value $DisabledApproval -Type Binary
         $tstPid = Start-AppAt $TstExe '外测版'
-        # A legacy external build could have left its path under the release name.
+        $ready = Wait-AppLine $TestShellLog "\[$tstPid\] backend: native"
+        $approval = Get-ItemProperty $ApprovedKey
+        $moved = $approval.'Vibe Usage Test'
+        Add-Result '旧外测自启登记改名，原样保留任务管理器的禁用记录' (
+            $ready -and (Get-RunValue 'Vibe Usage Test') -eq "$TstExe --autostart" -and
+            -not (Get-RunValue 'Vibe Usage') -and $null -eq $approval.'Vibe Usage' -and
+            $moved -and [Convert]::ToHexString($moved) -eq [Convert]::ToHexString($DisabledApproval))
+        # Restore the legacy name to exercise both uninstallers' path checks.
         Set-RunValue 'Vibe Usage' $TstExe
         $tstFp = Get-InstallFingerprint 'Vibe Usage Test'
         $r = Invoke-Setup $Setup '/S'
