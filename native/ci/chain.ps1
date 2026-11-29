@@ -71,13 +71,13 @@ function Install-App {
     if (Test-Path $Install) { Remove-Item $Install -Recurse -Force }
     Copy-Item $Package $Install -Recurse
 }
-function New-DataDir([string]$Name, [string]$EgressMode) {
+function New-DataDir([string]$Name, [string]$EgressMode, [string[]]$Providers = @('codex')) {
     $dir = Join-Path $Data $Name
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'roaming') | Out-Null
-    # Codex only, chosen already: the fake token below makes it a vendor read to watch.
+    # The fake Codex token below makes its account request visible to the local HTTPS service.
     @{
         showCostInTray = $true; showTokensInTray = $false; codexRateLimitEnabled = $true; claudeRateLimitEnabled = $false
-        selectedQuotaProductIds = @('codex'); quotaProductOrder = @('codex'); quotaSelectedTabId = $null
+        selectedQuotaProductIds = $Providers; quotaProductOrder = $Providers; quotaSelectedTabId = $null
         quotaSelectionInitialized = $true; zCodeQuotaRegion = 'bigModel'; egressMode = $EgressMode
     } | ConvertTo-Json | Set-Content (Join-Path $dir 'roaming\settings.json') -Encoding utf8
     return $dir
@@ -108,7 +108,7 @@ function Watch-Wait([int]$Ms) {
     while ([DateTime]::UtcNow -lt $end) {
         foreach ($p in Get-ManagedNode) {
             if (-not $script:NodeSeen.ContainsKey($p.ProcessId)) {
-                $script:NodeSeen[$p.ProcessId] = [pscustomobject]@{ pid = $p.ProcessId; started = $p.CreationDate; sync = "$($p.CommandLine)" -match 'cli-bootstrap' }
+                $script:NodeSeen[$p.ProcessId] = [pscustomobject]@{ pid = $p.ProcessId; started = $p.CreationDate; sync = "$($p.CommandLine)" -match 'cli-bootstrap'; kimi = "$($p.CommandLine)" -match 'quota fetch --product kimi-code' }
             }
         }
         Pump 250
@@ -323,16 +323,16 @@ try {
     Install-App
     $logS = Join-Path $OutDir 'logs-settings'
     $shellS = Join-Path $logS 'shell.log'
-    $dataS = New-DataDir 'settings' 'auto'
+    $dataS = New-DataDir 'settings' 'auto' @('codex', 'kimi-code')
     $rectS = Join-Path $OutDir 'settings-rect.txt'
     $script:NodeSeen = @{}
     $tS = Get-Date
-    $app = Start-App @("--test-data-dir=$dataS", "--test-log-dir=$logS", "--test-settings-rect-file=$rectS")
+    $app = Start-App @('--test-pin', "--test-data-dir=$dataS", "--test-log-dir=$logS", "--test-settings-rect-file=$rectS")
     Use-Log $shellS
     $deadline = (Get-Date).AddSeconds(60)
     # The log appears a moment after the start: test for it before reading it.
     function Logged([string]$Pattern) { return (Test-Path $shellS) -and [bool](Select-String -Path $shellS -Pattern $Pattern -Quiet) }
-    while ((Get-Date) -lt $deadline -and -not ((Logged 'usage: \d+ buckets') -and (Logged 'quotas: refreshing=False .*Codex='))) { Watch-Wait 500 }
+    while ((Get-Date) -lt $deadline -and -not ((Logged 'usage: \d+ buckets') -and (Logged 'quotas: refreshing=False .*KimiCode=\w+/'))) { Watch-Wait 500 }
     Watch-Wait 8000
     Show-Rows '外壳日志（设置这一轮，启动）' (New-LogLines)
     function Get-Activity([datetime]$From, [datetime]$To) {
@@ -355,6 +355,34 @@ try {
     $quiet = Get-Activity $tq0 (Get-Date)
     Show-Activity 'S0 对照（不操作）' $quiet
     Add-Result "S0 对照：启动读取结束后、不操作的 9 秒里没有任何请求和新进程（$(Count-Activity $quiet) 项，应为 0），下面的判断才有意义" ((Count-Activity $quiet) -eq 0)
+
+    # Positive control: the other enabled reader really did use the proxy at startup.
+    # Its shipped CLI bootstrap reaches the held registry connection, never a real vendor.
+    $kimiPids = @($script:NodeSeen.Values | Where-Object kimi | ForEach-Object { $_.pid })
+    $kimiRequests = @(Read-Jsonl $proxyLog $tS $tq0 | Where-Object { $_.pid -in $kimiPids -and $_.host -eq 'registry.npmjs.org' })
+    Add-Result "Q0 开启的 Kimi 有可观察的读取：它的 CLI 经代理尝试访问测试 registry $($kimiRequests.Count) 次" ($kimiRequests.Count -gt 0)
+    $panelElements = Join-Path $OutDir 'quota-controls.txt'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $app.Id -OutFile $panelElements
+    $codexName = Get-Content $panelElements -Encoding utf8 | Where-Object { $_ -match '^Button\tCodex[^\t]* · ' } | Select-Object -First 1
+    if (!$codexName) { throw 'Codex subscription button missing from the real panel' }
+    $codexName = $codexName.Split("`t")[1]
+    $invoke = "$PSScriptRoot/uia-invoke.ps1"
+    $detail = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $invoke -ProcessId $app.Id -WindowName 'Vibe Usage' -Name $codexName
+    $tQ = Get-Date
+    $refresh = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $invoke -ProcessId $app.Id -WindowName 'Vibe Usage' -Name '刷新额度'
+    $finished = Wait-LogLine 'quotas: refreshing=False scope=Codex ' 40000
+    Watch-Wait 1500
+    $endQ = Get-Date
+    $activity = Get-Activity $tQ $endQ
+    $tls = @(Read-Jsonl $httpsLog $tQ $endQ)
+    $codexOnly = @($tls | Where-Object { $_.sni -eq 'chatgpt.com' -and $_.path -eq '/backend-api/wham/usage' -and $_.authorization -and $_.account -and $_.process -match '^python' })
+    Show-Activity 'Q1 Codex 详情刷新' $activity
+    Add-Result "Q1 单家刷新：Codex 带账号请求 $($codexOnly.Count) 次，代理共 $($activity.proxy.Count) 次，假用量服务 $($activity.fake.Count) 次" (
+        $detail -eq 'invoked' -and $refresh -eq 'invoked' -and $finished -and $codexOnly.Count -eq 1 -and $tls.Count -eq 1 -and
+        $activity.proxy.Count -eq 1 -and $activity.proxy[0].host -eq 'chatgpt.com' -and $activity.proxy[0].process -eq 'vibe-usage-app.exe' -and
+        $activity.fake.Count -eq 0 -and $activity.direct.Count -eq 0)
+    Key 0x1B
+    Pump 500
 
     function Invoke-Settings([string]$Name) {
         $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $app.Id -WindowName 'Vibe Usage 设置' -Name $Name 2>&1

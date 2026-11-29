@@ -56,17 +56,13 @@ internal sealed partial class PanelWindow
     }
 
     /// <summary>
-    /// 「刷新额度」 (132s–132u): quotas only. It spins and takes no clicks while
-    /// a read is in flight, including the reads an open starts and the
-    /// start-up wait. Any read, not only one in its scope: the backend can
-    /// only read everything (<see cref="State.QuotaRefresh"/>).
+    /// The spinner follows the visible subscription. Both actions wait for the backend to be idle.
     /// </summary>
     private Button RefreshButton(QuotaPanelDisplay quota)
     {
-        bool spinning = model.QuotasBusy || quota.IsRefreshing;
         var box = new Grid { Width = 14, Height = 14, Background = Theme.Transparent };
         Canvas? icon = null;
-        if (spinning)
+        if (quota.IsRefreshing)
         {
             box.Children.Add(Icons.Spinner(13));
         }
@@ -78,7 +74,9 @@ internal sealed partial class PanelWindow
         var b = Bare(box, "refresh", "刷新额度", () => model.RefreshQuotas(quota.Detail?.Provider),
             icon == null ? null : Lights(Theme.Secondary, brush => QuotaIcons.Paint(icon, brush)), "刷新额度");
         b.HorizontalAlignment = HorizontalAlignment.Right;
-        b.IsEnabled = !spinning;
+        if (quota.IsRefreshing) AutomationProperties.SetItemStatus(b, "正在读取");
+        b.IsEnabled = !model.QuotasBusy;
+        if (!b.IsEnabled) b.Opacity = 0.5;
         return b;
     }
 
@@ -639,7 +637,6 @@ internal sealed partial class PanelWindow
             var capsule = new Border { Height = 22, CornerRadius = new CornerRadius(11), Padding = new Thickness(11, 0, 11, 0), Background = Theme.Chip, Child = inside };
             var retry = Bare(capsule, "retry", "重试", () => model.RefreshQuotas(d.Provider));
             retry.Margin = new Thickness(0, 10, 0, 0);
-            // Like 「刷新额度」: no second full read while one is in flight.
             retry.IsEnabled = !model.QuotasBusy;
             if (!retry.IsEnabled) retry.Opacity = 0.5;
             stack.Children.Add(retry);

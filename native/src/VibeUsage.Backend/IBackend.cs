@@ -16,6 +16,7 @@ public interface IBackend : IDisposable
     Task<string> CollectDiagnosticsAsync();
     Task<SyncState> GetSyncStateAsync();
     Task<Quota[]> GetRateLimitsAsync(bool force);
+    Task<Quota[]> RefreshQuotaAsync(Provider provider);
     Task<QuotaCache> GetCachedRateLimitsAsync();
     Task<QuotaProduct[]> GetQuotaProductsAsync();
     Task<Quota[]> SetQuotaProductSelectedAsync(Provider provider, bool selected);

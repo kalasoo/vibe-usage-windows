@@ -5,13 +5,7 @@ using VibeUsage.Backend;
 namespace VibeUsage.App.State;
 
 /// <summary>
-/// What the backend's quota cache says about reads in flight, for the
-/// 订阅配额 card. The backend has one refresh command, which reads every
-/// enabled subscription; until it can read just one (「只刷一家」, #95,
-/// awaiting the maintainer's approval) 「刷新额度」 and 「重试」 are a read
-/// of everything, so they wait for any read in flight, not only the one on
-/// screen (a click would queue a second full read: requests the user did
-/// not need, rule 5 of the network-privacy principle).
+/// The backend admits one quota read at a time. The card shows progress for the products being read.
 /// </summary>
 public static class QuotaRefresh
 {
@@ -23,6 +17,10 @@ public static class QuotaRefresh
     /// waits for the proxy at start-up (<c>refreshing</c> with no providers):
     /// then every enabled subscription is about to be read.
     /// </summary>
-    public static IReadOnlySet<Provider>? Reading(QuotaCache? cache, IReadOnlyList<Provider> enabled) =>
-        cache is { Refreshing: true } c ? (c.Providers.Length > 0 ? c.Providers : enabled).ToHashSet() : null;
+    public static IReadOnlySet<Provider>? Reading(QuotaCache? cache, IReadOnlyList<Provider> enabled)
+    {
+        if (cache is not { Refreshing: true }) return null;
+        if (cache.Scope is { } provider) return new HashSet<Provider> { provider };
+        return (cache.Providers.Length > 0 ? cache.Providers : enabled).ToHashSet();
+    }
 }

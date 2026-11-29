@@ -6,6 +6,7 @@ namespace VibeUsage.Backend;
 
 internal sealed record QueryArgs(UsageQuery Query);
 internal sealed record RefreshArgs(bool Force);
+internal sealed record ProviderArgs(Provider Provider);
 internal sealed record SelectionArgs(Provider Provider, bool Selected);
 internal sealed record RegionArgs(ZCodeRegion Region);
 internal sealed record KeyArgs(ZCodeRegion Region, string? ApiKey);
@@ -20,6 +21,7 @@ internal sealed record DestinationArgs(string Destination);
     AllowOutOfOrderMetadataProperties = true, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(QueryArgs))]
 [JsonSerializable(typeof(RefreshArgs))]
+[JsonSerializable(typeof(ProviderArgs))]
 [JsonSerializable(typeof(SelectionArgs))]
 [JsonSerializable(typeof(RegionArgs))]
 [JsonSerializable(typeof(KeyArgs))]

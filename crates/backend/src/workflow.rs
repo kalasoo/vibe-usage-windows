@@ -249,14 +249,17 @@ impl Backend {
         self.read_usage(&query, false).await
     }
 
-    pub(crate) async fn quotas(&self, force: bool) -> Vec<ProviderRateLimit> {
-        rate_limits::get_rate_limits(self, force).await
+    pub(crate) fn refresh_quotas_after_change(&self, scope: Option<RateLimitProvider>) {
+        let app = self.clone();
+        self.spawn(async move {
+            rate_limits::read_after_change(&app, false, scope).await;
+        });
     }
 
     pub(crate) fn refresh_quotas(&self) {
         let app = self.clone();
         self.spawn(async move {
-            app.quotas(false).await;
+            rate_limits::get_rate_limits(&app, false, None).await;
         });
     }
 

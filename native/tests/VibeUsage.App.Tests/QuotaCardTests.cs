@@ -146,35 +146,44 @@ public class DemoSceneTests
         Assert.All(display.Buttons, b => Assert.Equal("正在读取…", b.ButtonStatus));
     }
 
-    [Fact]
-    public async Task AReadElsewhereStillHoldsTheFullRefresh()
+    private sealed class Inline : SynchronizationContext
     {
-        var (backend, display) = await Load("win-refresh-other");
-        using var _ = backend;
-        // Not in Grok's own scope, yet the only refresh there is reads everything.
-        Assert.Equal(D.Provider.Grok, display.Detail!.Provider);
-        Assert.False(display.IsRefreshing);
-        Assert.True(QuotaRefresh.Busy(await backend.GetCachedRateLimitsAsync()));
+        public override void Post(SendOrPostCallback callback, object? state) => callback(state);
     }
 
-    [Fact]
-    public async Task RefreshReadsForAMomentThenComesBack()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RefreshReadsTheVisibleScopeAndFinishesWithTheSameScope(bool detail)
     {
-        var backend = DemoBackend.Create(DemoScenario.Subscriptions, new SynchronizationContext());
-        using var _ = backend;
-        var seen = new System.Collections.Concurrent.ConcurrentQueue<bool>();
-        var done = new TaskCompletionSource();
+        ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
+        var backend = DemoBackend.Create(DemoScenario.Subscriptions, new Inline());
+        using var model = new AppModel(backend);
+        await model.StartAsync();
+        var done = new TaskCompletionSource<QuotaCache>();
         backend.Subscribe(e =>
         {
-            if (e is not BackendEvent.QuotasChanged q) return;
-            seen.Enqueue(q.Value.Refreshing);
-            if (!q.Value.Refreshing) done.TrySetResult();
+            if (e is BackendEvent.QuotasChanged { Value.Refreshing: false } q) done.TrySetResult(q.Value);
         });
-        await backend.GetRateLimitsAsync(true);
-        Assert.True((await backend.GetCachedRateLimitsAsync()).Refreshing);
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal([true, false], seen.ToArray());
-        Assert.False((await backend.GetCachedRateLimitsAsync()).Refreshing);
+        model.Select(detail ? D.Provider.Codex : null);
+        QuotaPanelDisplay Display() => model.QuotaDisplay(DemoUsage.FixedNow(TimeZoneInfo.Local));
+        model.RefreshQuotas(Display().Detail?.Provider);
+        Assert.True(model.QuotasBusy);
+        foreach (var provider in model.Enabled)
+        {
+            model.Select(provider);
+            Assert.Equal(!detail || provider == D.Provider.Codex, Display().IsRefreshing);
+        }
+        model.Select(null);
+        Assert.True(Display().IsRefreshing);
+        var active = await backend.GetCachedRateLimitsAsync();
+        Assert.Equal(detail ? B.Provider.Codex : (B.Provider?)null, active.Scope);
+        Assert.Equal(detail ? [B.Provider.Codex] : model.Settings!.SelectedQuotaProductIds, active.Providers);
+        var finished = await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(active.Scope, finished.Scope);
+        Assert.Equal(active.Providers, finished.Providers);
+        Assert.False(model.QuotasBusy);
+        Assert.False(Display().IsRefreshing);
     }
 
     [Fact]
