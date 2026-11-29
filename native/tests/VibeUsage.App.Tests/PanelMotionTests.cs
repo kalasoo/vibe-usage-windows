@@ -71,10 +71,15 @@ public class PanelMotionTests
         var motion = new PanelMotion((_, _) => Assert.Fail(), snapped.Add);
         bool hidden = false;
         motion.Play(true, false);
-        motion.Play(false, false, () => hidden = true);
+        motion.Play(false, false, () =>
+        {
+            // A closing pose would shrink the still-visible HWND region.
+            Assert.Equal([PanelMotion.Open], snapped);
+            hidden = true;
+        });
         Assert.True(hidden);
+        Assert.Equal([PanelMotion.Open], snapped);
         Assert.False(motion.Closing);
-        Assert.Equal([PanelMotion.Open, PanelMotion.Close], snapped);
         Assert.Equal(1, PanelMotion.DetailProgress(0, false));
         Assert.Equal(0, PanelMotion.DetailProgress(0, true));
         Assert.InRange(PanelMotion.DetailProgress(110, true), .96, .97);

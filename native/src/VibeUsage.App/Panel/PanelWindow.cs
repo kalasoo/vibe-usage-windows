@@ -208,6 +208,7 @@ internal sealed partial class PanelWindow : Window
     /// <summary>The panel was hidden.</summary>
     public void OnHidden()
     {
+        StopPop();
         CompositionTarget.Rendered -= OnDetailRendered;
         frameClip.Reset();
         clock?.Stop();
