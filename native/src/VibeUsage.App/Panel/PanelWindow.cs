@@ -1,13 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Numerics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using VibeUsage.App.Shell;
@@ -246,45 +244,6 @@ internal sealed partial class PanelWindow : Window
             };
         }
         clock.Start();
-    }
-
-    /// <summary>Windows 11 flyouts slide in from the taskbar and fade up; nothing moves when the system turns animations off.</summary>
-    public void PlayEntrance(TaskbarEdge edge)
-    {
-        try
-        {
-            var visual = ElementCompositionPreview.GetElementVisual(root);
-            if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
-            {
-                visual.Opacity = 1;
-                return;
-            }
-            ElementCompositionPreview.SetIsTranslationEnabled(root, true);
-            var compositor = visual.Compositor;
-            const float distance = 28f;
-            var from = edge switch
-            {
-                TaskbarEdge.Top => new Vector3(0, -distance, 0),
-                TaskbarEdge.Left => new Vector3(-distance, 0, 0),
-                TaskbarEdge.Right => new Vector3(distance, 0, 0),
-                _ => new Vector3(0, distance, 0),
-            };
-            var decelerate = compositor.CreateCubicBezierEasingFunction(new Vector2(0.1f, 0.9f), new Vector2(0.2f, 1f));
-            var slide = compositor.CreateVector3KeyFrameAnimation();
-            slide.InsertKeyFrame(0f, from);
-            slide.InsertKeyFrame(1f, Vector3.Zero, decelerate);
-            slide.Duration = TimeSpan.FromMilliseconds(300);
-            var fade = compositor.CreateScalarKeyFrameAnimation();
-            fade.InsertKeyFrame(0f, 0f);
-            fade.InsertKeyFrame(1f, 1f, compositor.CreateLinearEasingFunction());
-            fade.Duration = TimeSpan.FromMilliseconds(167);
-            visual.StartAnimation("Translation", slide);
-            visual.StartAnimation("Opacity", fade);
-        }
-        catch (Exception ex)
-        {
-            ShellLog.Write("entrance animation failed: " + ex.Message);
-        }
     }
 
     /// <summary>

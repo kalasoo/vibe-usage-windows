@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 using VibeUsage.App.Panel;
 using Windows.Graphics;
 
@@ -53,6 +54,7 @@ internal sealed partial class FlyoutController : IDisposable
     private bool warmingUp;
     private bool relayoutQueued;
     private (Win32.POINT? Anchor, OpenSource Source)? pendingShow;
+    private (OpenSource Source, TaskbarEdge Edge, uint Dpi)? pendingReveal;
     private long shownAt;
     private uint shownAtTick;
     private Win32.POINT? anchor;
@@ -177,7 +179,10 @@ internal sealed partial class FlyoutController : IDisposable
         panel.SetFocusVisuals(OpenPolicy.ShowsFocusRing(source));
         if (visible)
         {
-            if (activate) Activate(source);
+            if (activate && pendingReveal is { } pending)
+                pendingReveal = (source, pending.Edge, pending.Dpi);
+            else if (activate)
+                Activate(source);
             return;
         }
 
@@ -197,21 +202,33 @@ internal sealed partial class FlyoutController : IDisposable
             ApplyRect(target.Rect);
         }
 
-        if (alreadyShown) Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 0);
-        else panel.AppWindow.Show(activate);
-        bool granted = activate && (Win32.GetForegroundWindow() == panel.Hwnd || Win32.SetForegroundWindow(panel.Hwnd));
+        // PrepareForOpen rebuilt the XAML children. Show the HWND so WinUI
+        // can render them, keeping it off screen until it submits the frame.
+        if (!alreadyShown) Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 1);
         visible = true;
         shownAt = Now;
         shownAtTick = unchecked((uint)Environment.TickCount);
         InstallHooks();
-        panel.PlayEntrance(target.Edge);
+        pendingReveal = (source, target.Edge, target.Dpi);
+        CompositionTarget.Rendered += RevealPanel;
+        if (!alreadyShown) panel.AppWindow.Show(activate);
+    }
+
+    private void RevealPanel(object? sender, RenderedEventArgs args)
+    {
+        if (pendingReveal is not { } pending) return;
+        CancelPendingReveal();
+        Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 0);
+        var (source, edge, dpi) = pending;
+        bool activate = OpenPolicy.Activates(source);
+        bool granted = activate && (Win32.GetForegroundWindow() == panel.Hwnd || Win32.SetForegroundWindow(panel.Hwnd));
         if (activate) panel.FocusFirst(OpenPolicy.ShowsFocusRing(source));
 
         var fg = Win32.GetForegroundWindow();
         if (activate && !granted) WatchForegroundApp(fg);
         var actual = Win32.VisibleRect(panel.Hwnd);
-        ShellLog.Write($"show source={source} anchor={(at?.ToString() ?? "none")} overflow={openedFromOverflow} " +
-                       $"edge={target.Edge} dpi={target.Dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
+        ShellLog.Write($"show source={source} anchor={(anchor?.ToString() ?? "none")} overflow={openedFromOverflow} " +
+                       $"edge={edge} dpi={dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
                        $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)}");
         WriteRectFile();
 
@@ -222,6 +239,13 @@ internal sealed partial class FlyoutController : IDisposable
             ApplyRect(ComputeRect(anchor).Rect);
             WriteRectFile();
         });
+    }
+
+    private void CancelPendingReveal()
+    {
+        if (pendingReveal == null) return;
+        CompositionTarget.Rendered -= RevealPanel;
+        pendingReveal = null;
     }
 
     /// <summary>Already open and asked again by a start of the exe: give it the keyboard.</summary>
@@ -236,6 +260,7 @@ internal sealed partial class FlyoutController : IDisposable
     {
         if (!visible) return;
         visible = false;
+        CancelPendingReveal();
         RemoveHooks();
         bool cursorOnIcon = auto && CursorOnIcon();
         panel.AppWindow.Hide();
@@ -468,6 +493,7 @@ internal sealed partial class FlyoutController : IDisposable
     public void Dispose()
     {
         warmUpTimer?.Stop();
+        CancelPendingReveal();
         RemoveHooks();
     }
 }

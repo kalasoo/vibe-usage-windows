@@ -182,6 +182,8 @@ if ($inOverflow) {
 # --- Icon on the taskbar for the rest (the user can drag it out; Explorer reads this at add) --
 Stop-App
 Set-Promoted 1 | Out-Null
+# Reproduce the dark panel against the light Windows theme from the device report.
+Set-RunnerTheme -Light
 $proc = Start-App ($base + @('--autostart'))
 $ic = Wait-IconCenter 15000
 if (-not $ic) {
@@ -282,8 +284,10 @@ Pump 1500
 $l = New-LogLines
 Add-Result 'D 按住图标 0.9 秒再松开：收起不重开' ((-not (Any $l 'show source=')) -and (Any $l 'hide reason=')) $l
 
-# F: six clicks one second apart end closed.
-for ($i = 0; $i -lt 6; $i++) { Click $ix $iy; Pump 1000 }
+# F: sample the first desktop frames of each of the three opens.
+try {
+    & "$PSScriptRoot/panel-opening.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-tray-open")
+} finally { Set-DarkTheme }
 Pump 800
 $l = New-LogLines
 $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
