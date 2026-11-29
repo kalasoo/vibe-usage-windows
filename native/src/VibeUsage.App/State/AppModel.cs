@@ -31,6 +31,7 @@ internal sealed partial class AppModel : IDisposable
     public IReadOnlySet<DisplayProvider>? Detected { get; private set; }
     public SyncState Sync { get; private set; } = new("idle");
     public UsagePanelState Panel { get; } = new();
+    public long UsageAccountGeneration => accountGeneration;
 
     /// <summary>Something the panel draws changed.</summary>
     public event Action? Changed;

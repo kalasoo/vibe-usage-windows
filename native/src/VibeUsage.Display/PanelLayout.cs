@@ -9,6 +9,11 @@ public static class PanelLayout
         Math.Max(28, Math.Ceiling(7 + labels.Select(s => s.EnumerateRunes().Sum(r => r.IsAscii ? 6.6 : 11)).DefaultIfEmpty().Max()));
 
     public const float PeakY = 18.5f;
+    public const float EndDotRadius = 3;
+    public const float HoverRadius = 4;
+    public static RectangleF MarkerBounds(PointF sample, float radius) =>
+        new(sample.X - radius, sample.Y - radius, 2 * radius, 2 * radius);
+
     public static float CurveY(double value, double peak, float height)
     {
         float zero = height - 1.5f;
