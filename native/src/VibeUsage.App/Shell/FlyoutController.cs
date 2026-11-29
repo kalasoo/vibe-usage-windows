@@ -234,7 +234,7 @@ internal sealed partial class FlyoutController : IDisposable
         if (hr < 0) ShellLog.Write($"DwmFlush before reveal failed: 0x{hr:X8}");
     }
 
-    private void RevealPanel(double presentWaitMs, int presentAttempts)
+    private void RevealPanel(double presentWaitMs, int presentAttempts, bool timedOut)
     {
         if (pendingReveal is not { } pending) return;
         CancelPendingReveal();
@@ -250,7 +250,7 @@ internal sealed partial class FlyoutController : IDisposable
         ShellLog.Write($"show source={source} anchor={(anchor?.ToString() ?? "none")} overflow={openedFromOverflow} " +
                        $"edge={edge} dpi={dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
                        $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)} " +
-                       $"presentWaitMs={presentWaitMs:F1} presentAttempts={presentAttempts}");
+                       $"presentWaitMs={presentWaitMs:F1} presentAttempts={presentAttempts}" + (timedOut ? " reveal=timeout" : ""));
         WriteRectFile();
 
         // A mixed-DPI move can deliver WM_DPICHANGED after Show; check once more.
