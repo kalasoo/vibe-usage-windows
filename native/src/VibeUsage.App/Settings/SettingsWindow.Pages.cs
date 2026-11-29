@@ -37,10 +37,10 @@ internal sealed partial class SettingsWindow
         page.Children.Add(PageHeader("通用"));
         var s = model.Settings;
         var tray = Rows();
-        tray.Children.Add(Row(true, Label("托盘显示费用"),
-            [Switch(s?.ShowCostInTray ?? false, "托盘显示费用", "tray-cost", model.SetShowCostInTray, s != null)]));
-        tray.Children.Add(Row(false, Label("托盘显示 Token"),
-            [Switch(s?.ShowTokensInTray ?? false, "托盘显示 Token", "tray-tokens", model.SetShowTokensInTray, s != null)]));
+        tray.Children.Add(Row(true, Label("悬停托盘时显示费用"),
+            [Switch(s?.ShowCostInTray ?? false, "悬停托盘时显示费用", "tray-cost", model.SetShowCostInTray, s != null)]));
+        tray.Children.Add(Row(false, Label("悬停托盘时显示 Token"),
+            [Switch(s?.ShowTokensInTray ?? false, "悬停托盘时显示 Token", "tray-tokens", model.SetShowTokensInTray, s != null)]));
         page.Children.Add(Card(tray));
         var start = Rows();
         start.Children.Add(Row(true, Label("开机自启动"),
