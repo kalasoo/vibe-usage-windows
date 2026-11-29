@@ -67,6 +67,20 @@ describe("update switches", () => {
 });
 
 describe("release workflow", () => {
+  test("the rehearsal's direct HTTPS requests target the feed listener and keep its certificate hostname", () => {
+    const rehearsal = readFileSync("native/installer/ci/rehearse-update.ps1", "utf-8");
+    const feed = readFileSync("native/installer/ci/update_feed.py", "utf-8");
+    const address = /ThreadingHTTPServer\(\("([^"]+)"/.exec(feed)?.[1];
+    expect(address).toBe("127.0.0.1");
+    expect(rehearsal).toContain(`'--resolve', 'localhost:18443:${address}'`);
+    expect(rehearsal).toContain("DNS:localhost");
+    expect(rehearsal).not.toMatch(/--insecure|-SkipCertificateCheck/i);
+  });
+
+  test("Tauri rehearsal metadata hashes the final NSIS payload", () => {
+    expect(build).toMatch(/\$meta\.exeSha256 = Get-VibePackagedAppHash \$dest/);
+  });
+
   test("the hosted rehearsal installs and removes its leaf without an interactive user-root prompt", () => {
     const rehearsal = readFileSync("native/installer/ci/rehearse-update.ps1", "utf-8");
     expect(rehearsal).not.toMatch(/CurrentUser\\Root/i);

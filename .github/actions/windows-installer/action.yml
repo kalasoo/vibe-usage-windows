@@ -107,23 +107,24 @@ runs:
         if ($env:BUILD_SHELL -eq 'native') {
           node native/installer/build.mjs --app out/app --out $dest --version $version
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $app = 'out/app/vibe-usage-app.exe'
         } else {
           . ./scripts/windows-build-paths.ps1
           $paths = Resolve-VibeBuildPaths -Workspace $pwd
           $exe = Find-VibeInstaller $paths $version -ExternalTest:($kind -eq 'external-test')
           Copy-Item -LiteralPath $exe.FullName -Destination $dest
-          $app = Join-Path $paths.ReleaseDirectory 'vibe-usage-app.exe'
         }
         if ($kind -notin 'release', 'external-test') {
           $installerHash = (Get-FileHash $dest -Algorithm SHA256).Hash
           "$name SHA-256: $installerHash" | Add-Content $env:GITHUB_STEP_SUMMARY
         }
         if ($env:REHEARSAL -eq 'true') {
-          $meta = @{ version = $version; release = $name; installerSha256 = $installerHash; exeSha256 = (Get-FileHash $app).Hash }
+          $meta = @{ version = $version; release = $name; installerSha256 = $installerHash }
           if ($env:BUILD_SHELL -eq 'native') {
+            $meta.exeSha256 = (Get-FileHash 'out/app/vibe-usage-app.exe').Hash
             $meta.ffiSha256 = (Get-FileHash 'out/app/vibe_ffi.dll' -Algorithm SHA256).Hash
             $meta.files = @(Get-ChildItem out/app -File -Recurse | ForEach-Object { [IO.Path]::GetRelativePath("$pwd/out/app", $_.FullName) })
+          } else {
+            $meta.exeSha256 = Get-VibePackagedAppHash $dest
           }
           $meta | ConvertTo-Json | Set-Content bundle/expected.json
         }

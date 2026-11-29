@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import ssl
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,6 +57,9 @@ def serve(asset, version, seconds, context, port):
 
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
+        host, port = server.server_address
+        print(f"Listening on {host}:{port} for {version} sha256={digest}",
+              file=sys.stderr, flush=True)
         server.serve_forever()
 
 
@@ -67,6 +71,8 @@ if __name__ == "__main__":
     parser.add_argument("cert")
     parser.add_argument("key")
     args = parser.parse_args()
+    print(f"Python {sys.version.split()[0]}, {ssl.OPENSSL_VERSION}, asset={args.asset}",
+          file=sys.stderr, flush=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(args.cert, args.key)
     serve(args.asset, args.version, args.seconds, context, 18443)

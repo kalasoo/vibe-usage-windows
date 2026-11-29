@@ -44,6 +44,17 @@ try {
   Set-Content -LiteralPath (Join-Path $pnpmBin 'pnpm.cmd') -Value '@rem fixture'
   Assert-PathTest ((Resolve-VibePnpmBin -PnpmEntry $pnpmEntry) -eq $pnpmBin) 'isolated pnpm entry recovers its existing shim directory'
 
+  # Tauri patches the executable for NSIS, then restores the build-tree copy.
+  Push-Location $testRoot
+  try {
+    Set-Content vibe-usage-app.exe 'synthetic packaged bytes'
+    $packagedHash = (Get-FileHash vibe-usage-app.exe).Hash
+    7z a -t7z 'candidate setup.exe' vibe-usage-app.exe | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create synthetic candidate' }
+    Set-Content vibe-usage-app.exe 'synthetic restored bytes'
+    Assert-PathTest ((Get-VibePackagedAppHash 'candidate setup.exe') -eq $packagedHash) 'fallback metadata identifies the packaged executable'
+  } finally { Pop-Location }
+
   # Exercise both wrappers, including locating/copying and verifying artifacts
   # outside workspace/target. Never invoke the actual compiler or signing tool.
   $fixtureScripts = Join-Path $longWorkspace 'scripts'

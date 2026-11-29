@@ -4,6 +4,9 @@ $packages = Split-Path $Installers
 $fixture = 'C:\vu\feed'
 $repoCi = Join-Path $PSScriptRoot '..\..\ci'
 $manifestPath = '/vibe-cafe/vibe-usage-windows/releases/latest/download/latest.json'
+$curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
+# The feed only listens on IPv4. Keep localhost as the TLS certificate name.
+$feedRoute = @('--disable', '--noproxy', '*', '--resolve', 'localhost:18443:127.0.0.1')
 New-Item -ItemType Directory -Path $fixture | Out-Null
 
 function Write-Stage([string]$Message) {
@@ -35,7 +38,11 @@ function Wait-InstalledApp($Meta, [int]$Timeout = 120) {
         $registered = (Get-ItemProperty "$UninstRoot\Vibe Usage" -ErrorAction SilentlyContinue).DisplayVersion
         if ($registered -eq $Meta.version) {
             $p = Get-ProcsAt $RelExe | Select-Object -First 1
-            if ($p -and (Get-FileHash $RelExe).Hash -eq $Meta.exeSha256) {
+            if ($p) {
+                $hash = (Get-FileHash $RelExe).Hash
+                if ($hash -ne $Meta.exeSha256) {
+                    throw "Registered $registered, pid $($p.ProcessId) at $RelExe has SHA-256 $hash, expected $($Meta.exeSha256)"
+                }
                 if ($Meta.files) {
                     $pattern = "\[$($p.ProcessId)\] backend: native interface v\d+ version=$([regex]::Escape($Meta.version)) "
                     Write-Stage "Waiting up to 30 s for '$pattern' in $ShellLog"
@@ -49,7 +56,10 @@ function Wait-InstalledApp($Meta, [int]$Timeout = 120) {
         }
         Start-Sleep -Seconds 1
     } while ((Get-Date) -lt $deadline)
-    throw "Timed out after $Timeout s waiting for $($Meta.version) at $RelExe (last registered: '$registered')"
+    $hash = if (Test-Path -LiteralPath $RelExe) { (Get-FileHash $RelExe).Hash } else { 'missing' }
+    $p = Get-ProcsAt $RelExe | Select-Object -First 1
+    $manifestRemains = Test-Path (Join-Path $Rel 'install-manifest.txt')
+    throw "Timed out after $Timeout s waiting for $($Meta.version) at $RelExe (registered='$registered', pid='$($p.ProcessId)', SHA-256=$hash, expected=$($Meta.exeSha256), native manifest present=$manifestRemains)"
 }
 
 function Stop-FixtureProcess($Process) {
@@ -74,21 +84,37 @@ function Wait-SlowTransfer([string]$Log, [long]$From, [long]$Size, [int]$Timeout
 
 function Start-Feed([string]$Asset, $Meta, [int]$Seconds) {
     Write-Stage "Starting localhost:18443 feed for $($Meta.version) ($Seconds s per download)"
+    $requests = "$OutDir/requests-$($Meta.version).log"
     $p = Start-Process python -ArgumentList @("$PSScriptRoot/update_feed.py", $Asset, $Meta.version, $Seconds,
         "$fixture/test.crt", "$fixture/test.key") -PassThru -WindowStyle Hidden `
-        -RedirectStandardOutput "$OutDir/feed-$($Meta.version).log" -RedirectStandardError "$OutDir/requests-$($Meta.version).log"
-    $deadline = (Get-Date).AddSeconds(20)
-    do {
-        if ($p.HasExited) { throw "test feed exited: $($p.ExitCode)" }
-        try {
-            $m = Invoke-RestMethod -NoProxy -ConnectionTimeoutSeconds 2 -OperationTimeoutSeconds 2 "https://localhost:18443$manifestPath"
-            if ($m.version -eq $Meta.version -and $m.sha256 -eq $Meta.installerSha256) { return $p }
-            $detail = "received version '$($m.version)' and SHA-256 '$($m.sha256)'"
-        } catch { $detail = $_.Exception.Message } # The socket may not be listening yet.
-        Start-Sleep -Milliseconds 300
-    } while ((Get-Date) -lt $deadline)
-    Stop-FixtureProcess $p
-    throw "Timed out waiting for localhost:18443 to serve the manifest for $($Meta.version) with SHA-256 $($Meta.installerSha256): $detail"
+        -RedirectStandardOutput "$OutDir/feed-$($Meta.version).log" -RedirectStandardError $requests
+    try {
+        $ready = Wait-AppLine $requests '^Listening on 127\.0\.0\.1:18443 ' 0 20
+        if (-not $ready) {
+            $state = if ($p.HasExited) { "exited $($p.ExitCode)" } else { 'still running' }
+            $detail = (Get-Content $requests -Tail 4) -join ' '
+            throw "Feed pid $($p.Id) $state without reporting a listener within 20 s: $detail"
+        }
+        Write-Stage "Feed pid $($p.Id): $ready"
+        $trace = "$OutDir/probe-$($Meta.version).log"
+        $manifest = "$fixture/manifest.json"
+        $probe = $feedRoute + @('--silent', '--show-error', '--verbose', '--stderr', $trace, '--fail', '--connect-timeout', '5', '--max-time', '12',
+            '--output', $manifest, "https://localhost:18443$manifestPath")
+        $code = Invoke-TimedCommand $curl $probe 15 "probing HTTPS manifest ($trace)" -AllowFailure
+        if ($code) {
+            $reason = Get-Content $trace | Where-Object { $_ -like 'curl:*' } | Select-Object -Last 1
+            throw "HTTPS manifest probe failed (curl $code): $reason (see $trace)"
+        }
+        $m = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+        if ($m.version -ne $Meta.version -or $m.sha256 -ne $Meta.installerSha256) {
+            throw "Manifest returned '$($m.version)' SHA-256 '$($m.sha256)', expected '$($Meta.version)' SHA-256 '$($Meta.installerSha256)'"
+        }
+        Write-Stage "HTTPS manifest verified for $($m.version) SHA-256 $($m.sha256)"
+        return $p
+    } catch {
+        Stop-FixtureProcess $p
+        throw
+    }
 }
 
 function Start-UpdatingApp {
@@ -166,9 +192,8 @@ try {
             $manual = "$fixture/manual-setup.exe"
             $retryMark = Get-FileMark $transferLog
             Write-Stage 'Downloading the same package manually over 620 s (750 s limit)'
-            $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
-            Invoke-TimedCommand $curl @('--fail', '--silent', '--show-error', '--noproxy', '*',
-                '--output', $manual, 'https://localhost:18443/candidate.exe') 750 '620 s manual candidate download'
+            $download = $feedRoute + @('--fail', '--silent', '--show-error', '--output', $manual, 'https://localhost:18443/candidate.exe')
+            Invoke-TimedCommand $curl $download 750 '620 s manual candidate download'
             if ((Get-FileHash $manual).Hash -ne $Expected.installerSha256) { throw 'manual download hash mismatch' }
             Wait-SlowTransfer $transferLog $retryMark $size 10
             Write-Stage 'Installing the verified manual download without arguments (240 s)'
