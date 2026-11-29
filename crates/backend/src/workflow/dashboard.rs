@@ -47,14 +47,14 @@ enum Reason {
     Open,
     Select(Option<u64>),
     Sync,
-    Prefetch(Option<u64>),
+    Prefetch,
 }
 
 impl Entry {
     fn reusable(&self, reason: Reason) -> Option<&Answer> {
         let (at, result) = self.finished.as_ref()?;
         let seconds = match reason {
-            Reason::Prefetch(_) => 300,
+            Reason::Prefetch => 300,
             Reason::Sync => return None,
             Reason::Open | Reason::Select(_) if self.stale_after_sync => return None,
             Reason::Select(_) if result.is_err() => return None,
@@ -74,6 +74,7 @@ pub(crate) struct Dashboard {
     selected: Option<UsageQuery>,
     filters: ActivityFilters,
     last_open: Option<Instant>,
+    host_context: Option<u64>,
     entries: HashMap<Read, Entry>,
     last_read_id: u64,
 }
@@ -89,6 +90,7 @@ impl Dashboard {
     fn invalidate(&mut self) {
         self.generation += 1;
         self.last_open = None;
+        self.host_context = None;
         self.entries.clear();
     }
 
@@ -160,6 +162,7 @@ impl Backend {
                 )
             });
             state.last_open = None;
+            state.host_context = None;
             state.day = Some(day);
         }
         state
@@ -178,33 +181,34 @@ impl Backend {
         })
     }
 
-    fn publish_read(&self, read: &Read, result: &Answer) {
-        if let Some(filters) = &read.filters {
-            let _ = self.emit("activity-updated", json!({
-                "query": read.query, "filters": filters, "desktopReadId": result.as_ref().ok().map(|v| v.id), "data": result.as_ref().ok().map(|v| &v.data)
-            }));
-        } else {
-            match result {
-                Ok(data) => {
-                    let _ = self.emit(
-                        "usage-updated",
-                        UsageSnapshot {
-                            query: read.query.clone(),
-                            data: data.panel_usage(),
-                        },
-                    );
-                }
-                Err(error) => {
-                    let _ = self.emit(
-                        "usage-error",
-                        UsageError {
-                            query: read.query.clone(),
-                            error: error.clone(),
-                        },
-                    );
-                }
+    fn publish_read(&self, read: &Read, result: &Answer, context: Option<u64>) {
+        let (name, mut payload) = match (&read.filters, result) {
+            (Some(filters), _) => (
+                "activity-updated",
+                json!({
+                    "query": read.query,
+                    "filters": filters,
+                    "desktopReadId": result.as_ref().ok().map(|v| v.id),
+                    "data": result.as_ref().ok().map(|v| &v.data)
+                }),
+            ),
+            (None, Ok(value)) => {
+                let mut payload = json!({"query": read.query});
+                payload["data"] = value.panel_usage();
+                ("usage-updated", payload)
             }
+            (None, Err(error)) => (
+                "usage-error",
+                json!(UsageError {
+                    query: read.query.clone(),
+                    error: error.clone()
+                }),
+            ),
+        };
+        if let Some(context) = context {
+            payload["context"] = context.into();
         }
+        let _ = self.emit(name, payload);
     }
 
     // Register both cache hits and in-flight work under the selection lock.
@@ -212,7 +216,7 @@ impl Backend {
     fn begin_read(&self, state: &mut Dashboard, read: Read, reason: Reason) -> Ticket {
         let entry = state.entries.entry(read.clone()).or_default();
         let publish_cached = |result: &Answer| {
-            if matches!(reason, Reason::Prefetch(_)) {
+            if reason == Reason::Prefetch {
                 return;
             }
             if read.filters.is_none()
@@ -220,7 +224,7 @@ impl Backend {
             {
                 return;
             }
-            self.publish_read(&read, result);
+            self.publish_read(&read, result, state.host_context);
         };
         if let Some(result) = entry.reusable(reason).filter(|_| entry.pending.is_none()) {
             publish_cached(result);
@@ -257,6 +261,7 @@ impl Backend {
                 return;
             }
             let selected = state.selected(&read);
+            let context = state.host_context;
             state.last_read_id += 1;
             let result = result.map(|data| Arc::new(CachedValue { id: state.last_read_id, data }));
             let entry = state.entries.get_mut(&read).unwrap();
@@ -266,13 +271,13 @@ impl Backend {
                 entry.value = Some(value.clone());
             }
             if selected {
-                app.publish_read(&read, &result);
+                app.publish_read(&read, &result, context);
             }
             tx.send_replace(Some(result.clone()));
             drop(state);
-            // Transfer a completed speculative read to the shell outside the selection lock.
+            // The host also needs a foreground result when the user clicked away before it finished.
             if !selected {
-                if let (Reason::Prefetch(Some(context)), Ok(value)) = (reason, result) {
+                if let (Some(context), Ok(value)) = (context, result) {
                     let payload = if let Some(filters) = read.filters {
                         json!({"context":context, "activity":{"query":read.query, "filters":filters, "desktopReadId":value.id, "data":value.data}})
                     } else {
@@ -303,6 +308,7 @@ impl Backend {
     ) {
         self.refresh_quotas();
         let mut state = self.dashboard();
+        state.host_context = context;
         state.select(query.clone());
         state.filters = filters;
         if state.account.is_none() {
@@ -322,12 +328,12 @@ impl Backend {
         self.spawn(async move {
             let (usage, _) = tokio::join!(answer(usage), answer(activity));
             if usage.is_ok() {
-                app.prefetch(opened, generation, context).await;
+                app.prefetch(opened, generation).await;
             }
         });
     }
 
-    async fn prefetch(&self, opened: Instant, generation: u64, context: Option<u64>) {
+    async fn prefetch(&self, opened: Instant, generation: u64) {
         loop {
             let waiting = {
                 let mut state = self.dashboard();
@@ -346,7 +352,7 @@ impl Backend {
                         .and_then(|e| e.finished.as_ref())
                         .is_some_and(|(_, r)| r.is_ok())
                 {
-                    self.prefetch_shortcuts(&mut state, current, context);
+                    self.prefetch_shortcuts(&mut state, current);
                 }
                 waiting
             };
@@ -355,18 +361,19 @@ impl Backend {
         }
     }
 
-    fn prefetch_shortcuts(&self, state: &mut Dashboard, current: UsageQuery, context: Option<u64>) {
+    fn prefetch_shortcuts(&self, state: &mut Dashboard, current: UsageQuery) {
         let shortcuts = std::iter::once(state.today())
             .chain([1, 7, 30, 90].map(|days| UsageQuery::Days { days }));
         let mut periods = 0;
         for query in shortcuts.filter(|q| *q != current) {
             let needed = state.reads(&query).iter().any(|read| {
-                state.entries.get(read).is_none_or(|e| {
-                    e.pending.is_none() && e.reusable(Reason::Prefetch(context)).is_none()
-                })
+                state
+                    .entries
+                    .get(read)
+                    .is_none_or(|e| e.pending.is_none() && e.reusable(Reason::Prefetch).is_none())
             });
             if needed {
-                self.pair(state, query, Reason::Prefetch(context));
+                self.pair(state, query, Reason::Prefetch);
                 periods += 1;
                 if periods == 4 {
                     break;
@@ -380,7 +387,8 @@ impl Backend {
         query: UsageQuery,
         filters: ActivityFilters,
     ) -> Result<Value, String> {
-        self.select_period_for_host(query, filters, None).await
+        self.select_period_for_host(query, filters, None, None)
+            .await
     }
 
     pub async fn select_period_for_host(
@@ -388,9 +396,13 @@ impl Backend {
         query: UsageQuery,
         filters: ActivityFilters,
         known: Option<u64>,
+        context: Option<u64>,
     ) -> Result<Value, String> {
         let ticket = {
             let mut state = self.dashboard();
+            if context.is_some() {
+                state.host_context = context;
+            }
             state.select(query.clone());
             state.filters = filters;
             state.account.as_ref().ok_or("未配置")?;

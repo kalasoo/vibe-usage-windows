@@ -69,13 +69,13 @@ internal sealed partial class AppModel : IDisposable
         {
             if (e is BackendEvent.ExitRequested) ExitRequested?.Invoke();
             if (e is BackendEvent.ShortcutReady shortcut) ReceiveShortcut(shortcut.Value);
-            if (e is BackendEvent.ActivityChanged activity && activity.Value.Query == SelectionQuery
-                && ReceiveActivity(activity.Value, Panel.Range)) NotifyChanged(usageOnly: true);
+            if (e is BackendEvent.ActivityChanged(var activity) && ReadForEvent(activity.Query, activity.Context) is { } read
+                && ReceiveActivity(activity, read)) NotifyChanged(usageOnly: true);
             // The reason can name the server; the log keeps only that a read failed.
-            if (e is BackendEvent.UsageFailed failed)
+            if (e is BackendEvent.UsageFailed(var failed) && ReadForEvent(failed.Query, failed.Context) is { } failedRead)
             {
                 ShellLog.Write("usage: read failed");
-                Set(() => { waitingForStartupUsage = false; UsageReadFailed(failed.Value.Query); }, usageOnly: true);
+                Set(() => { waitingForStartupUsage = false; Fail(failedRead); }, usageOnly: true);
             }
         }));
         watches.Add(await backend.WatchQuotasAsync(q => Set(() => { Quotas = q; LogQuotas(q); })));

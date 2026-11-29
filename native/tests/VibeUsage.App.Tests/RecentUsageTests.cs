@@ -113,6 +113,86 @@ public class DemoUsageTests
 /// <summary>The model's usage reads against a scripted backend (no WinUI): across midnight, another account, quick round trips.</summary>
 public class AppModelUsageTests
 {
+    [Theory]
+    [InlineData("same")]
+    [InlineData("account")]
+    [InlineData("server")]
+    [InlineData("midnight")]
+    public void AQueuedPeriodsResultCanOnlyWarmTheSessionAndDayThatReadIt(string change)
+    {
+        var now = Local(28, 23, 50);
+        var script = new Script { DeferOpenResult = true, Usage = _ => Usage(now, 1) };
+        var (model, backend) = Start(script, () => now);
+        using var close = model;
+        var range = new UsageRange(Period.RollingDay);
+        model.Panel.Range = range;
+        model.PanelOpening();
+        Assert.Equal(FiguresState.Loading, model.Figures(now).State);
+        Assert.Null(model.Activity().Report);
+        script.DeferOpenResult = false;
+        var queued = Typed(J($$"""{"context":{{script.Context}},"query":{"kind":"days","days":1},"data":{{UsageJson(now, 7)}}}"""),
+            b => b.CachedUsageAsync())!;
+        model.SelectPeriod(UsageRange.Today);
+        if (change == "account") script.Key = "vu-****bbbb";
+        if (change == "server") script.Status = Task.FromResult(Status(script.Key, "https://other.invalid"));
+        if (change == "midnight") now = now.AddDays(1);
+        model.PanelOpening();
+        // The UI processes this event after the click away, possibly after a new open.
+        if (change == "same") backend.Publish(new BackendEvent.UsageChanged(queued));
+        Assert.Equal(1, model.Figures(now).Snapshot!.Total.Cost);
+        now = now.AddMinutes(2);
+        var held = new TaskCompletionSource<System.Text.Json.JsonElement>();
+        script.Usage = _ => held.Task;
+        model.SelectPeriod(range);
+        if (change != "same") backend.Publish(new BackendEvent.UsageChanged(queued));
+        var first = model.Figures(now);
+        Assert.Equal(change == "same" ? FiguresState.Current : FiguresState.Faded, first.State);
+        Assert.Equal(change == "same" ? 7 : 1, first.Snapshot!.Total.Cost);
+        held.SetResult(UsageJson(now, 8));
+        WaitFor(() => model.Figures(now).Snapshot?.Total.Cost == 8);
+        Assert.Equal(8, model.Figures(now).Snapshot!.Total.Cost);
+    }
+
+    [Fact]
+    public void RevisitedPeriodKeepsItsOwnFiguresUntilTheRefreshAnswers()
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script { Usage = _ => Usage(now, 1) };
+        var (model, backend) = Start(script, () => now);
+        using var close = model;
+        model.PanelOpening();
+        var week = new UsageRange(Period.SevenDays);
+        script.Usage = _ => Usage(now, 7);
+        model.SelectPeriod(week);
+        var query = model.SelectionQuery;
+        void Report(ActivityData? data) =>
+            backend.Publish(new BackendEvent.ActivityChanged(new(query, new([], []), data)));
+        Report(new(420, 840, [], 2, now.AddDays(-10)));
+        // A subsequent activity refresh failed after we had shown seven minutes.
+        Report(null);
+        model.SelectPeriod(UsageRange.Today);
+        now = now.AddMinutes(6);
+        var held = new TaskCompletionSource<System.Text.Json.JsonElement>();
+        script.Usage = _ => held.Task;
+        var frames = new List<(FiguresState State, double? Cost, long? Active, bool Loading)>();
+        model.Changed += () =>
+        {
+            var figures = model.Figures(now);
+            var activity = model.Activity();
+            frames.Add((figures.State, figures.Snapshot?.Total.Cost, activity.Report?.Summary?.ActiveSeconds, activity.Loading));
+        };
+        model.SelectPeriod(week);
+        Assert.Equal((FiguresState.Current, 7d, 420L, false), Assert.Single(frames));
+        Report(new(480, 960, [], 2, now.AddDays(-10)));
+        using var finished = new ManualResetEventSlim();
+        ((Inline)SynchronizationContext.Current!).Completed = finished.Set;
+        held.SetResult(UsageJson(now, 8));
+        Assert.True(finished.Wait(TimeSpan.FromSeconds(5)));
+        ((Inline)SynchronizationContext.Current!).Completed = null;
+        Assert.Equal((FiguresState.Current, 8d, 480L, false), frames[^1]);
+        Assert.All(frames, frame => Assert.True(frame.State == FiguresState.Current && !frame.Loading));
+    }
+
     [Fact]
     public void PrefetchedThirtyDaysShowsAllThreeFiguresInTheSelectionNotification()
     {
@@ -245,6 +325,7 @@ public class AppModelUsageTests
     {
         public string Key = "vu-****aaaa";
         public long Context;
+        public bool DeferOpenResult;
         public Func<string, Task<System.Text.Json.JsonElement>>? Usage;
         public Task<System.Text.Json.JsonElement>? Status;
         /// <summary>Requests to the service, by query.</summary>
@@ -297,6 +378,7 @@ public class AppModelUsageTests
                 "get_sync_state" => Task.FromResult(J("""{"status":"idle"}""")),
                 "get_quota_products" => Task.FromResult(J("[]")),
                 "cached_usage" => Task.FromResult(script.Recent is { } r && r.Account == script.Key ? Snapshot(r.Query, r.Data) : J("null")),
+                "panel_opened" when script.DeferOpenResult => Task.FromResult(J("null")),
                 "panel_opened" => Opened(script, backend, args.GetProperty("query").GetRawText(), clock),
                 "select_period" => Selected(args.GetProperty("query").GetRawText()),
                 _ => Task.FromResult(J("null")),
@@ -313,8 +395,8 @@ public class AppModelUsageTests
         }
     }
 
-    private static System.Text.Json.JsonElement Status(string key) =>
-        J($$"""{"configured":true,"hostname":"h","apiUrl":"https://example.invalid","version":"0.8.0","isDev":false,"runtimeAvailable":true,"testDiagnosticsAvailable":false,"updatesAvailable":false,"apiKeyDisplay":"{{key}}"}""");
+    private static System.Text.Json.JsonElement Status(string key, string server = "https://example.invalid") =>
+        J($$"""{"configured":true,"hostname":"h","apiUrl":"{{server}}","version":"0.8.0","isDev":false,"runtimeAvailable":true,"testDiagnosticsAvailable":false,"updatesAvailable":false,"apiKeyDisplay":"{{key}}"}""");
 
     private static Task<System.Text.Json.JsonElement> Opened(Script script, FakeBackend backend, string query, Func<DateTimeOffset> clock)
     {

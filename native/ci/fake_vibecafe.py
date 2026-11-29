@@ -6,6 +6,7 @@ file given as --fail-usage exists, /api/usage answers 500 instead. Binds
 import argparse
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -16,6 +17,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--port', type=int, default=18080)
 parser.add_argument('--log', required=True)
 parser.add_argument('--fail-usage')
+parser.add_argument('--hold-thirty-day-usage')
 args = parser.parse_args()
 log = Log(args.log)
 
@@ -75,13 +77,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self._record()
         days = parse_qs(urlsplit(self.path).query).get('days', [None])[0]
+        hold = (urlsplit(self.path).path == '/api/usage' and days == '30'
+                and args.hold_thirty_day_usage and os.path.exists(args.hold_thirty_day_usage))
+        self._record()
         if urlsplit(self.path).path == '/api/usage':
             if args.fail_usage and os.path.exists(args.fail_usage):
                 self._send(500, {'error': 'internal'})
             else:
-                self._send(200, usage(days))
+                result = usage(days)
+                if hold:
+                    while os.path.exists(args.hold_thirty_day_usage):
+                        time.sleep(0.05)
+                    result['buckets'][0]['estimatedCost'] += 1
+                self._send(200, result)
         elif urlsplit(self.path).path == '/api/usage/activity':
             start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
             active = 7200 if days == '30' else 2220

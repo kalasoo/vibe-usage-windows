@@ -33,8 +33,8 @@ public abstract partial class BackendClient : IBackend
     public Task<UsageData> SelectPeriodAsync(UsageQuery query, ActivityFilters filters) =>
         Read<UsageData>("select_period", Wire.Element(new PeriodArgs(query, filters)));
 
-    public Task<UsageData?> SelectPeriodAsync(UsageQuery query, ActivityFilters filters, ulong? knownReadId) =>
-        ReadOptional<UsageData>("select_period", Wire.Element(new PeriodArgs(query, filters, KnownReadId: knownReadId)));
+    public Task<UsageData?> SelectPeriodAsync(UsageQuery query, ActivityFilters filters, ulong? knownReadId, long? context = null) =>
+        ReadOptional<UsageData>("select_period", Wire.Element(new PeriodArgs(query, filters, context, knownReadId)));
 
     public Task ChangeFiltersAsync(UsageQuery query, ActivityFilters filters) =>
         Run("change_filters", Wire.Element(new PeriodArgs(query, filters)));

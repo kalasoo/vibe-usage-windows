@@ -39,6 +39,7 @@ New-Item -ItemType Directory -Force -Path $OutDir, $Data, $Codex, $Certs | Out-N
 $fakeLog = Join-Path $OutDir 'fake-vibecafe.jsonl'
 # While this file exists the fake service answers /api/usage with 500.
 $failUsage = Join-Path $OutDir 'fail-usage.flag'
+$holdThirty = Join-Path $OutDir 'hold-thirty-day-usage.flag'
 $proxyLog = Join-Path $OutDir 'proxy.jsonl'
 $httpsLog = Join-Path $OutDir 'local-https.jsonl'
 $FakeHost = 'vibecafe-fake.test'
@@ -229,7 +230,7 @@ try {
         ConvertTo-Json | Set-Content (Join-Path $Codex 'auth.json') -Encoding utf8
     $env:CODEX_HOME = $Codex
     Set-TestHosts @()
-    $fake = Start-Process python -ArgumentList @("$PSScriptRoot\fake_vibecafe.py", '--port', '18080', '--log', $fakeLog, '--fail-usage', $failUsage) -PassThru -WindowStyle Hidden
+    $fake = Start-Process python -ArgumentList @("$PSScriptRoot\fake_vibecafe.py", '--port', '18080', '--log', $fakeLog, '--fail-usage', $failUsage, '--hold-thirty-day-usage', $holdThirty) -PassThru -WindowStyle Hidden
     $httpsArgs = @("$PSScriptRoot\tls_service.py", '--port', '443', '--log', $httpsLog, '--certs', $Certs) + ($HttpsHosts | ForEach-Object { '--host', $_ })
     $https = Start-Process python -ArgumentList $httpsArgs -PassThru -WindowStyle Hidden
     Pump 1500
@@ -327,6 +328,31 @@ try {
     Start-App @("--test-data-dir=$dataA", "--test-log-dir=$logA") | Out-Null
     Pump 3000
     Add-Result 'P1c 一分钟内确实重开且假服务收到零请求' ((Any (New-LogLines) 'show source=Relaunch') -and @(Read-Jsonl $fakeLog $reopenedAt).Count -eq 0)
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $app.Id -WindowName 'Vibe Usage' -Name '今天' | Out-Null
+    Pump 61000
+    New-LogLines | Out-Null
+    New-Item -ItemType File -Path $holdThirty -Force | Out-Null
+    $refreshAt = Get-Date
+    try {
+        $clicked = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $app.Id -WindowName 'Vibe Usage' -Name '30D'
+        $deadline = (Get-Date).AddSeconds(6)
+        do {
+            $request = @(Read-Jsonl $fakeLog $refreshAt | Where-Object { $_.path -eq '/api/usage' -and $_.period -eq '30' })
+            if (!$request.Count) { Pump 100 }
+        } while (!$request.Count -and (Get-Date) -lt $deadline)
+        $during = if ($n) { Read-PanelTexts $n[0] } else { @() }
+        $frame = New-LogLines
+    } finally {
+        Remove-Item $holdThirty -Force
+    }
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        Pump 200
+        $after = if ($n) { Read-PanelTexts $n[0] } else { @() }
+    } while ('$ 15620' -cnotin $after -and (Get-Date) -lt $deadline)
+    Add-Result 'P1e 30D 过期重读时首帧和等待中仍显示旧数字，假服务放行后金额更新' (
+        $clicked -eq 'invoked' -and $request.Count -eq 1 -and (Any $frame 'period frame 30D figures=Current activity=True') -and
+        '$ 15619' -cin $during -and '38B' -cin $during -and '2h' -cin $during -and '$ 15620' -cin $after) $frame
     Key 0x1B
     Pump 800
 
