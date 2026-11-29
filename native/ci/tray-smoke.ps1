@@ -181,10 +181,13 @@ if ($inOverflow) {
 
 # --- Icon on the taskbar for the rest (the user can drag it out; Explorer reads this at add) --
 Stop-App
+if (Test-Path $iconFile) { Remove-Item $iconFile }
 Set-Promoted 1 | Out-Null
 # Reproduce the dark panel against the light Windows theme from the device report.
 Set-RunnerTheme -Light
 $proc = Start-App ($base + @('--autostart'))
+# Both launches share shell.log. Wait for this process's startup data before hovering.
+$startupUsage = Wait-LogLine "\[$($proc.Id)\] usage: \d+ buckets \(Days\)" 10000
 $ic = Wait-IconCenter 15000
 if (-not $ic) {
     Add-Result '托盘图标位置拿不到，后续步骤跳过' $false (New-LogLines)
@@ -197,10 +200,12 @@ Write-Host "tray icon at ($ix,$iy)"
 Move-Cursor $ix $iy
 Pump 1200
 $tipFile = Join-Path $OutDir "$Tag-tray-tip.txt"
+if (Test-Path $tipFile) { Remove-Item $tipFile }
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/find-chevron.ps1" -UsageTipFile $tipFile
 $trayText = if (Test-Path $tipFile) { Get-Content $tipFile -Raw -Encoding utf8 } else { '' }
 Add-Result 'T2 首次打开前：Explorer 托盘提示带今天费用和上次同步时间，Token 开关关着' (
-    $trayText -match 'Vibe Usage · \$31\.50 · 上次同步' -and $trayText -notmatch ' tokens') @($trayText)
+    $startupUsage -and $trayText -match 'Vibe Usage · \$31\.50 · 上次同步' -and $trayText -notmatch ' tokens'
+) @("pid=$($proc.Id) startup usage=$startupUsage", $trayText)
 Save-Screen (Join-Path $OutDir "$Tag-startup-tray-tip.png")
 Pump 1000
 New-LogLines | Out-Null

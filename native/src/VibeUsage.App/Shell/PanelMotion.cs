@@ -31,7 +31,9 @@ internal sealed class PanelMotion(Action<Pop, Action> animate, Action<Pop> snap)
         Closing = !show && enabled;
         var target = show ? Open : Close;
         if (enabled) animate(target, Finished);
-        else { snap(target); Finished(); }
+        else if (show) snap(Open);
+        // Applying the smaller close region can clip the last opaque frame before Hide.
+        else Finished();
 
         void Finished()
         {
