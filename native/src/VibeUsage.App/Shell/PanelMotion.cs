@@ -47,11 +47,11 @@ internal sealed class PanelMotion(Action<Pop, Action> animate, Action<Pop> snap)
     public static double DetailProgress(long elapsed, bool enabled) =>
         enabled ? Progress(Open, elapsed, Open.TransformMs) : 1;
 
-    public static double Progress(Pop target, long elapsed, int duration)
+    public static double Progress(Pop target, double elapsed, int duration)
     {
         if (elapsed >= duration) return 1;
         if (elapsed <= 0) return 0;
-        double x = (double)elapsed / duration;
+        double x = elapsed / duration;
         double lo = 0, hi = 1;
         for (int i = 0; i < 18; i++)
         {

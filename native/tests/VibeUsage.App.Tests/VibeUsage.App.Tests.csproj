@@ -6,6 +6,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsTestProject>true</IsTestProject>
     <IsPackable>false</IsPackable>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
@@ -19,6 +20,8 @@
     <Compile Include="../../src/VibeUsage.App/Shell/TrayToggleGate.cs" Link="App/TrayToggleGate.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/OpeningFrame.cs" Link="App/OpeningFrame.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/PanelMotion.cs" Link="App/PanelMotion.cs" />
+    <Compile Include="../../src/VibeUsage.App/Shell/PanelInputMask.cs" Link="App/PanelInputMask.cs" />
+    <Compile Include="../../src/VibeUsage.App/Shell/Win32.cs" Link="App/Win32.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/PanelPlacement.cs" Link="App/PanelPlacement.cs" />
     <Compile Include="../../src/VibeUsage.App/Panel/SyncLabel.cs" Link="App/SyncLabel.cs" />
     <Compile Include="../../src/VibeUsage.App/Panel/UsageNumberRoll.cs" Link="App/UsageNumberRoll.cs" />

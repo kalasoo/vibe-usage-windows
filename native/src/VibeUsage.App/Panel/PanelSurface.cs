@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
@@ -105,7 +106,7 @@ internal sealed partial class PanelWindow
         fromScale = surfaceVisual.Scale.X;
         fromOpacity = surfaceVisual.Opacity;
         popTarget = target;
-        popStarted = Environment.TickCount64;
+        popStarted = Stopwatch.GetTimestamp();
         popFinished = finished;
         CompositionTarget.Rendering += OnPopFrame;
     }
@@ -114,7 +115,7 @@ internal sealed partial class PanelWindow
     // including a tray click that reverses an in-flight close.
     private void OnPopFrame(object? sender, object args)
     {
-        long elapsed = (Environment.TickCount64 - popStarted) / options.PanelMotionTimeScale;
+        double elapsed = Stopwatch.GetElapsedTime(popStarted).TotalMilliseconds / options.PanelMotionTimeScale;
         var t = PanelMotion.Progress(popTarget, elapsed, popTarget.TransformMs);
         var fade = PanelMotion.Progress(popTarget, elapsed, popTarget.FadeMs);
         SetPose((float)PanelMotion.Lerp(fromScale, popTarget.Scale, t),

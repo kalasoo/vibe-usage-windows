@@ -22,6 +22,18 @@ public class PanelMotionTests
     }
 
     [Fact]
+    public void PopAdvancesBetweenFramesWithinTheSameMillisecond()
+    {
+        var open = PanelMotion.Open;
+        foreach (int duration in new[] { open.TransformMs, open.FadeMs })
+        {
+            double first = PanelMotion.Progress(open, 8.25, duration);
+            double next = PanelMotion.Progress(open, 8.75, duration);
+            Assert.True(next > first);
+        }
+    }
+
+    [Fact]
     public void TrayReopenOutlivesTheOldCloseCompletion()
     {
         var completions = new Queue<Action>();
