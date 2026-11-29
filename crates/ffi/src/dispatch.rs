@@ -72,9 +72,9 @@ commands! {
             query: serde_json::from_value(sample["query"].clone()).unwrap(),
             data: sample["data"].clone(),
         });
-    panel_opened(query: "query", filters: "filters" = serde_json::json!({"sources": [], "hostnames": []})) => |app| app.panel_opened(query, filters),
+    panel_opened(query: "query", filters: "filters" = serde_json::json!({"sources": [], "hostnames": []}), context: "context" = Value::Null) => |app| app.panel_opened_for_host(query, filters, context),
         |_fixture| ();
-    select_period(query: "query", filters: "filters") => |app| app.select_period(query, filters).await?,
+    select_period(query: "query", filters: "filters", known: "knownReadId" = Value::Null) => |app| app.select_period_for_host(query, filters, known).await?,
         |sample| sample;
     change_filters(query: "query", filters: "filters") => |app| app.change_filters(query, filters),
         |_fixture| ();

@@ -17,14 +17,16 @@ public readonly record struct UsageAmount(long Input, long Output, long Cached, 
 
 public sealed class UsageDisplaySnapshot
 {
-    public UsagePlotGrid Grid { get; }
-    public UsagePlotGrid ActivityGrid { get; }
+    public UsagePlotGrid Grid { get; private set; }
+    public UsagePlotGrid ActivityGrid { get; private set; }
     public UsageAmount Total { get; }
     public IReadOnlyList<UsageAmount> Series { get; }
     public long PeakTokens { get; }
     public double PeakCost { get; }
     public UsageRanking TokenComposition { get; }
     private readonly Dictionary<(Dimension, Metric), UsageRanking> rankings = [];
+    private readonly DateTimeOffset? nextBucket;
+    private readonly DateTimeOffset? firstRollingExpiry;
 
     public UsageDisplaySnapshot(IEnumerable<UsageBucket> buckets, UsageRange range, DateTimeOffset now, TimeZoneInfo zone,
         UsageFilters? filters = null, UsageNames? names = null)
@@ -37,8 +39,14 @@ public sealed class UsageDisplaySnapshot
         foreach (var b in buckets)
         {
             if (!filters.IncludesActivity(b)) continue;
+            if (b.BucketStart > now && (nextBucket == null || b.BucketStart < nextBucket)) nextBucket = b.BucketStart;
             var slot = grid.Index(b.BucketStart);
             if (slot < 0) continue;
+            if (slot == 0 && range.Period == Period.RollingDay && b.BucketStart.UtcTicks % TimeSpan.TicksPerHour != 0)
+            {
+                var expiry = b.BucketStart.AddHours(24);
+                if (firstRollingExpiry == null || expiry < firstRollingExpiry) firstRollingExpiry = expiry;
+            }
             firstActivity = Math.Min(firstActivity ?? slot, slot);
             var model = names?.ModelName(b.Model) ?? b.Model;
             if (filters.Models.Count > 0 && !filters.Models.Contains(model)) continue;
@@ -73,6 +81,22 @@ public sealed class UsageDisplaySnapshot
 
     public UsageRanking Ranking(Dimension dimension, Metric metric) =>
         rankings.GetValueOrDefault((dimension, metric), UsageRanking.Empty);
+
+    /// <summary>Move the chart's clock while the same buckets occupy the same slots.
+    /// A changed bucket boundary needs a fresh aggregation.</summary>
+    public UsageDisplaySnapshot? AtTime(DateTimeOffset now)
+    {
+        if (now == Grid.Now) return this;
+        if (now < Grid.Now || now >= nextBucket || now > firstRollingExpiry ||
+            UsageRange.LocalDate(now, Grid.Zone) != UsageRange.LocalDate(Grid.Now, Grid.Zone) ||
+            (Grid.Range.Hourly && now.UtcTicks / TimeSpan.TicksPerHour != Grid.Now.UtcTicks / TimeSpan.TicksPerHour))
+            return null;
+        var grid = new UsagePlotGrid(Grid.Range, now, Grid.Zone);
+        var copy = (UsageDisplaySnapshot)MemberwiseClone();
+        copy.Grid = grid.Tail(Grid.Slots.Count);
+        copy.ActivityGrid = ActivityGrid == Grid ? copy.Grid : grid.Tail(ActivityGrid.Slots.Count);
+        return copy;
+    }
 }
 
 // The caller increments AccountGeneration on relink, server change or reset. No credentials enter the display library.

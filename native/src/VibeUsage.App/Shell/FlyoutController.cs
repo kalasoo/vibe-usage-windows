@@ -38,8 +38,6 @@ namespace VibeUsage.App.Shell;
 /// </summary>
 internal sealed partial class FlyoutController : IDisposable
 {
-    private const double MarginDip = 12;
-
     private readonly PanelWindow panel;
     private readonly TrayIcon tray;
     private readonly LaunchOptions options;
@@ -458,7 +456,7 @@ internal sealed partial class FlyoutController : IDisposable
         uint dpi = Win32.DpiOfMonitor(monitor);
         double scale = dpi / 96.0;
         var work = ToBox(mi.rcWork);
-        double margin = Math.Round(MarginDip * scale);
+        var monitorBox = ToBox(mi.rcMonitor);
         // Placement is about the visible window: its client area gets the
         // panel's DIP size, and Windows' invisible resize margins (8 px left,
         // right and bottom on Windows 11) are added outside it.
@@ -468,8 +466,8 @@ internal sealed partial class FlyoutController : IDisposable
         double w = Math.Round(PanelWindow.WidthDip * scale) + f.VisibleExtraW;
         double desired = panel.MeasureDesiredHeightDip();
         if (desired < 100) desired = 600; // not laid out yet (warm-up)
-        double h = PanelPlacement.Height(desired, scale, f.VisibleExtraH, work.H, margin);
-        var p = PanelPlacement.Place(ToBox(mi.rcMonitor), work, icon, w, h, margin);
+        double h = PanelPlacement.Height(desired, scale, f.VisibleExtraH, work.H, PanelPlacement.EdgeOf(monitorBox, work, icon).Edge);
+        var p = PanelPlacement.Place(monitorBox, work, icon, w, h, scale);
         return (new RectInt32((int)Math.Round(p.X) - f.Left, (int)Math.Round(p.Y) - f.Top,
             (int)w + f.Left + f.Right, (int)h + f.Top + f.Bottom), p.Edge, dpi);
     }

@@ -39,6 +39,8 @@ C 签名见 [vibe_ffi.h](vibe_ffi.h)。Windows x64 加载 `vibe_ffi.dll`，macOS
 
 `panel_opened` 和 `select_period` 带 `query` 和生效的 `filters`（`sources`、`hostnames` 字符串数组）。旧宿主省略打开命令的筛选时使用空筛选。`select_period` 返回所选周期的用量。`change_filters` 只按当前周期更新活跃时长。`activity-updated` 携带同样的周期和筛选，以及包含 `series` 的服务端时长结果；`data: null` 表示读取失败。面板打开或切换条件时可直接收到缓存结果。同条件的在途请求由后端合并。
 
+外壳可在 `panel_opened` 传入本地 `context`。后台预取完成后，`shortcut-ready` 在进程内交付同一 `context` 和一份 `usage` 或 `activity` 快照。外壳按账号、时区和日期核对归属，提前准备显示数据。用量数据和时长快照的 `desktopReadId` 由后端按读取结果分配。选择周期时可传 `knownReadId`，用量版本相同就返回 `null`，新版本继续返回完整用量。省略该参数时成功结果始终包含用量。时长按周期、工具和终端独立交付。
+
 C# 外壳共用一个 `IBackend`。创建 `NativeBackend` 时传入界面线程的 `SynchronizationContext`，或在已有该上下文的界面线程创建。结果以 Task 返回，事件在同一队列上按顺序转交。窗口关闭时释放它的订阅，应用退出时释放后端。`NativeBackend.Dispose()` 遇到原生关闭错误时将结果保存在 `CloseError`，成功时该属性为 null。`shutdown` 表示子进程退出未能确认，重复释放可以安全返回。
 
 `WatchUpdatesAsync` 同时处理发现新版和撤回，`WatchQuotasAsync` 同时处理额度快照和刷新状态。两者先挂事件再读当前值；读回之前已交付了新事件，就丢弃旧快照。其他状态共用 `WatchAsync`，传入当前值读取方法和对应的事件选择器。

@@ -28,6 +28,8 @@ public readonly record struct Placement(double X, double Y, TaskbarEdge Edge, bo
 /// </summary>
 public static class PanelPlacement
 {
+    // MenuBarController.panelTopGap and panelEdgeInset, in logical points on the Mac.
+    private const double TaskbarGapDip = 6, EdgeInsetDip = 8;
     /// <summary>
     /// The taskbar is on the side where the work area is smaller than the
     /// monitor. An auto-hide taskbar leaves them equal; then the edge closest
@@ -55,9 +57,10 @@ public static class PanelPlacement
     }
 
     /// <summary>Top-left corner for a w×h panel (physical px).</summary>
-    public static Placement Place(Box monitor, Box work, Box? icon, double w, double h, double margin)
+    public static Placement Place(Box monitor, Box work, Box? icon, double w, double h, double scale)
     {
         var (edge, inferred) = EdgeOf(monitor, work, icon);
+        double gap = Math.Round(TaskbarGapDip * scale), inset = Math.Round(EdgeInsetDip * scale);
         double ax = icon?.Cx ?? work.Right;
         double ay = icon?.Cy ?? work.Bottom;
 
@@ -73,25 +76,25 @@ public static class PanelPlacement
         {
             case TaskbarEdge.Top:
                 x = ax - w / 2;
-                y = Math.Max(IconEdge(work.Y, b => b.Bottom), work.Y) + margin;
+                y = Math.Max(IconEdge(work.Y, b => b.Bottom), work.Y) + gap;
                 break;
             case TaskbarEdge.Left:
-                x = Math.Max(IconEdge(work.X, b => b.Right), work.X) + margin;
+                x = Math.Max(IconEdge(work.X, b => b.Right), work.X) + gap;
                 y = ay - h / 2;
                 break;
             case TaskbarEdge.Right:
-                x = Math.Min(IconEdge(work.Right, b => b.X), work.Right) - margin - w;
+                x = Math.Min(IconEdge(work.Right, b => b.X), work.Right) - gap - w;
                 y = ay - h / 2;
                 break;
             default:
                 x = ax - w / 2;
-                y = Math.Min(IconEdge(work.Bottom, b => b.Y), work.Bottom) - margin - h;
+                y = Math.Min(IconEdge(work.Bottom, b => b.Y), work.Bottom) - gap - h;
                 break;
         }
 
         return new Placement(
-            Clamp(x, work.X + margin, work.Right - margin - w),
-            Clamp(y, work.Y + margin, work.Bottom - margin - h),
+            Clamp(x, work.X + (edge == TaskbarEdge.Left ? gap : inset), work.Right - (edge == TaskbarEdge.Right ? gap : inset) - w),
+            Clamp(y, work.Y + (edge == TaskbarEdge.Top ? gap : inset), work.Bottom - (edge == TaskbarEdge.Bottom ? gap : inset) - h),
             edge,
             inferred);
     }
@@ -101,8 +104,12 @@ public static class PanelPlacement
     /// frame adds, at most the work area minus both margins (then the middle
     /// scrolls, header and footer stay).
     /// </summary>
-    public static double Height(double contentDip, double scale, double frameExtra, double workHeight, double margin) =>
-        Math.Max(0, Math.Min(Math.Ceiling(contentDip * scale) + frameExtra, workHeight - 2 * margin));
+    public static double Height(double contentDip, double scale, double frameExtra, double workHeight, TaskbarEdge edge)
+    {
+        double inset = Math.Round(EdgeInsetDip * scale);
+        double other = edge is TaskbarEdge.Top or TaskbarEdge.Bottom ? Math.Round(TaskbarGapDip * scale) : inset;
+        return Math.Max(0, Math.Min(Math.Ceiling(contentDip * scale) + frameExtra, workHeight - inset - other));
+    }
 
     private static double Clamp(double v, double lo, double hi) => hi < lo ? lo : Math.Min(Math.Max(v, lo), hi);
 }

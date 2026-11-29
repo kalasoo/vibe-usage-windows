@@ -143,7 +143,7 @@ internal sealed partial class PanelWindow : Window
         Win32.SetDwmInt(Hwnd, Win32.DWMWA_BORDER_COLOR, Theme.BorderColorRef);
 
         ApplyUsageScene();
-        model.Changed += Render;
+        model.PanelChanged += Render;
         Render();
     }
 

@@ -25,14 +25,36 @@ internal sealed partial class AppModel
     /// </summary>
     private sealed record UsageRead(UsageQuery Query, UsageRange Range, UsageReadKey Key);
 
+    private sealed class PeriodResult(UsageRead read, UsageData data)
+    {
+        public UsageRead Read { get; } = read;
+        public ulong? ReadId { get; } = data.DesktopReadId;
+        public UsageBucket[] Buckets { get; } = DisplayMapping.Buckets(data);
+        public UsageNames? Names { get; } = DisplayMapping.Names(data.Names);
+        private UsageDisplaySnapshot? unfiltered, filtered;
+        private UsageFilters? lastFilters;
+
+        public UsageDisplaySnapshot Figures(DateTimeOffset now, TimeZoneInfo zone, UsageFilters? filters = null)
+        {
+            if (filters == null || (filters.Sources.Count == 0 && filters.Models.Count == 0 && filters.Hostnames.Count == 0))
+                return unfiltered = unfiltered?.AtTime(now) ?? new(Buckets, Read.Range, now, zone, names: Names);
+            if (lastFilters == null || !lastFilters.SameActivityConditions(filters) || !lastFilters.Models.SetEquals(filters.Models))
+                filtered = null;
+            lastFilters = filters;
+            return filtered = filtered?.AtTime(now) ?? new(Buckets, Read.Range, now, zone, filters, Names);
+        }
+    }
+
     private readonly UsageFiguresKeeper keeper = new();
     private readonly HashSet<UsageReadKey> finishedReads = [];
-    private readonly Dictionary<ActivityReadKey, ActivityReport?> reports = [];
+    private readonly Dictionary<ActivityReadKey, (ulong? Id, ActivityReport? Report)> reports = [];
     private ActivityReadKey? requestedActivity;
     private ActivityReadKey? pendingActivity;
     private UsageRead? pendingRead;
     /// <summary>Each period's latest result under its own key: a period answered late never replaces the selected one's.</summary>
-    private readonly Dictionary<UsageReadKey, (UsageRead Read, UsageData Data)> results = [];
+    private readonly Dictionary<UsageReadKey, PeriodResult> results = [];
+    private long shortcutContext;
+    private UsageReadKey? shortcutScope;
     /// <summary>The result the cards drew last: what a faded card and the filter menu keep while the selection is read.</summary>
     private UsageReadKey? shownKey;
     private long accountGeneration;
@@ -43,7 +65,6 @@ internal sealed partial class AppModel
     private DateOnly? readDay;
     private bool waitingForStartupUsage;
     private (UsageReadKey Key, UsageAmount Total)? todayTray;
-    private (UsageRead Read, UsageData Data, long FromHour, UsageAmount Total)? trayCache;
 
     // The tray also accepts a days=1 startup snapshot, counted from local
     // midnight. Only a matching panel query may populate the panel's cache.
@@ -60,11 +81,7 @@ internal sealed partial class AppModel
         {
             if (results.TryGetValue(key, out var current))
             {
-                // With the panel hidden, 24H rolls by the hour and 7D/30D/90D by local day.
-                long fromHour = current.Read.Range.Bounds(Now, Zone).Start.ToUnixTimeSeconds() / 3600;
-                if (trayCache is not { } cache || cache.Read != current.Read || cache.Data != current.Data || cache.FromHour != fromHour)
-                    trayCache = (current.Read, current.Data, fromHour, UnfilteredTotal(current.Data, current.Read.Range));
-                total = trayCache.Value.Total;
+                total = current.Figures(Now, Zone).Total;
             }
             else if (todayTray is { } today && today.Key == key) total = today.Total;
         }
@@ -103,13 +120,13 @@ internal sealed partial class AppModel
     public bool UsageReadPending => pendingRead?.Key == KeyFor(Panel.Range, Now);
 
     /// <summary>The server's names for tools and models of the shown usage.</summary>
-    public UsageNames? UsageNames => DisplayMapping.Names(Shown?.Data.Names);
+    public UsageNames? UsageNames => Shown?.Names;
 
     /// <summary>The shown usage's buckets (the filter menu lists its terminals, tools and models).</summary>
-    public IReadOnlyList<UsageBucket> LoadedBuckets => Shown is { } l ? DisplayMapping.Buckets(l.Data) : [];
+    public IReadOnlyList<UsageBucket> LoadedBuckets => Shown?.Buckets ?? [];
 
     /// <summary>The selected period's result, else the one drawn before it (never another day's 今天 or 24H).</summary>
-    private (UsageRead Read, UsageData Data)? Shown
+    private PeriodResult? Shown
     {
         get
         {
@@ -132,12 +149,9 @@ internal sealed partial class AppModel
     {
         if (accountChecks > 0) return new(FiguresState.Loading, null);
         var key = KeyFor(Panel.Range, now);
-        LoadedUsage? loaded = results.TryGetValue(key, out var r) ? new(key, Snapshot(r.Data, r.Read.Range, now)) : null;
+        LoadedUsage? loaded = results.TryGetValue(key, out var r) ? new(key, r.Figures(now, Zone, Panel.EffectiveFilters(Enabled))) : null;
         return keeper.Resolve(key, loaded, pendingRead?.Key == key, finishedReads.Contains(key), now, Zone);
     }
-
-    private UsageDisplaySnapshot Snapshot(UsageData data, UsageRange range, DateTimeOffset now) =>
-        new(DisplayMapping.Buckets(data), range, now, Zone, Panel.EffectiveFilters(Enabled), DisplayMapping.Names(data.Names));
 
     /// <summary>Active time for the period of the last figures read (what a faded card still shows).</summary>
     public ActivityState ActivityForShown() => Activity(Shown?.Read.Range ?? Panel.Range);
@@ -153,7 +167,7 @@ internal sealed partial class AppModel
         if (ActivitySource != null) return ActivitySource(range, Panel.EffectiveFilters(Enabled));
         var key = ActivityKey(range);
         reports.TryGetValue(key, out var report);
-        return new(report, report == null && pendingActivity == key);
+        return new(report.Report, report.Report == null && pendingActivity == key);
     }
 
     private ActivityFilters RequestActivity(ActivityReadKey key)
@@ -170,17 +184,46 @@ internal sealed partial class AppModel
         Run(() => backend.ChangeFiltersAsync(SelectionQuery, filters), "change_filters");
     }
 
-    private void ReceiveActivity(ActivitySnapshot snapshot)
+    private bool ReceiveActivity(ActivitySnapshot snapshot, UsageRange range)
     {
-        if (snapshot.Query != SelectionQuery) return;
-        var key = ActivityKey(Panel.Range);
-        if (key != new ActivityReadKey(key.Usage, new UsageFilters(snapshot.Filters.Sources, null, snapshot.Filters.Hostnames))) return;
+        var key = new ActivityReadKey(KeyFor(range, Now), new UsageFilters(snapshot.Filters.Sources, null, snapshot.Filters.Hostnames));
+        if (pendingActivity == key) pendingActivity = null;
+        if (reports.TryGetValue(key, out var old) && snapshot.DesktopReadId is { } id && old.Id >= id) return false;
         var data = snapshot.Data;
-        reports[key] = data == null ? null : new ActivityReport(
+        reports[key] = (snapshot.DesktopReadId, data == null ? null : new ActivityReport(
             new ActivityTime(data.ActiveSeconds, data.WorkSeconds, data.Parallel),
             data.Series.Select(p => new ActivityPeriod(p.PeriodStart, p.ActiveSeconds, p.WorkSeconds)).ToArray(),
-            data.FirstBucketStart, Panel.Range.Bounds(Now, Zone).Start, Panel.Range.Hourly, Zone, data.Since);
-        if (pendingActivity == key) pendingActivity = null;
+            data.FirstBucketStart, range.Bounds(Now, Zone).Start, range.Hourly, Zone, data.Since));
+        return key == ActivityKey(Panel.Range);
+    }
+
+    // Unselected reads warm only their own cards. Mapping and grouping thousands of buckets
+    // here keeps them off the UI thread and out of the first selection of a prefetched period.
+    private async void ReceiveShortcut(ShortcutSnapshot shortcut)
+    {
+        bool InScope() => !disposed && shortcut.Context == shortcutContext && shortcutScope == KeyFor(UsageRange.Today, Now);
+        if (!InScope()) return;
+        var query = shortcut.Usage?.Query ?? shortcut.Activity?.Query;
+        var range = UsageRange.QuickPeriods.FirstOrDefault(p => UsageQueries.For(p, Now, Zone) == query);
+        if (range == null) return;
+        if (shortcut.Activity is { } activity)
+        {
+            if (ReceiveActivity(activity, range)) NotifyChanged(usageOnly: true);
+            return;
+        }
+        if (shortcut.Usage is not { } usage) return;
+        var now = Now;
+        var zone = Zone;
+        var read = new UsageRead(usage.Query, range, KeyFor(range, now));
+        var filters = Panel.EffectiveFilters(Enabled);
+        var prepared = await Task.Run(() =>
+        {
+            var result = new PeriodResult(read, usage.Data);
+            result.Figures(now, zone);
+            result.Figures(now, zone, filters);
+            return result;
+        });
+        if (InScope() && Accept(read, usage.Data, prepared) && range == Panel.Range) NotifyChanged(usageOnly: true);
     }
 
     // -- account ------------------------------------------------------------------------------
@@ -204,7 +247,6 @@ internal sealed partial class AppModel
             results.Clear();
             reports.Clear();
             requestedActivity = pendingActivity = null;
-            trayCache = null;
             todayTray = null;
             shownKey = null;
             pendingRead = null;
@@ -246,17 +288,19 @@ internal sealed partial class AppModel
         || query is UsageQuery.From from && DateTimeOffset.TryParse(from.FromIso, out var start)
             && start <= UsageRange.Today.Bounds(Now, Zone).Start;
 
-    private void Accept(UsageRead read, UsageData data)
+    private bool Accept(UsageRead read, UsageData data, PeriodResult? prepared = null)
     {
-        if (read.Key.AccountGeneration != accountGeneration) return;
+        if (read.Key.AccountGeneration != accountGeneration || read.Key.TimeZoneId != Zone.Id) return false;
         var today = Today();
-        if (read.Key.LocalDay is { } day && day != today) return;
+        if (read.Key.LocalDay is { } day && day != today) return false;
+        if (data.DesktopReadId is { } id && results.TryGetValue(read.Key, out var existing) && existing.ReadId >= id) return false;
         waitingForStartupUsage = false;
         foreach (var old in results.Keys.Where(k => k.LocalDay is { } d && d != today).ToArray()) results.Remove(old);
-        results[read.Key] = (read, data);
+        results[read.Key] = prepared ?? new PeriodResult(read, data);
         finishedReads.Add(read.Key);
         if (read.Key == KeyFor(Panel.Range, Now)) shownKey = read.Key;
         if (pendingRead?.Key == read.Key) pendingRead = null;
+        return true;
     }
 
     /// <summary>A read ended without figures (its error event, or the command failed). Earlier figures of the period stay.</summary>
@@ -298,10 +342,12 @@ internal sealed partial class AppModel
         if (waits) pendingRead = read;
         var activityKey = ActivityKey(read.Range);
         var filters = RequestActivity(activityKey);
-        Changed?.Invoke();
+        NotifyChanged();
         try
         {
-            await backend.PanelOpenedAsync(read.Query, filters);
+            var scope = KeyFor(UsageRange.Today, Now);
+            if (shortcutScope != scope) { shortcutScope = scope; shortcutContext++; }
+            await backend.PanelOpenedAsync(read.Query, filters, shortcutContext);
         }
         catch (Exception ex)
         {
@@ -348,19 +394,21 @@ internal sealed partial class AppModel
         ReadUsage(read);
     }
 
-    private async void ReadUsage(UsageRead read)
+    private async void ReadUsage(UsageRead read, bool selectionChanged = false)
     {
         var key = ActivityKey(read.Range);
         var filters = RequestActivity(key);
+        if (selectionChanged) NotifyChanged(usageOnly: true);
         try
         {
-            var data = await backend.SelectPeriodAsync(read.Query, filters);
-            Set(() => Accept(read, data));
+            results.TryGetValue(read.Key, out var current);
+            var data = await backend.SelectPeriodAsync(read.Query, filters, current?.ReadId);
+            if (!disposed && data != null && Accept(read, data)) NotifyChanged(usageOnly: true);
         }
         catch (Exception ex)
         {
             ShellLog.Write($"select_period failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
-            Set(() => Fail(read));
+            Set(() => Fail(read), usageOnly: true);
         }
     }
 
@@ -376,8 +424,7 @@ internal sealed partial class AppModel
         // A result of this period already here shows at once (Mac paints the cached answer with the selection) while it is read again.
         if (results.ContainsKey(read.Key)) shownKey = read.Key;
         else pendingRead = read;
-        ReadUsage(read);
-        Changed?.Invoke();
+        ReadUsage(read, selectionChanged: true);
     }
 
     public void SetFilters(UsageFilters filters)
@@ -385,7 +432,7 @@ internal sealed partial class AppModel
         Panel.Filters = filters;
         UpdateActivityFilters();
         ShellLog.Write($"usage filters terminal={filters.Hostnames.Count} tool={filters.Sources.Count} model={filters.Models.Count}");
-        Changed?.Invoke();
+        NotifyChanged(usageOnly: true);
     }
 
     public void SetHero(Hero hero)
@@ -393,14 +440,14 @@ internal sealed partial class AppModel
         if (Panel.Hero == hero) return;
         Panel.Hero = hero;
         ShellLog.Write($"usage hero {hero}");
-        Changed?.Invoke();
+        NotifyChanged(usageOnly: true);
     }
 
     public void ToggleHeroUnit()
     {
         Panel.ToggleHeroUnit();
         ShellLog.Write($"usage unit cny={Panel.UsesCny} chineseTokens={Panel.UsesChineseTokens}");
-        Changed?.Invoke();
+        NotifyChanged(usageOnly: true);
     }
 
     public void SetMetric(Dimension card, Metric metric)
@@ -408,6 +455,6 @@ internal sealed partial class AppModel
         if (Panel[card] == metric) return;
         Panel[card] = metric;
         ShellLog.Write($"details {card} by {metric}");
-        Changed?.Invoke();
+        NotifyChanged(usageOnly: true);
     }
 }

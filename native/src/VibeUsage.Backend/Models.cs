@@ -82,13 +82,14 @@ public sealed record UsageFamily(string Key, string Label, string Provider);
 public sealed record UsageNames(Dictionary<string,string> Sources, Dictionary<string,string> Models,
     Dictionary<string,string> ModelFamilies, UsageFamily[] Families);
 public sealed record UsageData(UsageBucket[] Buckets, bool HasAnyData, UsageSession[]? Sessions = null,
-    UsageNames? Names = null);
+    UsageNames? Names = null, ulong? DesktopReadId = null);
 public sealed record UsageSnapshot(UsageQuery Query, UsageData Data);
 public sealed record ActivityFilters(string[] Sources, string[] Hostnames);
 public sealed record ActivitySample(DateTimeOffset PeriodStart, long ActiveSeconds, long WorkSeconds);
 public sealed record ActivityData(long ActiveSeconds, long WorkSeconds, ActivitySample[] Series,
     double? Parallel = null, DateTimeOffset? FirstBucketStart = null, DateTimeOffset? Since = null);
-public sealed record ActivitySnapshot(UsageQuery Query, ActivityFilters Filters, ActivityData? Data);
+public sealed record ActivitySnapshot(UsageQuery Query, ActivityFilters Filters, ActivityData? Data, ulong? DesktopReadId = null);
+public sealed record ShortcutSnapshot(long Context, UsageSnapshot? Usage = null, ActivitySnapshot? Activity = null);
 public sealed record UsageError(UsageQuery Query, string Error);
 
 public sealed record QuotaProduct(Provider Provider, string DisplayName, string Availability, bool IsDetected);

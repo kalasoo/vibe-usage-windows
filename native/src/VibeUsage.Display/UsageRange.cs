@@ -109,6 +109,8 @@ public sealed class UsagePlotGrid
     internal UsagePlotGrid ForUsage(int? first) => first == null ? new(this, Slots.Count)
         : Range.Period == Period.Today && first > 0 ? new(this, first.Value) : this;
 
+    internal UsagePlotGrid Tail(int count) => count == Slots.Count ? this : new(this, Slots.Count - count);
+
     private static DateTimeOffset FloorHour(DateTimeOffset instant)
     {
         long ticks = instant.UtcTicks;

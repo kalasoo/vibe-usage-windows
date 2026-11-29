@@ -160,7 +160,7 @@ if ($inOverflow) {
         Pump 2000
         $l = New-LogLines
         $pr = Get-PanelRect
-        $m = [Math]::Round(12 * (Get-Dpi $l) / 96)
+        $m = [Math]::Round(6 * (Get-Dpi $l) / 96)
         $gap = if ($pr) { $work.Bottom - ($pr[1] + $pr[3]) } else { -1 }
         $pass = (Any $l 'show source=TrayMouse.*overflow=True') -and -not (Any $l 'hide reason=') -and [Math]::Abs($gap - $m) -le 1
         Add-Result "O1 「^」里点图标：面板贴任务栏弹出（离任务栏 $gap / 应为 $m 像素），不一闪就没" $pass $l
@@ -212,12 +212,13 @@ $l = New-LogLines
 Check 'A 点托盘图标：面板弹出' $l 'show source=TrayMouse'
 $dpi = Get-Dpi $l
 $s = $dpi / 96
-$m = [Math]::Round(12 * $s)
+$taskbarGap = [Math]::Round(6 * $s)
+$edgeInset = [Math]::Round(8 * $s)
 $pr = Get-PanelRect
 if ($pr) {
     $bottomGap = $work.Bottom - ($pr[1] + $pr[3]); $rightGap = $work.Right - ($pr[0] + $pr[2])
-    Add-Result "A' 面板离任务栏 $bottomGap、离屏幕右边 $rightGap 像素（应各为 12 DIP = $m）" ([Math]::Abs($bottomGap - $m) -le 1 -and [Math]::Abs($rightGap - $m) -le 1)
-}
+    Add-Result "A' 面板离任务栏 $bottomGap、离屏幕右边 $rightGap 像素（应为 6 / 8 DIP = $taskbarGap / $edgeInset 物理像素）" ([Math]::Abs($bottomGap - $taskbarGap) -le 1 -and [Math]::Abs($rightGap - $edgeInset) -le 1)
+} else { Add-Result "A' 未取得面板可见边框" $false }
 Add-Result 'H 鼠标打开不抢前台（输入法中/英不受影响）' (Any $l 'show source=TrayMouse.*isForeground=False')
 Check-OpenFocus '5-click-open' $false
 

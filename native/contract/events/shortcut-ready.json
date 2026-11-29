@@ -1,0 +1,11 @@
+{
+  "kind": "event",
+  "name": "shortcut-ready",
+  "payload": {
+    "context": 1,
+    "usage": {
+      "query": {"kind": "days", "days": 30},
+      "data": {"buckets": [], "hasAnyData": false, "desktopReadId": 7}
+    }
+  }
+}

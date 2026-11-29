@@ -116,6 +116,7 @@ public class ContractTests
                 BackendEvent.DeviceLink item => Wire.Element(item.Value),
                 BackendEvent.SyncChanged item => Wire.Element(item.Value),
                 BackendEvent.UsageChanged item => Wire.Element(item.Value),
+                BackendEvent.ShortcutReady item => Wire.Element(item.Value),
                 BackendEvent.UsageFailed item => Wire.Element(item.Value),
                 BackendEvent.ActivityChanged item => Wire.Element(item.Value),
                 BackendEvent.SettingsChanged item => Wire.Element(item.Value),
