@@ -76,6 +76,7 @@ internal sealed partial class PanelWindow
         b.HorizontalAlignment = HorizontalAlignment.Right;
         if (quota.IsRefreshing) AutomationProperties.SetItemStatus(b, "正在读取");
         b.IsEnabled = !model.QuotasBusy;
+        if (!b.IsEnabled) b.Opacity = 0.5;
         return b;
     }
 

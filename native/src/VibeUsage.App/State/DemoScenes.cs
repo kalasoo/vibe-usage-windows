@@ -246,7 +246,7 @@ public static class DemoScenes
         new("claude-pro-single", "只开 Claude Pro 一家") { Subscriptions = ["claudeCode"], Quotas = DemoQuotas.ClaudePro },
 
         // A read in flight elsewhere: keep this detail's icon still and hold both actions.
-        new("win-refresh-other", "Codex 在读、看的是 Grok：刷新额度转圈不可点") { Selected = Provider.Grok, Refreshing = ["codex"] },
+        new("win-refresh-other", "Codex 在读、看的是 Grok：刷新箭头静止、半透明且不可点") { Selected = Provider.Grok, Refreshing = ["codex"] },
         new("win-retry-busy", "Codex 在读、Cursor 读取失败：重试不可点") { Selected = Provider.Cursor, Refreshing = ["codex"], Quotas = DemoQuotas.CursorReadFailed },
         // Sign-in start, waiting for the proxy: refreshing without providers.
         new("win-starting", "开机等代理：每家都写正在读取，刷新不可点") { StartupWait = true, Quotas = DemoQuotas.NeverRead },

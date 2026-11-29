@@ -146,16 +146,6 @@ public class DemoSceneTests
         Assert.All(display.Buttons, b => Assert.Equal("正在读取…", b.ButtonStatus));
     }
 
-    [Fact]
-    public async Task AReadElsewhereLeavesThisDetailIdleButHoldsNewRequests()
-    {
-        var (backend, display) = await Load("win-refresh-other");
-        using var _ = backend;
-        Assert.Equal(D.Provider.Grok, display.Detail!.Provider);
-        Assert.False(display.IsRefreshing);
-        Assert.True(QuotaRefresh.Busy(await backend.GetCachedRateLimitsAsync()));
-    }
-
     private sealed class Inline : SynchronizationContext
     {
         public override void Post(SendOrPostCallback callback, object? state) => callback(state);
@@ -178,17 +168,22 @@ public class DemoSceneTests
         model.Select(detail ? D.Provider.Codex : null);
         QuotaPanelDisplay Display() => model.QuotaDisplay(DemoUsage.FixedNow(TimeZoneInfo.Local));
         model.RefreshQuotas(Display().Detail?.Provider);
+        Assert.True(model.QuotasBusy);
+        foreach (var provider in model.Enabled)
+        {
+            model.Select(provider);
+            Assert.Equal(!detail || provider == D.Provider.Codex, Display().IsRefreshing);
+        }
+        model.Select(null);
         Assert.True(Display().IsRefreshing);
         var active = await backend.GetCachedRateLimitsAsync();
         Assert.Equal(detail ? B.Provider.Codex : (B.Provider?)null, active.Scope);
         Assert.Equal(detail ? [B.Provider.Codex] : model.Settings!.SelectedQuotaProductIds, active.Providers);
-        model.Select(D.Provider.Grok);
-        Assert.Equal(!detail, Display().IsRefreshing);
-        Assert.True(model.QuotasBusy);
         var finished = await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(active.Scope, finished.Scope);
         Assert.Equal(active.Providers, finished.Providers);
         Assert.False(model.QuotasBusy);
+        Assert.False(Display().IsRefreshing);
     }
 
     [Fact]

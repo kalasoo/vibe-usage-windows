@@ -37,6 +37,24 @@ function Shot([string]$Name) {
     $n = Read-Numbers $rectFile
     if ($n) { Save-Window $n[0] @([int]$n[1], [int]$n[2], [int]$n[3], [int]$n[4]) (Join-Path $shots "$Name.png") | Out-Null }
 }
+function RefreshIconPixels($Button, [string]$Name) {
+    $rect = Read-Numbers $rectFile
+    if (-not $Button -or -not $rect) { return }
+    $path = Join-Path $shots "$Name.png"
+    if (-not (Save-Window $rect[0] $rect[1..4] $path)) { return }
+    $bmp = [System.Drawing.Bitmap]::new($path)
+    try {
+        $left = $Button.X - $rect[1]
+        $top = $Button.Y - $rect[2]
+        for ($y = 0; $y -lt $Button.H; $y++) {
+            # The card has a vertical gradient. The icon's left margin gives the background on this row.
+            $bg = $bmp.GetPixel($left, $top + $y).R
+            for ($x = 0; $x -lt $Button.W; $x++) {
+                [int]$bmp.GetPixel($left + $x, $top + $y).R - $bg
+            }
+        }
+    } finally { $bmp.Dispose() }
+}
 function Drag([int[]]$From, [int[]]$To) {
     Move-Cursor $From[0] $From[1]
     Pump 200
@@ -62,8 +80,11 @@ function Start-Scene([string]$Scene) {
 }
 
 # --- 131a: four subscriptions --------------------------------------------------------------
+Move-Cursor 0 0
 $proc = Start-Scene '131a'
 $ui = Elements $proc.Id
+$idleRefresh = Find $ui '^刷新额度$'
+$idlePixels = @(RefreshIconPixels $idleRefresh 'refresh-idle')
 $ui | ForEach-Object { Write-Host ("  {0,-10} {1}  ({2},{3} {4}x{5}) enabled={6} focusable={7}" -f $_.Type, $_.Name, $_.X, $_.Y, $_.W, $_.H, $_.Enabled, $_.Focusable) }
 $names = @('^Claude Max · 偏快$', '^Codex Plus · 快用完$', '^Cursor Pro · 正常$', '^Grok · 正常$', '^刷新额度$', '^打开订阅配额设置$', '^概览$',
     '^Codex 超额 17%$', '^Claude 超额 8%$', '^Cursor 进度正常$', '^Grok 余量 17%$')
@@ -169,16 +190,31 @@ if ($overview) {
 }
 
 # --- A read in flight elsewhere --------------------------------------------------------------
+Move-Cursor 0 0
 $proc = Start-Scene 'win-refresh-other'
 $ui = Elements $proc.Id
 $refresh = Find $ui '^刷新额度$'
+$busyPixels = @(RefreshIconPixels $refresh 'refresh-other')
+# The disabled image must have the same two arrows at half contrast, including their heads.
+$halfArrow = $false
+if ($idleRefresh.Enabled -and $idleRefresh.W -eq $refresh.W -and $idlePixels.Count -eq $busyPixels.Count) {
+    $ink = 0
+    $difference = 0
+    for ($i = 0; $i -lt $idlePixels.Count; $i++) {
+        $ink += [Math]::Abs($idlePixels[$i])
+        $difference += [Math]::Abs($busyPixels[$i] - 0.5 * $idlePixels[$i])
+    }
+    # Reject an empty reference and allow for rasterization rounding.
+    $halfArrow = $ink -gt 255 -and $difference -le 0.1 * $ink
+    Write-Host "Q13 refresh icon: reference contrast sum=$ink, difference from half contrast=$difference"
+}
 if ($refresh) {
     $f = Center $refresh
     Click $f[0] $f[1]
     Pump 800
 }
 $l = New-LogLines
-Add-Result 'Q13 Codex 在读、看的是 Grok：刷新图标静止且不可点' ([bool]$refresh -and -not $refresh.Status -and -not $refresh.Enabled -and -not (Any $l 'quota refresh requested')) $l
+Add-Result 'Q13 Codex 在读、看的是 Grok：刷新箭头静止、半透明且不可点' ($halfArrow -and -not $refresh.Enabled -and -not (Any $l 'quota refresh requested')) $l
 $proc = Start-Scene 'win-retry-busy'
 $ui = Elements $proc.Id
 $retry = Find $ui '^重试$'
