@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Drawing;
 using System.Numerics;
 using VibeUsage.App.Shell;
 using Xunit;
@@ -24,6 +25,30 @@ public class PanelWindowRegionTests
         var card = new Box(15, 174, 780, 825);
         var pivot = PanelMotion.Pivot(TaskbarEdge.Bottom, true, 520, 550);
         Assert.Equal(new PanelRegion(55, 223, 804, 1014, 40), PanelRegion.ForPose(card, pivot, 1.5, .9375));
+    }
+
+    [Theory]
+    [InlineData(1, 1382, 538, 1032, 478, 548)]
+    [InlineData(1.5, 1113, 807, 1008, 174, 825)]
+    public void VisibleShadowStopsAtTheClientEdgeThroughoutThePop(
+        double dpi, int windowX, int width, int height, int cardTop, int cardHeight)
+    {
+        // Move the runner layout to a monitor with a nonzero screen origin.
+        var window = new Win32.RECT { Left = windowX, Top = -200, Right = windowX + width, Bottom = -200 + height };
+        var origin = new Win32.POINT(window.Left + 3, window.Top + 3);
+        var client = new Win32.RECT { Right = width - 6, Bottom = height - 6 };
+        var card = new Box(10 * dpi, cardTop, 520 * dpi, cardHeight);
+        var pivot = PanelMotion.Pivot(TaskbarEdge.Bottom, true, 520, (float)(cardHeight / dpi));
+        foreach (double scale in new[] { .9, .94, 1 })
+        {
+            var outline = PanelRegion.ForPose(card, pivot, dpi, scale);
+            var clipped = outline.WithinClient(window, origin, client);
+            var visible = clipped.ClientClip ?? Rectangle.FromLTRB(clipped.Left, clipped.Top, clipped.Right, clipped.Bottom);
+            Assert.Equal(height - 3, visible.Bottom);
+            Assert.Equal(outline.Top, visible.Top);
+            Assert.Equal(outline.Left, visible.Left);
+            Assert.True(visible.Contains((int)card.Cx, height - 4));
+        }
     }
 
     [Theory]

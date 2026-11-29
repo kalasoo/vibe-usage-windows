@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
@@ -9,6 +10,15 @@ namespace VibeUsage.App.Shell;
 internal readonly record struct PanelRegion(int Left, int Top, int Right, int Bottom, int Diameter)
 {
     public const float CornerRadius = 8, ShadowBlur = 6, ShadowOffsetY = 2;
+
+    public Rectangle? ClientClip { get; private init; }
+
+    public PanelRegion WithinClient(Win32.RECT window, Win32.POINT origin, Win32.RECT client)
+    {
+        var bounds = Rectangle.FromLTRB(Left, Top, Right, Bottom);
+        var drawable = new Rectangle(origin.X - window.Left, origin.Y - window.Top, client.Width, client.Height);
+        return this with { ClientClip = drawable.Contains(bounds) ? null : Rectangle.Intersect(drawable, bounds) };
+    }
 
     public static PanelRegion ForPose(Box card, Vector3 pivot, double dpiScale, double scale)
     {
@@ -31,17 +41,37 @@ internal sealed class PanelWindowRegion
 
     public void Place(IntPtr hwnd, PanelRegion shape)
     {
+        var origin = new Win32.POINT();
+        if (!Win32.GetWindowRect(hwnd, out var window) || !Win32.ClientToScreen(hwnd, ref origin) ||
+            !Win32.GetClientRect(hwnd, out var client))
+        {
+            FinishUpdate(shape, "read panel client bounds", ShellLog.Write);
+            return;
+        }
+        shape = shape.WithinClient(window, origin, client);
         if (Applied == shape) return;
         var region = CreateRoundRectRgn(shape.Left, shape.Top, shape.Right, shape.Bottom, shape.Diameter, shape.Diameter);
-        string? error = null;
-        if (region == IntPtr.Zero) error = nameof(CreateRoundRectRgn);
-        else if (SetWindowRgn(hwnd, region, true) == 0)
+        if (region == IntPtr.Zero)
         {
-            // USER owns the handle only on success.
-            Win32.DeleteObject(region);
-            error = nameof(SetWindowRgn);
+            FinishUpdate(shape, nameof(CreateRoundRectRgn), ShellLog.Write);
+            return;
         }
+        // Keep the original arcs. Only the intersection with the WinUI client
+        // can contain shadow; including the non-client strip exposes a bright rim.
+        string? error = shape.ClientClip is Rectangle clip ? IntersectRegion(region, clip) : null;
+        if (error == null && SetWindowRgn(hwnd, region, true) == 0) error = nameof(SetWindowRgn);
+        if (error != null) Win32.DeleteObject(region); // USER owns the handle only on success.
         FinishUpdate(shape, error, ShellLog.Write);
+    }
+
+    private static string? IntersectRegion(IntPtr region, Rectangle clip)
+    {
+        var mask = CreateRectRgn(clip.Left, clip.Top, clip.Right, clip.Bottom);
+        if (mask == IntPtr.Zero) return nameof(CreateRectRgn);
+        const int RGN_AND = 1;
+        int result = CombineRgn(region, region, mask, RGN_AND);
+        Win32.DeleteObject(mask);
+        return result == 0 ? nameof(CombineRgn) : null;
     }
 
     internal void FinishUpdate(PanelRegion shape, string? error, Action<string> log)
@@ -58,6 +88,10 @@ internal sealed class PanelWindowRegion
 
     [DllImport("gdi32.dll")]
     private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")]
+    private static extern int CombineRgn(IntPtr destination, IntPtr first, IntPtr second, int mode);
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
 }

@@ -53,6 +53,15 @@ try {
                 Add-Result "动画 $step 最后回到托盘面板原位" $atReference @("visible=$last expected=$reference HWND=$hostRect")
             }
             if ($step -eq 'open') {
+                $c = [VuNative]::ClientRectOnScreen($PanelHandle)
+                if (-not $c) { throw 'Cannot read the panel client bounds' }
+                $client = [System.Drawing.Rectangle]::FromLTRB($c[0], $c[1], $c[2], $c[3])
+                $rgn = [VuNative+RECT]::new()
+                $hasRegion = [VuNative]::GetWindowRgnBox($PanelHandle, [ref]$rgn) -gt 1
+                $outline = [System.Drawing.Rectangle]::FromLTRB($wr[0] + $rgn.Left, $wr[1] + $rgn.Top, $wr[0] + $rgn.Right, $wr[1] + $rgn.Bottom)
+                Add-Result '打开终态的窗口区域包含卡片且完全位于客户区内' (
+                    $hasRegion -and $outline.Contains($reference) -and $client.Contains($outline)
+                ) @("HWND=$hostRect client=$client region=$outline card=$reference")
                 Add-Result '卡片左侧仍有面板自己的柔和阴影' ($capture.HasSettledShadow())
                 Add-Result '可见终态距任务栏 6 DIP、距右边 8 DIP' (
                     [Math]::Abs($workArea.Bottom - $last.Bottom - [Math]::Round(6 * $Scale)) -le 2 -and

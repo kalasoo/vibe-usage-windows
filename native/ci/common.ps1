@@ -19,6 +19,8 @@ public static class VuNative {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
     [DllImport("user32.dll")] public static extern int GetWindowRgnBox(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -48,6 +50,11 @@ public static class VuNative {
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
     public static extern IntPtr SendMessageTimeoutString(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
     public static int[] Rect(IntPtr h) { RECT r; return GetWindowRect(h, out r) ? new[] { r.Left, r.Top, r.Right, r.Bottom } : null; }
+    public static int[] ClientRectOnScreen(IntPtr h) {
+        var origin = new POINT();
+        if (!GetClientRect(h, out var r) || !ClientToScreen(h, ref origin)) return null;
+        return new[] { origin.X, origin.Y, origin.X + r.Right, origin.Y + r.Bottom };
+    }
     public static long[] VisibleWindows(uint processId) {
         var windows = new List<long>();
         EnumWindows((h, _) => {
