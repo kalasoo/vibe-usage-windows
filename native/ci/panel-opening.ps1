@@ -1,6 +1,6 @@
 # Part of tray-smoke.ps1. Sample the desktop through the real mouse-up that
 # opens the panel. PrintWindow can render on demand and miss the flash.
-param([int[]]$Rect, [double]$Scale, [int]$IconX, [int]$IconY, [string]$Prefix, [switch]$Animated)
+param([int[]]$Rect, [IntPtr]$PanelHandle, [double]$Scale, [int]$IconX, [int]$IconY, [string]$Prefix, [switch]$Animated)
 
 # A solid blue window behind the expected panel distinguishes "still hidden"
 # from a dark panel or a white flash, independently of the runner's wallpaper.
@@ -21,9 +21,19 @@ function Measure-Frame {
     return [PanelFrameSampler]::OpeningProbe($frame, $Scale)
 }
 
+function Wait-OpeningBaseline {
+    # A tray press may reach the app late. Wait for both the actual HWND hide
+    # and its presentation before timing the next open from mouse-up.
+    $wait = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (-not [VuNative]::IsWindowVisible($PanelHandle) -and (Measure-Frame).Hidden) { return $true }
+        Pump 15
+    } while ($wait.ElapsedMilliseconds -lt 5000)
+    return $false
+}
+
 $animations = Get-ClientAnimations
 $settled = $null
-$sinceClose = $null
 $sampledFade = $false
 try {
     Set-ClientAnimations ([int]$Animated.IsPresent)
@@ -32,12 +42,12 @@ try {
     for ($open = 1; $open -le 6; $open++) {
         $rapid = $open -gt 3
         Move-Cursor $IconX $IconY
-        $probe = Measure-Frame
-        while (-not $probe.Hidden -and $sinceClose -and $sinceClose.ElapsedMilliseconds -lt 1000) {
-            $probe = Measure-Frame
+        $ready = Wait-OpeningBaseline
+        Add-Result "F$open 点击前面板已隐藏，采样区可见蓝色底板" $ready
+        if (-not $ready) {
+            Save-Screen "$Prefix-$open-before-open-timeout.png"
+            break
         }
-        Add-Result "F$open 点击前采样区可见蓝色底板" $probe.Hidden
-        if (-not $probe.Hidden) { break }
 
         [VuNative]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
         Pump 60
@@ -67,7 +77,6 @@ try {
                 [VuNative]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
                 Pump 60
                 [VuNative]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
-                $sinceClose = [System.Diagnostics.Stopwatch]::StartNew()
             }
             $png = [System.Drawing.Imaging.ImageFormat]::Png
             if ($first) { $first.Save("$Prefix-$open-first.png", $png) }
@@ -99,10 +108,10 @@ try {
         if (-not $rapid) {
             Pump ([Math]::Max(0, 1000 - $clock.ElapsedMilliseconds))
             Click $IconX $IconY
-            $sinceClose = [System.Diagnostics.Stopwatch]::StartNew()
             if ($open -lt 3) { Pump 1000 }
         }
     }
+    $lastCloseReady = $open -eq 7 -and (Wait-OpeningBaseline)
 } finally {
     if ($settled) { $settled.Dispose() }
     $graphics.Dispose()

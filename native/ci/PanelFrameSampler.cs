@@ -18,6 +18,7 @@ public sealed class PanelFrameSampler : IDisposable
     readonly Rectangle host;
     readonly int[] desktop, pixels;
     public string EdgeLine { get; private set; }
+    public int HardTopY { get; private set; } = -1;
     public readonly List<Rectangle> Bounds = new List<Rectangle>();
     public readonly List<double> Alphas = new List<double>();
     public long FirstVisibleMs = -1;
@@ -74,6 +75,15 @@ public sealed class PanelFrameSampler : IDisposable
         if (probe.Flash && flash == null) flash = (Bitmap)frame.Clone();
         double alpha = probe.Alpha;
         var bounds = probe.Bounds;
+        // On every detail frame the solid card has a soft top edge. If the
+        // HWND clips an older, taller frame, its dark fill meets desktop blue
+        // directly and the shadow pixel above the visible edge disappears.
+        if (HardTopY < 0 && alpha >= .98 && bounds.Top > 0)
+        {
+            int pos = (bounds.Top - 1) * area.Width + bounds.Left + bounds.Width / 2;
+            int shade = (desktop[pos] & 255) - (pixels[pos] & 255);
+            if (shade < 3 || shade > 90) HardTopY = bounds.Top + area.Top;
+        }
         if (!bounds.IsEmpty) bounds.Offset(area.Location);
         Bounds.Add(bounds);
         Alphas.Add(alpha);
@@ -118,8 +128,7 @@ public sealed class PanelFrameSampler : IDisposable
         return readable != null && Probe(readable.GetPixel).HasInk(Probe(frame.GetPixel), topDip, bottomDip);
     }
 
-    // The receiver must see through the shadow, but the desktop image must
-    // still contain it. Sample the middle of the card's straight left edge.
+    // Sample the visible shadow just inside the shaped window's left edge.
     public bool HasSettledShadow()
     {
         var card = Bounds[Bounds.Count - 1];

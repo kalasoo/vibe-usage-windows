@@ -377,9 +377,7 @@ internal static class Win32
         SetWindowLongPtr(hwnd, GWL_STYLE, (IntPtr)(style & ~(WS_CAPTION | WS_THICKFRAME)));
         long extended = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
         extended &= ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
-        // Tray mouse opens keep the previous foreground. The layered bitmap
-        // selects the card for input; WS_EX_TRANSPARENT would skip it too.
-        SetWindowLongPtr(hwnd, GWL_EXSTYLE, (IntPtr)(extended | WS_EX_NOACTIVATE | PanelInputMask.LayeredStyle));
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, (IntPtr)(extended | WS_EX_NOACTIVATE));
         SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x37); // FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE
         SetDwmInt(hwnd, DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED);
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))

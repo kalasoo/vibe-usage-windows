@@ -58,7 +58,7 @@ internal sealed partial class PanelWindow : Window
         {
             RequestedTheme = ElementTheme.Dark,
             Background = new SolidColorBrush(Theme.Panel),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(PanelRegion.CornerRadius),
             Language = "zh-CN",
         };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -127,7 +127,7 @@ internal sealed partial class PanelWindow : Window
         };
         SystemBackdrop = new WinUIEx.TransparentTintBackdrop();
         Win32.ConfigurePanelHost(Hwnd);
-        Closed += (_, _) => { StopPop(); inputMask.Dispose(); };
+        Closed += (_, _) => StopPop();
 
         ApplyUsageScene();
         model.PanelChanged += Render;

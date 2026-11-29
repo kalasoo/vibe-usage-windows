@@ -80,6 +80,11 @@ try {
                 $drift = @($capture.Bounds | Where-Object { $_.IsEmpty -or [Math]::Abs($_.Bottom - $reference.Bottom) -gt 2 })
                 Add-Result "详情 $step 经过多个中间高度，每帧底边固定" ($intermediate.Count -ge 2 -and $drift.Count -eq 0) @(
                     "intermediate top=$($intermediate -join ',') drift frames=$($drift.Count) reference bottom=$($reference.Bottom)")
+                Add-Result "详情 $step 每帧顶边保留柔和阴影" ($capture.HardTopY -eq -1) @("first hard edge y=$($capture.HardTopY)")
+                $detailY = [int](($expandedTop + $reference.Top) / 2)
+                $target = [VuNative]::RootAt(($reference.X + [int]($reference.Width / 2)), $detailY)
+                $expected = if ($step -eq 'expand') { $PanelHandle } else { $back.Handle }
+                Add-Result "详情 $step 原上方空白的命中窗口随卡片变化" ($target -eq $expected) @("y=$detailY root=$target expected=$expected")
             }
             if ($step -eq 'reverse') {
                 $faded = @($capture.Alphas | Where-Object { $_ -lt .97 })
@@ -108,12 +113,13 @@ try {
             }
         } finally { $capture.Dispose() }
     }
-    # A different process must receive the first click in the shadow gutter.
-    # A dismissal alone could be the old XAML stage swallowing that click.
+    # Probe the clear strip inside the HWND beyond the 6 DIP shadow, plus the
+    # space reserved for details. A dismissal alone cannot prove delivery.
     Set-ClientAnimations 1
     $points = @(
-        [System.Drawing.Point]::new(($reference.Left - [int](4 * $Scale)), ($reference.Bottom - [int](60 * $Scale)))
-        [System.Drawing.Point]::new(($reference.Left + [int](40 * $Scale)), ($reference.Top - [int](4 * $Scale)))
+        [System.Drawing.Point]::new(($reference.Left - [int](8 * $Scale)), ($reference.Bottom - [int](60 * $Scale)))
+        [System.Drawing.Point]::new(($reference.Left + [int](40 * $Scale)), ($reference.Top - [int](8 * $Scale)))
+        [System.Drawing.Point]::new($reference.X + [int]($reference.Width / 2), [int](($hostRect.Top + $reference.Top) / 2))
     )
     foreach ($point in $points) {
         $under = [VuNative]::RootAt($point.X, $point.Y)
@@ -129,6 +135,9 @@ try {
         } finally { $capture.Dispose() }
         $back.Tag = $null
         $shown = [VuNative]::IsWindowVisible($PanelHandle)
+        $rgn = [VuNative+RECT]::new()
+        $hasRegion = [VuNative]::GetWindowRgnBox($PanelHandle, [ref]$rgn) -gt 1
+        $outline = [System.Drawing.Rectangle]::FromLTRB($wr[0] + $rgn.Left, $wr[1] + $rgn.Top, $wr[0] + $rgn.Right, $wr[1] + $rgn.Bottom)
         $hit = [VuNative]::HitAt($point.X, $point.Y)
         $cardTarget = [VuNative]::RootAt(($reference.Left + 40), ($reference.Top + 40))
         Click $point.X $point.Y
@@ -136,10 +145,10 @@ try {
         do { Pump 50 } while ([VuNative]::IsWindowVisible($PanelHandle) -and [DateTime]::UtcNow -lt $deadline)
         $stillShown = [VuNative]::IsWindowVisible($PanelHandle)
         $delivered = $settled -and $shown -and $cardTarget -eq $PanelHandle -and $under -eq $back.Handle -and $baseline -eq $point -and
-            $hostRect.Contains($point) -and -not $reference.Contains($point) -and
+            $hostRect.Contains($point) -and $hasRegion -and $outline.Contains($reference) -and -not $outline.Contains($point) -and
             $back.Tag -eq $point -and -not $stillShown
         Add-Result "面板余量 $point 的第一次点击到达下层窗口" $delivered @(
-            "back=$($back.Handle) hiddenTarget=$under baseline=$baseline shownTarget=$hit cardTarget=$cardTarget panel=$PanelHandle received=$($back.Tag) settled=$settled shown=$shown stillShown=$stillShown")
+            "back=$($back.Handle) hiddenTarget=$under baseline=$baseline shownTarget=$hit cardTarget=$cardTarget panel=$PanelHandle region=$outline received=$($back.Tag) settled=$settled shown=$shown stillShown=$stillShown")
         if (-not $delivered) { Save-Screen "$Prefix-gutter-$($point.X)-$($point.Y).png" }
         if ($stillShown) { Click $IconX $IconY; Pump 1500 }
     }

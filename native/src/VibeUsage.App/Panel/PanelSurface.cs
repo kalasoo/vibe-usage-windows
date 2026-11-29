@@ -16,8 +16,8 @@ internal sealed partial class PanelWindow
     private readonly Grid surface = new();
     private readonly Grid detailHost = new();
     private Visual surfaceVisual = null!;
-    private readonly PanelInputMask inputMask = new();
-    private Box cardBounds, hostBounds;
+    private readonly PanelWindowRegion windowRegion = new();
+    private Box cardInWindow;
     private double dpiScale;
     private Action? popFinished;
     private Pop popTarget;
@@ -29,37 +29,30 @@ internal sealed partial class PanelWindow
     private Canvas CreateSurface()
     {
         var stage = new Canvas();
-        // The XAML island has its own input site above the layered HWND.
-        // Let empty parts of the island fall through to the HWND's alpha mask.
-        stage.Loaded += (_, _) =>
-        {
-            var island = stage.XamlRoot.ContentIsland;
-            if (options.FakeBackend)
-                ShellLog.Write($"panel island hit-test when transparent: {island.IsHitTestVisibleWhenTransparent} -> False");
-            island.IsHitTestVisibleWhenTransparent = false;
-        };
         stage.Children.Add(surface);
         var shadowHost = new Grid { IsHitTestVisible = false };
         ElementCompositionPreview.GetElementVisual(shadowHost).IsHitTestVisible = false;
-        var mask = new Rectangle { RadiusX = 8, RadiusY = 8, Fill = Theme.Solid(Theme.Panel) };
+        var mask = new Rectangle { RadiusX = PanelRegion.CornerRadius, RadiusY = PanelRegion.CornerRadius, Fill = Theme.Solid(Theme.Panel) };
         surface.Children.Add(shadowHost);
         surface.Children.Add(mask);
         surface.Children.Add(root);
         surface.Children.Add(new Border
         {
-            IsHitTestVisible = false, CornerRadius = new CornerRadius(8),
+            IsHitTestVisible = false, CornerRadius = new CornerRadius(PanelRegion.CornerRadius),
             BorderThickness = new Thickness(1), BorderBrush = Theme.Solid(Theme.Hex(0x383A3D)),
         });
-        Gauges.DropShadow(shadowHost, mask, 6, 2, .45f);
+        Gauges.DropShadow(shadowHost, mask, PanelRegion.ShadowBlur, PanelRegion.ShadowOffsetY, .45f);
         surfaceVisual = ElementCompositionPreview.GetElementVisual(surface);
         return stage;
     }
 
     public void PlaceCard(Box card, Box host, double scale, TaskbarEdge edge, bool farCorner)
     {
-        (cardBounds, hostBounds, dpiScale) = (card, host, scale);
-        // Canvas positions are client-relative. The layered input bitmap below
-        // is window-relative. A non-client inset must not move the visible card.
+        dpiScale = scale;
+        // SetWindowRgn uses the HWND origin. Canvas uses the client origin.
+        bool haveWindow = Win32.GetWindowRect(Hwnd, out var window);
+        cardInWindow = new(card.X - (haveWindow ? window.Left : host.X),
+            card.Y - (haveWindow ? window.Top : host.Y), card.W, card.H);
         var origin = new Win32.POINT();
         bool located = Win32.ClientToScreen(Hwnd, ref origin);
         Canvas.SetLeft(surface, (card.X - (located ? origin.X : host.X)) / scale);
@@ -67,29 +60,22 @@ internal sealed partial class PanelWindow
         surface.Width = card.W / scale;
         surface.Height = card.H / scale;
         surfaceVisual.CenterPoint = PanelMotion.Pivot(edge, farCorner, (float)surface.Width, (float)surface.Height);
-        UpdateInputMask();
+        // A detail frame changes Canvas.Top and Height together. Arrange those
+        // changes before applying this frame's native clip.
+        if (surface.IsLoaded) surface.UpdateLayout();
+        UpdateWindowRegion();
     }
 
-    private void UpdateInputMask()
+    private void UpdateWindowRegion()
     {
-        if (hostBounds.W <= 0) return;
-        var card = cardBounds;
-        double scale = surfaceVisual.Scale.X;
-        var pivot = surfaceVisual.CenterPoint;
-        double x = card.X - hostBounds.X + pivot.X * dpiScale * (1 - scale);
-        double y = card.Y - hostBounds.Y + pivot.Y * dpiScale * (1 - scale);
-        double left = Math.Round(x), top = Math.Round(y);
-        var body = new Box(left, top, Math.Round(x + card.W * scale) - left, Math.Round(y + card.H * scale) - top);
-        bool interactive = surface.IsHitTestVisible && surfaceVisual.Opacity > 0;
-        inputMask.Place(Hwnd, (int)hostBounds.W, (int)hostBounds.H, interactive ? body : default,
-            interactive ? (int)Math.Round(8 * dpiScale * scale) : 0);
+        windowRegion.Place(Hwnd, PanelRegion.ForPose(cardInWindow, surfaceVisual.CenterPoint, dpiScale, surfaceVisual.Scale.X));
     }
 
     private void SetPose(float scale, float opacity)
     {
         surfaceVisual.Scale = new Vector3(scale, scale, 1);
         surfaceVisual.Opacity = opacity;
-        UpdateInputMask();
+        UpdateWindowRegion();
     }
 
     public void PrimePop(bool animate) => SetPose(animate ? PanelMotion.InitialScale : 1, animate ? 0 : 1);
@@ -111,7 +97,7 @@ internal sealed partial class PanelWindow
         CompositionTarget.Rendering += OnPopFrame;
     }
 
-    // Drive the compositor and the User32 hit bitmap from the same pose,
+    // Drive the compositor and the window region from the same pose,
     // including a tray click that reverses an in-flight close.
     private void OnPopFrame(object? sender, object args)
     {
@@ -132,11 +118,7 @@ internal sealed partial class PanelWindow
         popFinished = null;
     }
 
-    public void EnableCard(bool enable)
-    {
-        surface.IsHitTestVisible = enable;
-        UpdateInputMask();
-    }
+    public void EnableCard(bool enable) => surface.IsHitTestVisible = enable;
 
     private void ToggleDetails()
     {

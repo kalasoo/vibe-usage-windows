@@ -289,16 +289,16 @@ Add-Result 'D 按住图标 0.9 秒再松开：收起不重开' ((-not (Any $l 's
 Add-Type -Path "$PSScriptRoot/PanelHostEdges.cs","$PSScriptRoot/PanelFrameProbe.cs","$PSScriptRoot/PanelFrameSampler.cs" -ReferencedAssemblies @(
     'System.Collections', 'System.Drawing.Primitives', 'System.Numerics.Vectors', 'System.Threading.Thread', 'System.Runtime.InteropServices', [System.Drawing.Bitmap].Assembly.Location)
 try {
+    $openingHandle = [IntPtr]((Read-Numbers $rectFile)[0])
     foreach ($withMotion in $false, $true) {
         $beforeOpeningChecks = $script:Results.Count
-        . "$PSScriptRoot/panel-opening.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Animated:$withMotion -Prefix (Join-Path $OutDir "$Tag-tray-open-$withMotion")
+        . "$PSScriptRoot/panel-opening.ps1" -Rect $pr -PanelHandle $openingHandle -Scale $s -IconX $ix -IconY $iy -Animated:$withMotion -Prefix (Join-Path $OutDir "$Tag-tray-open-$withMotion")
         $openingChecks = $script:Results.Count - $beforeOpeningChecks
         Add-Result "F 动画=$withMotion 六次打开的采样结果已记入汇总（$openingChecks / 18）" ($openingChecks -eq 18)
         if ($withMotion) { Add-Result 'F 正常速度的六次打开中采到淡入' $sampledFade }
-        Pump 800
         $l = New-LogLines
         $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
-        Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次）" ($shows -eq 6 -and $hides -eq 6) ($l | Where-Object { $_ -match 'tray select|show source=|hide reason=' })
+        Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次），最终隐藏=$lastCloseReady" ($shows -eq 6 -and $hides -eq 6 -and $lastCloseReady) ($l | Where-Object { $_ -match 'tray select|show source=|hide reason=' })
         Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|DwmFlush before reveal failed'))
     }
 } finally { Set-DarkTheme }
