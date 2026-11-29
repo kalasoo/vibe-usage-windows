@@ -80,9 +80,17 @@ try {
     if ($failedHeight -ne $offerHeight) { throw "Panel height changed from $offerHeight to $failedHeight px" }
     $retryButton = Get-ButtonRect '重试更新'
     if (($retryButton -join ',') -ne ($offerButton -join ',')) { throw "Update button moved or resized: $offerButton -> $retryButton" }
+    $beforeHover = [VuNative]::VisibleWindows($proc.Id)
     Move-Cursor ($retryButton[0] + $retryButton[2] / 2) ($retryButton[1] + $retryButton[3] / 2)
     if (-not (Wait-LogLine 'panel tooltip update')) { throw 'Retry button did not show its tooltip' }
-    Save-Screen (Join-Path $shots 'update-failed-tooltip.png')
+    Pump 250
+    # WinUI shows the tooltip in a separate top-level window after the hover.
+    $popups = @([VuNative]::VisibleWindows($proc.Id) | Where-Object { $_ -notin $beforeHover })
+    if ($popups.Count -ne 1) { throw "Expected one tooltip window after hover, found $($popups.Count)" }
+    $n = Read-Numbers $rect
+    if (-not (Save-Window $n[0] $n[1..4] (Join-Path $shots 'update-failed-tooltip.png') -Popup $popups[0])) {
+        throw 'Cannot capture the panel and its update tooltip'
+    }
     Press '重试更新'
     Expect-Panel 'update-busy' @('正在下载更新…') @('发现更新', '重试更新') '正在下载更新…'
 }

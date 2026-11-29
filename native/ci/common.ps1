@@ -9,9 +9,13 @@ Add-Type -AssemblyName System.Drawing
 if (-not ('VuNative' -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class VuNative {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
@@ -28,6 +32,16 @@ public static class VuNative {
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
     public static extern IntPtr SendMessageTimeoutString(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
     public static int[] Rect(IntPtr h) { RECT r; return GetWindowRect(h, out r) ? new[] { r.Left, r.Top, r.Right, r.Bottom } : null; }
+    public static long[] VisibleWindows(uint processId) {
+        var windows = new List<long>();
+        EnumWindows((h, _) => {
+            uint owner;
+            GetWindowThreadProcessId(h, out owner);
+            if (owner == processId && IsWindowVisible(h)) windows.Add(h.ToInt64());
+            return true;
+        }, IntPtr.Zero);
+        return windows.ToArray();
+    }
 }
 "@
 }
@@ -168,31 +182,63 @@ function Read-Numbers([string]$File) {
     return @($txt.Split(' ') | ForEach-Object { [long]$_ })
 }
 
-# Saves the window with PrintWindow (PW_RENDERFULLCONTENT, so other windows
-# on top don't matter), cropped to the visible frame, at original size.
-function Save-Window([long]$Hwnd, [int[]]$Visible, [string]$Path) {
+# Reads the window with PrintWindow (PW_RENDERFULLCONTENT, so other windows
+# on top don't matter), cropped to the visible frame when supplied.
+function Get-WindowCapture([long]$Hwnd, [int[]]$Visible, [string]$Path) {
     $h = [IntPtr]$Hwnd
     $wr = [VuNative]::Rect($h)
-    if (-not $wr) { Write-Host "::warning::no window rect for $Path"; return $false }
+    if (-not $wr) { Write-Host "::warning::no window rect for $Path"; return }
     $w = $wr[2] - $wr[0]; $ht = $wr[3] - $wr[1]
     $bmp = New-Object System.Drawing.Bitmap $w, $ht, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $hdc = $g.GetHdc()
-    $ok = [VuNative]::PrintWindow($h, $hdc, 2)
-    $g.ReleaseHdc($hdc)
-    $g.Dispose()
-    if ($ok) {
-        $crop = [System.Drawing.Rectangle]::new($Visible[0] - $wr[0], $Visible[1] - $wr[1], $Visible[2], $Visible[3])
-        $crop.Intersect([System.Drawing.Rectangle]::new(0, 0, $w, $ht))
-        $c = $bmp.Clone($crop, $bmp.PixelFormat)
-        $c.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
-        $c.Dispose()
-        Write-Host "saved $Path ($($crop.Width)x$($crop.Height))"
-    } else {
-        Write-Host "::warning::PrintWindow failed for $Path"
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $hdc = $g.GetHdc()
+            try { $ok = [VuNative]::PrintWindow($h, $hdc, 2) }
+            finally { $g.ReleaseHdc($hdc) }
+        } finally { $g.Dispose() }
+        if (-not $ok) { Write-Host "::warning::PrintWindow failed for $Path"; return }
+
+        $crop = [System.Drawing.Rectangle]::new(0, 0, $w, $ht)
+        if ($Visible) {
+            $crop.Intersect([System.Drawing.Rectangle]::new($Visible[0] - $wr[0], $Visible[1] - $wr[1], $Visible[2], $Visible[3]))
+        }
+        return [pscustomobject]@{
+            Image = $bmp.Clone($crop, $bmp.PixelFormat)
+            Bounds = [System.Drawing.Rectangle]::new(($wr[0] + $crop.X), ($wr[1] + $crop.Y), $crop.Width, $crop.Height)
+        }
+    } finally { $bmp.Dispose() }
+}
+
+function Save-Window([long]$Hwnd, [int[]]$Visible, [string]$Path, [long]$Popup = 0) {
+    $panel = Get-WindowCapture $Hwnd $Visible $Path
+    if (-not $panel) { return $false }
+    $tip = $canvas = $null
+    try {
+        $image = $panel.Image
+        if ($Popup) {
+            $tip = Get-WindowCapture $Popup $null $Path
+            if (-not $tip) { return $false }
+            $bounds = [System.Drawing.Rectangle]::Union($panel.Bounds, $tip.Bounds)
+            $bounds.Inflate(4, 4)
+            # Leave the margin and the space outside the two window rectangles transparent.
+            $canvas = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+            $g = [System.Drawing.Graphics]::FromImage($canvas)
+            try {
+                foreach ($window in @($panel, $tip)) {
+                    $g.DrawImageUnscaled($window.Image, ($window.Bounds.X - $bounds.X), ($window.Bounds.Y - $bounds.Y))
+                }
+            } finally { $g.Dispose() }
+            $image = $canvas
+        }
+        $image.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+        Write-Host "saved $Path ($($image.Width)x$($image.Height))"
+        return $true
+    } finally {
+        $panel.Image.Dispose()
+        if ($tip) { $tip.Image.Dispose() }
+        if ($canvas) { $canvas.Dispose() }
     }
-    $bmp.Dispose()
-    return $ok
 }
 
 function Save-Screen([string]$Path) {
