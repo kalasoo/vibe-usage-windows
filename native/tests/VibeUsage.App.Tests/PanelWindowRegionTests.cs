@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Numerics;
 using System.Threading.Tasks;
 using VibeUsage.App.Shell;
@@ -9,6 +11,8 @@ namespace VibeUsage.App.Tests;
 
 public class PanelWindowRegionTests
 {
+    public PanelWindowRegionTests() => ShellLog.UseDirectory(Path.Combine(Path.GetTempPath(), "vu-app-tests"));
+
     [Theory]
     [InlineData(1, 10, 478, 520, 548, 4, 474, 536, 1034, 28)]
     [InlineData(1.5, 15, 174, 780, 825, 6, 168, 804, 1011, 42)]
@@ -98,8 +102,10 @@ public class PanelWindowRegionTests
         }
     }
 
-    [Fact]
-    public async Task FailedPresentationKeepsTheShadowAndAnOldWaitCannotReclipAReopenedPanel()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedPresentationStillAppliesTheDetailFrame(bool faulted)
     {
         var applied = new List<PanelRegion>();
         var clip = new PanelFrameClip(applied.Add);
@@ -107,10 +113,42 @@ public class PanelWindowRegionTests
         var moving = expanded with { Top = 220 };
         clip.Place(expanded, detail: false);
         clip.Place(moving, detail: true);
-        await clip.RenderedAsync(() => Task.FromResult(false));
-        Assert.True(clip.Pending);
-        Assert.Equal(expanded, applied[^1]);
+        await clip.RenderedAsync(() => faulted
+            ? Task.FromException<bool>(new InvalidOperationException())
+            : Task.FromResult(false));
+        Assert.False(clip.Pending);
+        Assert.Equal(moving, applied[^1]);
+    }
 
+    [Fact]
+    public async Task DetailCollapseFinishesWithoutPresentationAcknowledgements()
+    {
+        var applied = new List<PanelRegion>();
+        var clip = new PanelFrameClip(applied.Add);
+        var expanded = new PanelRegion(4, 4, 536, 1034, 28);
+        var collapsed = expanded with { Top = 474 };
+        var neverPresented = new TaskCompletionSource<bool>();
+        clip.Place(expanded, detail: false);
+
+        foreach (var frame in new[] { expanded with { Top = 220 }, collapsed })
+        {
+            clip.Place(frame, detail: true);
+            Assert.True(clip.Pending);
+            await clip.RenderedAsync(() => neverPresented.Task).WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(clip.Pending);
+            Assert.Equal(frame, applied[^1]);
+        }
+    }
+
+    [Fact]
+    public async Task AnOldWaitCannotReclipAReopenedPanel()
+    {
+        var applied = new List<PanelRegion>();
+        var clip = new PanelFrameClip(applied.Add);
+        var expanded = new PanelRegion(4, 4, 536, 1034, 28);
+        var moving = expanded with { Top = 220 };
+        clip.Place(expanded, detail: false);
+        clip.Place(moving, detail: true);
         var present = new TaskCompletionSource<bool>();
         var wait = clip.RenderedAsync(() => present.Task);
         clip.Reset();

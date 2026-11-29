@@ -66,15 +66,20 @@ internal sealed class PanelFrameClip(Action<PanelRegion> apply)
         if (!Pending || presenting.HasValue || target is not PanelRegion frame) return;
         int rendered = revision;
         presenting = rendered;
+        string? failure = null;
         try
         {
-            if (await present() && revision == rendered)
-            {
-                covering = null;
-                apply(frame);
-            }
+            if (!await present().WaitAsync(TimeSpan.FromMilliseconds(100))) failure = "failed";
         }
+        catch (TimeoutException) { failure = "timed out"; }
+        catch (Exception ex) { failure = $"failed (0x{ex.HResult:X8})"; }
         finally { if (presenting == rendered) presenting = null; }
+
+        if (revision != rendered) return;
+        // A missed presentation may clip the shadow for one frame. Keep the collapse moving.
+        if (failure != null) ShellLog.Write($"panel detail presentation {failure}, applying frame without confirmation");
+        covering = null;
+        apply(frame);
     }
 
     public void Reset()
