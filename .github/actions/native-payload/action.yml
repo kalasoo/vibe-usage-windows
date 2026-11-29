@@ -31,6 +31,6 @@ runs:
       run: |
         $props = @("-p:VibeFfiDll=$pwd\target\release\vibe_ffi.dll")
         if ($env:PAYLOAD_VERSION) { $props += "-p:Version=$env:PAYLOAD_VERSION" }
-        dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 "-p:VibeAppBuild=${{ github.run_number }}" "-p:VibeAppCommit=${{ github.sha }}" @props --artifacts-path out/build-release -o out/app
+        dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 "-p:VibeAppBuild=${{ github.run_number }}" "-p:VibeAppCommit=${{ github.event.pull_request.head.sha || github.sha }}" @props --artifacts-path out/build-release -o out/app
         if ($LASTEXITCODE -ne 0) { exit 1 }
         if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y --no-progress }

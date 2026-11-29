@@ -93,7 +93,7 @@ jobs:
       - name: Publish (self-contained, full trimming, x64)
         shell: pwsh
         run: |
-          dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 "-p:VibeAppBuild=${{ github.run_number }}" "-p:VibeAppCommit=${{ github.sha }}" "-p:VibeFfiDll=${{ github.workspace }}\target\release\vibe_ffi.dll" -o out/app 2>&1 | Tee-Object -FilePath publish.log
+          dotnet publish native/src/VibeUsage.App/VibeUsage.App.csproj -c Release -r win-x64 -p:Platform=x64 "-p:VibeAppBuild=${{ github.run_number }}" "-p:VibeAppCommit=${{ github.event.pull_request.head.sha || github.sha }}" "-p:VibeFfiDll=${{ github.workspace }}\target\release\vibe_ffi.dll" -o out/app 2>&1 | Tee-Object -FilePath publish.log
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $warnings = Select-String -Path publish.log -Pattern 'warning (IL\d+|RS0030|CsWinRT\d+)' | Sort-Object Line -Unique
           if ($warnings) { $warnings | ForEach-Object { Write-Host "::error::$($_.Line)" }; exit 1 }
