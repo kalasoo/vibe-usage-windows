@@ -117,7 +117,9 @@ public static class DemoScenes
         _ => Provider.Antigravity,
     };
 
-    public static readonly DemoScene[] All = [.. Quota(), .. Usage()];
+    public static readonly DemoScene[] All = [.. Quota(), .. Usage(),
+        new("136j", "未登录：近期消耗和设备链接"),
+        new("136b", "顶栏：发现更新")];
 
     /// <summary>近期消耗 (134) and 展开详情 (135), as the Mac renderer draws them.</summary>
     private static DemoScene[] Usage()

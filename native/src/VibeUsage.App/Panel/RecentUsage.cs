@@ -64,7 +64,7 @@ internal sealed partial class PanelWindow
     private UIElement UsageCard(DateTimeOffset now)
     {
         if (!model.IsConfigured)
-            return CardFrame("近期消耗", new Grid { Height = Theme.CardBodyHeight });
+            return CardFrame("近期消耗", model.Status == null ? new Grid { Height = Theme.CardBodyHeight } : SignInBody());
         var figures = model.Figures(now);
         // Faded figures keep the active time of their own period (134r).
         var activity = figures.State == FiguresState.Faded ? model.ActivityForShown() : model.Activity();

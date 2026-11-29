@@ -30,6 +30,7 @@ public partial class ShellApp : Application
     private SettingsWindow? settings;
     private SettingsModel? settingsModel;
     private DispatcherQueueTimer? iconFileTimer;
+    private DispatcherQueueTimer? tooltipClock;
     private bool quitting;
 
     public ShellApp(LaunchOptions options)
@@ -65,7 +66,14 @@ public partial class ShellApp : Application
         tray.SessionEnding += EndSession;
 
         var context = SynchronizationContext.Current ?? new DispatcherQueueSynchronizationContext(dispatcher);
-        model = new AppModel(BackendHost.Create(options, context));
+        model = new AppModel(BackendHost.Create(options, context), options.Autostart);
+        void RefreshTip() => tray.SetTooltip(model.TrayTooltip());
+        model.Changed += RefreshTip;
+        // Relative sync time and the local-day cutoff also change while the panel is hidden.
+        tooltipClock = dispatcher.CreateTimer();
+        tooltipClock.Interval = TimeSpan.FromMinutes(1);
+        tooltipClock.Tick += (_, _) => RefreshTip();
+        tooltipClock.Start();
         model.ExitRequested += () => dispatcher.TryEnqueue(Quit);
         try
         {
@@ -200,6 +208,7 @@ public partial class ShellApp : Application
         if (quitting) return;
         quitting = true;
         ShellLog.Write("quit");
+        tooltipClock?.Stop();
         iconFileTimer?.Stop();
         flyout?.Hide("quit", auto: false);
         flyout?.Dispose();
@@ -238,6 +247,7 @@ public partial class ShellApp : Application
         if (quitting) return;
         quitting = true;
         ShellLog.Write("session ending");
+        tooltipClock?.Stop();
         try
         {
             iconFileTimer?.Stop();

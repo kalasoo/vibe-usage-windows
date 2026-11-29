@@ -83,7 +83,9 @@ internal sealed partial class TrayIcon : IDisposable
 
     public void SetTooltip(string text)
     {
-        tip = text.Length > 127 ? text[..127] : text;
+        string next = text.Length > 127 ? text[..127] : text;
+        if (tip == next) return;
+        tip = next;
         if (!added) return;
         var nid = NewData();
         nid.uFlags = Win32.NIF_TIP | Win32.NIF_SHOWTIP;
