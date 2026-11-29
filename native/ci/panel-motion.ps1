@@ -20,14 +20,9 @@ $hidden = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
 $down = [Action]{ [VuNative]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
 $up = [Action]{ [VuNative]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
 $pumpEvents = [Action]{ [System.Windows.Forms.Application]::DoEvents() }
-$originalAnimations = 0
-$restore = $false
+$originalAnimations = Get-ClientAnimations
 try {
-    if (-not [VuNative]::GetSystemParameter(0x1042, 0, [ref]$originalAnimations, 0)) { throw 'Cannot read animation setting' }
-    if ($originalAnimations -eq 0) {
-        $restore = [VuNative]::SetSystemParameter(0x1043, 0, [IntPtr]1, 2)
-        if (-not $restore) { throw 'Cannot enable client animations' }
-    }
+    Set-ClientAnimations 1
     $back.Show()
     Pump 300
     $graphics = [System.Drawing.Graphics]::FromImage($hidden)
@@ -35,7 +30,9 @@ try {
     finally { $graphics.Dispose() }
     $hidden.Save("$Prefix-desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
     $expandedTop = 0
-    foreach ($step in 'open', 'expand', 'collapse', 'reverse', 'close') {
+    foreach ($step in 'open', 'expand', 'collapse', 'reverse', 'close', 'snap-open', 'snap-close') {
+        if ($step -eq 'snap-open') { Set-ClientAnimations 0 }
+        New-LogLines | Out-Null
         if ($step -in 'expand', 'collapse') {
             Move-Cursor ($reference.X + [int](48 * $Scale)) ($reference.Bottom - [int](19 * $Scale))
         } else { Move-Cursor $IconX $IconY }
@@ -68,8 +65,10 @@ try {
             if ($step -in 'open', 'close') {
                 $partial = @($capture.Alphas | Where-Object { $_ -gt .02 -and $_ -lt .97 } | Sort-Object -Unique)
                 $scaled = @($capture.Bounds | Where-Object { -not $_.IsEmpty -and $_.Width -lt $reference.Width - 2 })
-                Add-Result "动画 $step 有多帧透明度变化及缩放" ($partial.Count -ge 2 -and $scaled.Count -gt 0) @(
-                    "partial alpha=$($partial -join ',') scaled frames=$($scaled.Count)")
+                $transition = if ($step -eq 'open') { 'show source=TrayMouse.*animations=True' } else { 'hide reason=.*animations=True' }
+                $enabled = Any (New-LogLines) $transition
+                Add-Result "动画 $step 有多帧透明度变化及缩放" ($enabled -and $partial.Count -ge 2 -and $scaled.Count -gt 0) @(
+                    "app enabled=$enabled partial alpha=$($partial -join ',') scaled frames=$($scaled.Count)")
             }
             if ($step -eq 'expand') {
                 $expandedTop = $last.Top
@@ -89,28 +88,63 @@ try {
                     (Any (New-LogLines) 'reversed close'))
             }
             if ($step -eq 'close') { Add-Result '关闭终态露出桌面' $last.IsEmpty }
+            if ($step -in 'snap-open', 'snap-close') {
+                $opening = $step -eq 'snap-open'
+                $first = $capture.Bounds[0]
+                $intermediate = 0
+                $changes = 0
+                $wasHidden = $first.IsEmpty
+                for ($i = 0; $i -lt $capture.Bounds.Count; $i++) {
+                    $b = $capture.Bounds[$i]
+                    if ($b.IsEmpty -ne $wasHidden) { $changes++; $wasHidden = $b.IsEmpty }
+                    if ($b.IsEmpty -and $capture.Alphas[$i] -eq 0) { continue }
+                    if ($b -ne $reference -or $capture.Alphas[$i] -lt .98) { $intermediate++ }
+                }
+                $transition = if ($opening) { 'show source=TrayMouse.*animations=False' } else { 'hide reason=.*animations=False' }
+                $endpoints = if ($opening) { $first.IsEmpty -and $last -eq $reference } else { $first -eq $reference -and $last.IsEmpty }
+                Add-Result "系统关闭动画时 $step 直接到终态" (
+                    $endpoints -and $changes -eq 1 -and $intermediate -eq 0 -and (Any (New-LogLines) $transition)
+                ) @("first=$first last=$last visibility changes=$changes intermediate frames=$intermediate")
+            }
         } finally { $capture.Dispose() }
     }
     # A different process must receive the first click in the shadow gutter.
     # A dismissal alone could be the old XAML stage swallowing that click.
+    Set-ClientAnimations 1
     $points = @(
         [System.Drawing.Point]::new(($reference.Left - [int](4 * $Scale)), ($reference.Bottom - [int](60 * $Scale)))
         [System.Drawing.Point]::new(($reference.Left + [int](40 * $Scale)), ($reference.Top - [int](4 * $Scale)))
     )
     foreach ($point in $points) {
-        Click $IconX $IconY
-        Pump 800
+        $under = [VuNative]::RootAt($point.X, $point.Y)
+        $back.Tag = $null
+        Click $point.X $point.Y
+        Pump 150
+        $baseline = $back.Tag
+        Move-Cursor $IconX $IconY
+        $capture = [PanelFrameSampler]::new($area, $reference, $Scale, $hostRect, $hidden)
+        try {
+            $capture.Tap($down, $up, $false, $pumpEvents)
+            $settled = $capture.Bounds[$capture.Bounds.Count - 1] -eq $reference -and $capture.Alphas[$capture.Alphas.Count - 1] -ge .98
+        } finally { $capture.Dispose() }
         $back.Tag = $null
         $shown = [VuNative]::IsWindowVisible($PanelHandle)
+        $hit = [VuNative]::HitAt($point.X, $point.Y)
+        $cardTarget = [VuNative]::RootAt(($reference.Left + 40), ($reference.Top + 40))
         Click $point.X $point.Y
-        Pump 500
+        $deadline = [DateTime]::UtcNow.AddSeconds(2)
+        do { Pump 50 } while ([VuNative]::IsWindowVisible($PanelHandle) -and [DateTime]::UtcNow -lt $deadline)
         $stillShown = [VuNative]::IsWindowVisible($PanelHandle)
-        Add-Result "面板余量 $point 的第一次点击到达下层窗口" (
-            $shown -and $hostRect.Contains($point) -and $back.Tag -eq $point -and -not $stillShown)
-        if ($stillShown) { Click $IconX $IconY; Pump 500 }
+        $delivered = $settled -and $shown -and $cardTarget -eq $PanelHandle -and $under -eq $back.Handle -and $baseline -eq $point -and
+            $hostRect.Contains($point) -and -not $reference.Contains($point) -and
+            $back.Tag -eq $point -and -not $stillShown
+        Add-Result "面板余量 $point 的第一次点击到达下层窗口" $delivered @(
+            "back=$($back.Handle) hiddenTarget=$under baseline=$baseline shownTarget=$hit cardTarget=$cardTarget panel=$PanelHandle received=$($back.Tag) settled=$settled shown=$shown stillShown=$stillShown")
+        if (-not $delivered) { Save-Screen "$Prefix-gutter-$($point.X)-$($point.Y).png" }
+        if ($stillShown) { Click $IconX $IconY; Pump 1500 }
     }
 } finally {
-    if ($restore) { [VuNative]::SetSystemParameter(0x1043, 0, [IntPtr]::Zero, 2) | Out-Null }
     $back.Dispose()
     $hidden.Dispose()
+    Set-ClientAnimations $originalAnimations
 }

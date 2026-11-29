@@ -294,14 +294,13 @@ try {
         . "$PSScriptRoot/panel-opening.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Animated:$withMotion -Prefix (Join-Path $OutDir "$Tag-tray-open-$withMotion")
         $openingChecks = $script:Results.Count - $beforeOpeningChecks
         Add-Result "F 动画=$withMotion 六次打开的采样结果已记入汇总（$openingChecks / 18）" ($openingChecks -eq 18)
+        if ($withMotion) { Add-Result 'F 正常速度的六次打开中采到淡入' $sampledFade }
         Pump 800
         $l = New-LogLines
         $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
         Add-Result "F 连续切换：开 $shows 次 / 关 $hides 次（应各 6 次）" ($shows -eq 6 -and $hides -eq 6) ($l | Where-Object { $_ -match 'tray select|show source=|hide reason=' })
         Add-Result 'F 合成器提交与 DWM 等待成功' (-not (Any $l 'panel composition commit failed|DwmFlush before reveal failed'))
     }
-    $panelHandle = [IntPtr]((Read-Numbers $rectFile)[0])
-    . "$PSScriptRoot/panel-motion.ps1" -Rect $pr -PanelHandle $panelHandle -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-motion")
 } finally { Set-DarkTheme }
 
 # X: 展开详情 inside the non-activated panel: it stays open and grows away from the taskbar.
@@ -575,6 +574,30 @@ if ($ic) {
 }
 
 Stop-App
+try {
+    Set-RunnerTheme -Light
+    Remove-Item $rectFile, $iconFile -ErrorAction SilentlyContinue
+    $proc = Start-App ($base + @('--autostart', '--test-slow-panel-motion'))
+    $ic = Wait-IconCenter
+    if (-not $ic) { throw 'Missing tray icon for the motion capture' }
+    Click $ic[0] $ic[1]
+    $deadline = [DateTime]::UtcNow.AddSeconds(8)
+    do { Pump 100; $n = Read-Numbers $rectFile } until ($n -or [DateTime]::UtcNow -gt $deadline)
+    if (-not $n) { throw 'The motion fixture did not open' }
+    # Let the first fake usage reply and the 6 x 220 ms open finish before
+    # taking the reference geometry used by subsequent opens.
+    Pump 1600
+    $n = Read-Numbers $rectFile
+    $panelHandle = [IntPtr]$n[0]
+    Click $ic[0] $ic[1]
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ([VuNative]::IsWindowVisible($panelHandle) -and [DateTime]::UtcNow -lt $deadline) { Pump 50 }
+    if ([VuNative]::IsWindowVisible($panelHandle)) { throw 'The motion fixture did not close' }
+    . "$PSScriptRoot/panel-motion.ps1" -Rect $n[1..4] -PanelHandle $panelHandle -Scale $s -IconX $ic[0] -IconY $ic[1] -Prefix (Join-Path $OutDir "$Tag-motion")
+} finally {
+    Stop-App
+    Set-DarkTheme
+}
 $form.Close()
 Write-Summary (Join-Path $OutDir "tray-results-$Tag.json")
 Write-Host '----- shell.log -----'

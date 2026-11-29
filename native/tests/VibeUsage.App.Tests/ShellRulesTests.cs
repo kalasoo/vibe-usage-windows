@@ -146,6 +146,16 @@ public class TrayRetryTests
 public class LaunchOptionsTests
 {
     [Fact]
+    public void OnlyTheSlowMotionFixtureStretchesTimeAndItUsesSyntheticData()
+    {
+        Assert.Equal(1, LaunchOptions.Parse([]).PanelMotionTimeScale);
+        Assert.Equal(1, LaunchOptions.Parse(["--fake-backend"]).PanelMotionTimeScale);
+        var capture = LaunchOptions.Parse(["--test-slow-panel-motion"]);
+        Assert.True(capture.FakeBackend);
+        Assert.Equal(6, capture.PanelMotionTimeScale);
+    }
+
+    [Fact]
     public void TheRealBackendUnlessAskedForTheFakeOne()
     {
         Assert.False(LaunchOptions.Parse([]).FakeBackend);

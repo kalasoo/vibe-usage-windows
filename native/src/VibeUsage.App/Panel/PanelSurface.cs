@@ -28,8 +28,18 @@ internal sealed partial class PanelWindow
     private Canvas CreateSurface()
     {
         var stage = new Canvas();
+        // The XAML island has its own input site above the layered HWND.
+        // Let empty parts of the island fall through to the HWND's alpha mask.
+        stage.Loaded += (_, _) =>
+        {
+            var island = stage.XamlRoot.ContentIsland;
+            if (options.FakeBackend)
+                ShellLog.Write($"panel island hit-test when transparent: {island.IsHitTestVisibleWhenTransparent} -> False");
+            island.IsHitTestVisibleWhenTransparent = false;
+        };
         stage.Children.Add(surface);
-        var shadowHost = new Grid();
+        var shadowHost = new Grid { IsHitTestVisible = false };
+        ElementCompositionPreview.GetElementVisual(shadowHost).IsHitTestVisible = false;
         var mask = new Rectangle { RadiusX = 8, RadiusY = 8, Fill = Theme.Solid(Theme.Panel) };
         surface.Children.Add(shadowHost);
         surface.Children.Add(mask);
@@ -104,7 +114,7 @@ internal sealed partial class PanelWindow
     // including a tray click that reverses an in-flight close.
     private void OnPopFrame(object? sender, object args)
     {
-        long elapsed = Environment.TickCount64 - popStarted;
+        long elapsed = (Environment.TickCount64 - popStarted) / options.PanelMotionTimeScale;
         var t = PanelMotion.Progress(popTarget, elapsed, popTarget.TransformMs);
         var fade = PanelMotion.Progress(popTarget, elapsed, popTarget.FadeMs);
         SetPose((float)PanelMotion.Lerp(fromScale, popTarget.Scale, t),

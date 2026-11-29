@@ -93,6 +93,7 @@ public sealed class PanelFrameSampler : IDisposable
     public void Tap(Action down, Action up, bool reverse, Action pump)
     {
         var clock = Stopwatch.StartNew();
+        Sample(0);
         int tapEvent = 0;
         do
         {
@@ -101,14 +102,15 @@ public sealed class PanelFrameSampler : IDisposable
             if (tapEvent == 0 && ms >= 8) { down(); tapEvent++; }
             else if (tapEvent == 1 && ms >= 32) { MouseUpMs = ms; up(); tapEvent++; }
             Sample(ms);
-            if (reverse && tapEvent == 2 && Alphas[Alphas.Count - 1] < .97)
+            double alpha = Alphas[Alphas.Count - 1];
+            if (reverse && tapEvent == 2 && alpha >= .1 && alpha < .95)
             {
                 // Send the second click during an observed fade. A fixed delay
                 // can land before Explorer delivers even the first mouse-up.
                 down(); up(); tapEvent++;
             }
             Thread.Sleep(3);
-        } while (clock.ElapsedMilliseconds < 850);
+        } while (clock.ElapsedMilliseconds < 3000); // includes reveal and the CI fixture's 6x clock
     }
 
     public bool ReadableHasInk(int topDip, int bottomDip)

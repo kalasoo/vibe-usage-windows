@@ -80,7 +80,7 @@ function Test-CaptionAlignment([string]$File, [double]$Scale) {
             elseif ($width[0] -gt 0) { $part = 1 }
         }
         $delta = ($top[0] + $bottom[0] - $top[1] - $bottom[1]) / 2
-        Write-Host "caption icon/title centers: delta=$delta physical px at scale $Scale"
+        Write-Host "caption plate y=$($top[0])..$($bottom[0]) width=$($width[0]); title y=$($top[1])..$($bottom[1]) ink columns=$($width[1]); delta=$delta physical px at scale $Scale"
         return $width[0] -ge 10 * $Scale -and $width[0] -le 18 * $Scale -and $width[1] -gt 30 * $Scale -and [Math]::Abs($delta) -le 1
     } finally { $bmp.Dispose() }
 }

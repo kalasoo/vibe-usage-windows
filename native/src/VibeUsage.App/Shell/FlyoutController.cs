@@ -265,7 +265,8 @@ internal sealed partial class FlyoutController : IDisposable
     {
         if (pendingReveal is not { } pending) return;
         CancelPendingReveal();
-        motion.Play(true, Win32.AnimationsEnabled);
+        bool animations = Win32.AnimationsEnabled;
+        motion.Play(true, animations);
         Win32.SetDwmInt(panel.Hwnd, Win32.DWMWA_CLOAK, 0);
         var (source, edge, dpi) = pending;
         bool activate = OpenPolicy.Activates(source);
@@ -278,7 +279,7 @@ internal sealed partial class FlyoutController : IDisposable
         ShellLog.Write($"show source={source} anchor={(anchor?.ToString() ?? "none")} overflow={openedFromOverflow} " +
                        $"edge={edge} dpi={dpi} contentDip={panel.MeasureDesiredHeightDip()} rect={actual} " +
                        $"activate={(activate ? granted.ToString() : "no")} isForeground={fg == panel.Hwnd} fg={Win32.ClassName(fg)} " +
-                       $"presentWaitMs={presentWaitMs:F1} presentAttempts={presentAttempts}" + (timedOut ? " reveal=timeout" : ""));
+                       $"presentWaitMs={presentWaitMs:F1} presentAttempts={presentAttempts} animations={animations}" + (timedOut ? " reveal=timeout" : ""));
         WriteRectFile();
 
         // A mixed-DPI move can deliver WM_DPICHANGED after Show; check once more.
@@ -315,9 +316,10 @@ internal sealed partial class FlyoutController : IDisposable
         bool? cursorOnIcon = autoCloseWindow != null ? CursorOnIcon() : false;
         if (autoCloseWindow != null) gate.OnAutoClose(Now, cursorOnIcon, DismissPolicy.IsTaskbarOrOverflow(autoCloseWindow));
         else gate.Reset();
-        ShellLog.Write($"hide reason={reason} auto={autoCloseWindow != null} cursorOnIcon={cursorOnIcon} openFor={Now - shownAt}ms");
+        bool animate = !cloaked && Win32.AnimationsEnabled;
+        ShellLog.Write($"hide reason={reason} auto={autoCloseWindow != null} cursorOnIcon={cursorOnIcon} openFor={Now - shownAt}ms animations={animate}");
         panel.EnableCard(false);
-        motion.Play(false, !cloaked && Win32.AnimationsEnabled, () =>
+        motion.Play(false, animate, () =>
         {
             panel.AppWindow.Hide();
             EndResize();
@@ -506,7 +508,7 @@ internal sealed partial class FlyoutController : IDisposable
     private void UpdateDetails()
     {
         if (detailResize is not { } resize) return;
-        double t = PanelMotion.DetailProgress(Now - resize.Started, Win32.AnimationsEnabled);
+        double t = PanelMotion.DetailProgress((Now - resize.Started) / options.PanelMotionTimeScale, Win32.AnimationsEnabled);
         var end = layout.Card;
         // Interpolate edges in physical pixels so rounding preserves the anchored edge.
         double y = Math.Round(PanelMotion.Lerp(resize.From.Y, end.Y, t));

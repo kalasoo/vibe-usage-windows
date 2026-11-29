@@ -21,17 +21,12 @@ function Measure-Frame {
     return [PanelFrameSampler]::OpeningProbe($frame, $Scale)
 }
 
-$animations = 0
-$restoreAnimations = $false
+$animations = Get-ClientAnimations
 $settled = $null
 $sinceClose = $null
+$sampledFade = $false
 try {
-    if (-not [VuNative]::GetSystemParameter(0x1042, 0, [ref]$animations, 0)) { throw 'Cannot read client animation setting' }
-    $wanted = [int]$Animated.IsPresent
-    if ($animations -ne $wanted) {
-        $restoreAnimations = [VuNative]::SetSystemParameter(0x1043, 0, [IntPtr]$wanted, 2)
-        if (-not $restoreAnimations) { throw 'Cannot set client animations' }
-    }
+    Set-ClientAnimations ([int]$Animated.IsPresent)
     $back.Show()
     Pump 300
     for ($open = 1; $open -le 6; $open++) {
@@ -53,6 +48,7 @@ try {
         try {
             do {
                 $probe = Measure-Frame
+                if ($probe.Alpha -gt .02 -and $probe.Alpha -lt .97) { $sampledFade = $true }
                 if (-not $bad -and $probe.Flash) { $bad = $frame.Clone() }
                 if (-not $first -and -not $probe.Hidden) {
                     $first = $frame.Clone()
@@ -108,9 +104,9 @@ try {
         }
     }
 } finally {
-    if ($restoreAnimations) { [VuNative]::SetSystemParameter(0x1043, 0, [IntPtr]$animations, 2) | Out-Null }
     if ($settled) { $settled.Dispose() }
     $graphics.Dispose()
     $frame.Dispose()
     $back.Dispose()
+    Set-ClientAnimations $animations
 }

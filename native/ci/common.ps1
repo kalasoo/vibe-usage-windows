@@ -24,6 +24,19 @@ public static class VuNative {
     [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool GetSystemParameter(uint action, uint size, out int value, uint flags);
     [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool SetSystemParameter(uint action, uint size, IntPtr value, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int size);
+    public static IntPtr RootAt(int x, int y) {
+        return GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
+    }
+    public static string HitAt(int x, int y) {
+        var hit = WindowFromPoint(new POINT { X = x, Y = y });
+        var name = new System.Text.StringBuilder(128);
+        GetClassNameW(hit, name, name.Capacity);
+        return name + " hwnd=" + hit + " root=" + GetAncestor(hit, 2);
+    }
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -60,6 +73,21 @@ function Pump([int]$Ms) {
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 15
     }
+}
+
+function Get-ClientAnimations {
+    $value = 0
+    if (-not [VuNative]::GetSystemParameter(0x1042, 0, [ref]$value, 0)) { throw 'Cannot read client animation setting' }
+    return $value
+}
+
+function Set-ClientAnimations([int]$Value) {
+    if ((Get-ClientAnimations) -ne $Value -and -not [VuNative]::SetSystemParameter(0x1043, 0, [IntPtr]$Value, 2)) {
+        throw "Cannot set client animations to $Value"
+    }
+    $actual = Get-ClientAnimations
+    Write-Host "SPI_GETCLIENTAREAANIMATION=$actual (requested $Value)"
+    if ($actual -ne $Value) { throw 'Client animation setting did not take effect' }
 }
 
 # A bare SetCursorPos produces no pointer input for WinUI: move with real

@@ -124,7 +124,8 @@ internal sealed partial class SettingsWindow : Window
                 IconSource = new BitmapIconSource { UriSource = new Uri("ms-appx:///Assets/SettingsCaption.png"), ShowAsMonochrome = false },
             };
             caption.Resources["TitleBarLeftHeaderPaddingWidth"] = 6d;
-            caption.Resources["TitleBarIconMargin"] = new Thickness(0, 0, 7, 0);
+            // The title's visible glyphs sit about 1.5 DIP below the center of its line box.
+            caption.Resources["TitleBarIconMargin"] = new Thickness(0, 3, 7, 0);
             var frame = new Grid { RequestedTheme = ElementTheme.Dark, Background = root.Background, Language = root.Language };
             frame.RowDefinitions.Add(new RowDefinition { Height = new GridLength(CaptionHeight) });
             frame.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
