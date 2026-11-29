@@ -3,7 +3,8 @@
     "query": {
       "kind": "days",
       "days": 1
-    }
+    },
+    "filters": {"sources": [], "hostnames": []}
   },
   "value": null
 }

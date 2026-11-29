@@ -223,7 +223,7 @@ internal sealed partial class PanelWindow
         clear.Children.Add(Theme.AtBaseline(Theme.T("清除筛选", 13, Face.Text, Wt.Regular, Theme.Secondary), Theme.BaselineIn(24, (13, Face.Text))));
         stack.Children.Add(MenuRowButton(clear, 24, 8, false, "menu-clear", "清除筛选", () =>
         {
-            model.Panel.ClearFilters();
+            model.SetFilters(new());
             ShellLog.Write("usage filters cleared");
             CloseMenu();
         }));

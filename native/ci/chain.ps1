@@ -278,7 +278,7 @@ try {
     Show-Rows '代理日志（开机自启这一轮）' $proxyA
     Show-Rows '本机 HTTPS 服务日志（开机自启这一轮）' $httpsA
     Show-Rows '假服务日志（开机自启这一轮）' $fakeA
-    $usageViaProxy = @($proxyA | Where-Object { $_.process -eq 'vibe-usage-app.exe' -and $_.host -eq $FakeHost -and $_.verdict -eq 'forwarded-to-fake' })
+    $usageViaProxy = @($proxyA | Where-Object { $_.process -eq 'vibe-usage-app.exe' -and $_.host -eq $FakeHost -and $_.path -eq '/api/usage' -and $_.verdict -eq 'forwarded-to-fake' })
     $usageAtFake = @($fakeA | Where-Object { $_.path -eq '/api/usage' })
     Add-Result "T1 主进程读用量走代理：代理转发 $($usageViaProxy.Count) 次，假服务收到的 $($usageAtFake.Count) 次都来自代理进程" ($usageViaProxy.Count -gt 0 -and @($usageAtFake | Where-Object { $_.process -notmatch '^python' }).Count -eq 0)
     $codexTunnel = @($proxyA | Where-Object { $_.process -eq 'vibe-usage-app.exe' -and $_.host -eq 'chatgpt.com' -and $_.verdict -eq 'tunnel-to-local-https' })
@@ -288,7 +288,10 @@ try {
     Add-Result "T3 子进程 CLI（node.exe）走代理：$($cliViaProxy.Count) 次 CONNECT registry.npmjs.org" ($cliViaProxy.Count -gt 0)
 
     # The panel with what the fake service returned (a start of the exe opens it).
+    $startupActivity = @($fakeA | Where-Object path -eq '/api/usage/activity')
+    Add-Result 'P0 自启和面板预热只读今天一次用量和一次时长' ($usageAtFake.Count -eq 1 -and $startupActivity.Count -eq 1 -and @($fakeA | Where-Object period -ne 'today').Count -eq 0)
     Focus-Form
+    $openedAt = Get-Date
     Start-App @("--test-data-dir=$dataA", "--test-log-dir=$logA") | Out-Null
     Pump 4000
     $l = New-LogLines
@@ -299,6 +302,23 @@ try {
     $costShown = [bool]($texts | Where-Object { $_ -ceq $ExpectedCost })
     $tokensShown = [bool]($texts | Where-Object { $_ -ceq $ExpectedTokens })
     Add-Result "P1 面板打开并画出假服务的当日用量：金额 $ExpectedCost $(if ($costShown) { '在' } else { '不在' })，Token $ExpectedTokens $(if ($tokensShown) { '在' } else { '不在' })" ((Any $l 'show source=Relaunch') -and $costShown -and $tokensShown -and [bool]$n) $l
+    Add-Result 'P1a 近期消耗显示假服务返回的活跃时长和 AI 工时' (('37m' -cin $texts) -and ('1h 14m' -cin $texts))
+    $readsOnOpen = @(Read-Jsonl $fakeLog $openedAt)
+    $prefetch = @($readsOnOpen | Where-Object period -ne 'today')
+    $pairs = @($prefetch | ForEach-Object { "$($_.path) $($_.period)" } | Sort-Object)
+    $expected = @(foreach ($days in 1,7,30,90) { "/api/usage $days"; "/api/usage/activity $days" })
+    $badActivity = @(@($startupActivity) + $readsOnOpen | Where-Object {
+        $_.process -notmatch '^python' -or -not $_.vibe_key -or $_.vendor_account -or
+        ($_.path -eq '/api/usage/activity' -and $_.granularity -ne $(if ($_.period -in 'today','1') { 'hour' } else { 'day' }))
+    })
+    Add-Result 'P1b 只预取四个快捷周期各两次，使用系统代理、Vibe Key 和匹配粒度' ($pairs.Count -eq 8 -and !(Compare-Object $expected $pairs) -and $badActivity.Count -eq 0)
+    Key 0x1B
+    Pump 800
+    Focus-Form
+    $reopenedAt = Get-Date
+    Start-App @("--test-data-dir=$dataA", "--test-log-dir=$logA") | Out-Null
+    Pump 3000
+    Add-Result 'P1c 一分钟内确实重开且假服务收到零请求' ((Any (New-LogLines) 'show source=Relaunch') -and @(Read-Jsonl $fakeLog $reopenedAt).Count -eq 0)
     Key 0x1B
     Pump 800
 
@@ -367,7 +387,14 @@ try {
     if (!$codexName) { throw 'Codex subscription button missing from the real panel' }
     $codexName = $codexName.Split("`t")[1]
     $invoke = "$PSScriptRoot/uia-invoke.ps1"
+    $detailAt = Get-Date
     $detail = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $invoke -ProcessId $app.Id -WindowName 'Vibe Usage' -Name $codexName
+    # Selecting Codex reads filtered activity before the separate quota button is clicked.
+    $deadline = (Get-Date).AddSeconds(15)
+    while (-not (Read-Jsonl $fakeLog $detailAt | Where-Object path -eq '/api/usage/activity')) {
+        if ((Get-Date) -ge $deadline) { throw 'Codex detail did not request filtered activity' }
+        Watch-Wait 250
+    }
     $tQ = Get-Date
     $refresh = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $invoke -ProcessId $app.Id -WindowName 'Vibe Usage' -Name '刷新额度'
     $finished = Wait-LogLine 'quotas: refreshing=False scope=Codex ' 40000
@@ -439,14 +466,19 @@ try {
     Pump 25000
     $l = New-LogLines
     Show-Rows '外壳日志（暂停）' $l
-    # 4. The start-up read failed, so the backend has no result to reuse: the open's read reaches the
-    #    service, gets 500, and nothing asks again (the panel shows 「—」).
+    # Let the initial failure's one-minute open debounce expire before retrying.
+    $failed = Get-Content (Join-Path $logB 'shell.log') -Encoding utf8 | Where-Object { $_ -match 'usage: read failed' } | Select-Object -Last 1
+    if (-not $failed) { throw 'missing initial usage failure' }
+    $retryAt = (Get-LogStamp $failed).AddSeconds(61)
+    while ((Get-Date) -lt $retryAt) { Watch-Wait 500 }
     Focus-Form
     $tOpen = Get-Date
     Start-App @("--test-data-dir=$dataB", "--test-log-dir=$logB") | Out-Null
     Pump 8000
     $l = New-LogLines
     $openReads = @(Read-Jsonl $fakeLog $tOpen | Where-Object { $_.path -eq '/api/usage' })
+    $failedOpen = @(Read-Jsonl $fakeLog $tOpen)
+    Add-Result 'P2a 当前周期用量失败，只读今天的用量和时长，其他周期零请求' ($failedOpen.Count -eq 2 -and @($failedOpen | Where-Object period -ne 'today').Count -eq 0 -and @($failedOpen | Where-Object path -eq '/api/usage/activity').Count -eq 1)
     Show-Rows '开面板后假服务收到的用量请求（返回 500）' $openReads
     Add-Result "P2 开面板时假服务返回 500：/api/usage 只收到 $($openReads.Count) 次（应为 1），面板收到读取失败" ((Any $l 'show source=Relaunch') -and $openReads.Count -eq 1 -and (Any $l 'usage: read failed')) $l
     Key 0x1B

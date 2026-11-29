@@ -42,7 +42,7 @@ internal sealed partial class AppModel : IDisposable
     {
         this.backend = backend;
         waitingForStartupUsage = autostart;
-        // The demo's fixed clock and active time (the real backend reads neither yet).
+        // The demo clock and report are fixed for reproducible screenshots.
         if (DemoBackend.Find(backend) is { } demo)
         {
             Demo = demo;
@@ -61,6 +61,7 @@ internal sealed partial class AppModel : IDisposable
         watches.Add(backend.Subscribe(e =>
         {
             if (e is BackendEvent.ExitRequested) ExitRequested?.Invoke();
+            if (e is BackendEvent.ActivityChanged activity) Set(() => ReceiveActivity(activity.Value));
             // The reason can name the server; the log keeps only that a read failed.
             if (e is BackendEvent.UsageFailed failed)
             {
@@ -77,7 +78,8 @@ internal sealed partial class AppModel : IDisposable
                 LogSync(s);
             })));
         watches.Add(await backend.WatchAsync<AppSettings?>(async () => await backend.GetSettingsAsync(),
-            e => e is BackendEvent.SettingsChanged s ? (true, s.Value) : (false, null), s => Set(() => Settings = s)));
+            e => e is BackendEvent.SettingsChanged s ? (true, s.Value) : (false, null),
+            s => Set(() => { Settings = s; UpdateActivityFilters(); })));
         watches.Add(await backend.WatchAsync(backend.CachedUsageAsync,
             e => e is BackendEvent.UsageChanged u ? (true, u.Value) : (false, null), u => Set(() => { ReceiveUsage(u); LogUsage(u); })));
         ApplyStatus(await backend.GetAppStatusAsync());
@@ -179,6 +181,7 @@ internal sealed partial class AppModel : IDisposable
     public void Select(DisplayProvider? provider)
     {
         Panel.SelectedSubscription = provider;
+        UpdateActivityFilters();
         Changed?.Invoke();
     }
 

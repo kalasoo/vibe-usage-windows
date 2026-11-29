@@ -8,7 +8,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from netlog import Log, owner
 
@@ -45,8 +45,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _record(self):
         pid, name = owner(self.client_address, self.server.server_address)
+        query = parse_qs(urlsplit(self.path).query)
+        period = query.get('days', ['today' if 'from' in query and 'to' not in query else 'custom'])[0]
         log.write(pid=pid, process=name, method=self.command, path=urlsplit(self.path).path,
-                  host=self.headers.get('Host'), authorization=bool(self.headers.get('Authorization')))
+                  period=period, granularity=query.get('granularity', [None])[0],
+                  host=self.headers.get('Host'), authorization=bool(self.headers.get('Authorization')),
+                  vibe_key=self.headers.get('Authorization') == 'Bearer vu_chain_test_not_a_real_key',
+                  vendor_account=bool(self.headers.get('ChatGPT-Account-Id') or self.headers.get('Cookie')))
 
     def _send(self, status, body):
         data = json.dumps(body).encode()
@@ -63,6 +68,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {'error': 'internal'})
             else:
                 self._send(200, usage())
+        elif urlsplit(self.path).path == '/api/usage/activity':
+            start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            self._send(200, {'activeSeconds': 2220, 'workSeconds': 4440, 'parallel': 2,
+                             'firstBucketStart': start,
+                             'series': [{'periodStart': start, 'activeSeconds': 2220, 'workSeconds': 4440}]})
         else:
             self._send(404, {'error': 'not found'})
 

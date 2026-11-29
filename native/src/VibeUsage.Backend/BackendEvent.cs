@@ -8,6 +8,7 @@ public abstract record BackendEvent
     public sealed record SyncChanged(SyncState Value) : BackendEvent;
     public sealed record UsageChanged(UsageSnapshot Value) : BackendEvent;
     public sealed record UsageFailed(UsageError Value) : BackendEvent;
+    public sealed record ActivityChanged(ActivitySnapshot Value) : BackendEvent;
     public sealed record SettingsChanged(AppSettings Value) : BackendEvent;
     public sealed record QuotasChanged(QuotaCache Value) : BackendEvent;
     public sealed record CursorLoginUpdated(CursorLogin Value) : BackendEvent;
@@ -22,6 +23,7 @@ public abstract record BackendEvent
         "sync-state" => new SyncChanged(Wire.Read<SyncState>(payload)),
         "usage-updated" => new UsageChanged(Wire.Read<UsageSnapshot>(payload)),
         "usage-error" => new UsageFailed(Wire.Read<UsageError>(payload)),
+        "activity-updated" => new ActivityChanged(Wire.Read<ActivitySnapshot>(payload)),
         "settings-updated" => new SettingsChanged(Wire.Read<AppSettings>(payload)),
         "rate-limits-updated" => new QuotasChanged(Wire.Read<QuotaCache>(payload)),
         "cursor-login-updated" => new CursorLoginUpdated(Wire.Read<CursorLogin>(payload)),
