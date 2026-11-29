@@ -285,9 +285,14 @@ $l = New-LogLines
 Add-Result 'D 按住图标 0.9 秒再松开：收起不重开' ((-not (Any $l 'show source=')) -and (Any $l 'hide reason=')) $l
 
 # F: sample the first desktop frames of each of the three opens.
+$beforeOpeningChecks = $script:Results.Count
 try {
-    & "$PSScriptRoot/panel-opening.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-tray-open")
+    # Add-Result writes to this script's $script:Results.
+    . "$PSScriptRoot/panel-opening.ps1" -Rect $pr -Scale $s -IconX $ix -IconY $iy -Prefix (Join-Path $OutDir "$Tag-tray-open")
 } finally { Set-DarkTheme }
+# Each open contributes a backdrop, brightness and title check to the final report.
+$openingChecks = $script:Results.Count - $beforeOpeningChecks
+Add-Result "F 三次打开的采样结果已记入汇总（$openingChecks / 9）" ($openingChecks -eq 9)
 Pump 800
 $l = New-LogLines
 $shows = Count $l 'show source=TrayMouse'; $hides = Count $l 'hide reason='
