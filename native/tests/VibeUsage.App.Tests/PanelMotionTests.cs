@@ -78,6 +78,7 @@ public class PanelMotionTests
             hidden = true;
         });
         Assert.True(hidden);
+        Assert.Equal([PanelMotion.Open], snapped);
         Assert.False(motion.Closing);
         Assert.Equal(1, PanelMotion.DetailProgress(0, false));
         Assert.Equal(0, PanelMotion.DetailProgress(0, true));
