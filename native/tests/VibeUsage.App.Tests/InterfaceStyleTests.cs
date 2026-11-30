@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -69,38 +70,35 @@ public sealed class InterfaceStyleTests : IDisposable
         Assert.Equal(inSettings ? InterfaceStyle.Modern : InterfaceStyle.Classic, state.Style);
     }
 
-    [Fact]
-    public async Task VisibleClassicClockRefreshesOnlyAtMinuteIntervals()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VisiblePanelReadsOnOpenAndPeriodChangeButNotOnMinuteTicks(bool classic)
     {
         ShellLog.UseDirectory(root);
         var backend = DemoBackend.Create(new DemoScenario("classic"), new Inline());
         var respond = backend.Respond!;
-        int reads = 0, quotas = 0;
-        backend.Respond = (name, args) => {
-            if (name == "select_period")
-            {
-                Assert.True(args.GetProperty("classic").GetBoolean());
-                reads++;
-            }
-            if (name == "get_rate_limits")
-            {
-                Assert.False(args.GetProperty("force").GetBoolean());
-                quotas++;
-            }
+        var calls = new List<(string Name, bool Classic)>();
+        backend.Respond = (name, args) =>
+        {
+            calls.Add((name, args.TryGetProperty("classic", out var flag) && flag.GetBoolean()));
             return respond(name, args);
         };
-        using var app = new AppModel(backend, style: new(true));
+        using var app = new AppModel(backend, style: new(classic));
         await app.StartAsync();
-        var now = app.Now;
+        var now = new DateTimeOffset(app.Now.LocalDateTime.Date.AddHours(12));
         app.Clock = () => now;
         app.PanelOpening();
-        now = now.AddSeconds(30);
-        app.PanelClockTick();
-        Assert.Equal((0, 0), (reads, quotas));
-        now = now.AddSeconds(30);
-        app.PanelClockTick();
-        app.PanelClockTick();
-        Assert.Equal((1, 1), (reads, quotas));
+        Assert.Contains(("panel_opened", classic), calls);
+        calls.Clear();
+        for (int tick = 0; tick < 10; tick++)
+        {
+            now = now.AddSeconds(30);
+            app.PanelClockTick();
+        }
+        Assert.Empty(calls);
+        app.SelectPeriod(new(Period.SevenDays));
+        Assert.Equal(("select_period", classic), Assert.Single(calls));
     }
 
     [Fact]

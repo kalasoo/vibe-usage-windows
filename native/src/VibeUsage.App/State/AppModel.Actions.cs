@@ -76,6 +76,10 @@ internal sealed partial class AppModel
 
     public UpdateInfo? UpdateOffer { get; private set; }
     public bool CheckingUpdate { get; private set; }
+    private int updateChannelRevision;
+    private bool switchedBackToStable;
+    public string? UpdateChannelCaption => Settings?.UpdateChannel == UpdateChannel.Preview
+        ? "同时接收公测版和正式版。" : switchedBackToStable ? "保留当前版本，等更新的正式版。" : null;
     public string? UpdateCheckMessage { get; private set; }
     public string? InstallError { get; private set; }
     public UpdatePhase UpdatePhase { get; private set; }
@@ -100,19 +104,25 @@ internal sealed partial class AppModel
     public async Task CheckUpdateAsync()
     {
         if (CheckingUpdate || UpdatePhase == UpdatePhase.Installing || Status?.UpdatesAvailable != true) return;
+        int revision = updateChannelRevision;
         Set(() => { CheckingUpdate = true; UpdateCheckMessage = "检查中…"; });
         ShellLog.Write("settings: check for update");
         try
         {
             var info = await backend.CheckForUpdateAsync();
             // The watch owns the offer. A late command reply must not undo a withdrawal.
-            Set(() => UpdateCheckMessage = info == null ? "已是最新版本" : null);
+            if (revision == updateChannelRevision)
+                Set(() => UpdateCheckMessage = info == null ? "已是最新版本" : null);
         }
         catch (Exception ex)
         {
-            Set(() => UpdateCheckMessage = "检查失败：" + ActionError(ex));
+            if (revision == updateChannelRevision)
+            {
+                var error = ActionError(ex);
+                Set(() => UpdateCheckMessage = error == "预览更新清单暂不可用，请稍后重试" ? error : "检查失败：" + error);
+            }
         }
-        finally { Set(() => CheckingUpdate = false); }
+        finally { if (revision == updateChannelRevision) Set(() => CheckingUpdate = false); }
     }
 
     public async Task InstallUpdateAsync()

@@ -77,6 +77,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == '/update.pac':
+            pac = (b'function FindProxyForURL(url, host) {'
+                   b' return host == "github.com" ? "PROXY 127.0.0.1:18888" : "DIRECT"; }')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/x-ns-proxy-autoconfig')
+            self.send_header('Content-Length', str(len(pac)))
+            self.end_headers()
+            self.wfile.write(pac)
+            return
         days = parse_qs(urlsplit(self.path).query).get('days', [None])[0]
         hold = (urlsplit(self.path).path == '/api/usage' and days == '30'
                 and args.hold_thirty_day_usage and os.path.exists(args.hold_thirty_day_usage))

@@ -96,7 +96,18 @@ internal sealed partial class AppModel : IDisposable
             })));
         watches.Add(await backend.WatchAsync<AppSettings?>(async () => await backend.GetSettingsAsync(),
             e => e is BackendEvent.SettingsChanged s ? (true, s.Value) : (false, null),
-            s => Set(() => { Settings = s; UpdateActivityFilters(); })));
+            s => Set(() =>
+            {
+                if (Settings != null && s != null && Settings.UpdateChannel != s.UpdateChannel)
+                {
+                    updateChannelRevision++;
+                    switchedBackToStable = s.UpdateChannel == UpdateChannel.Stable;
+                    CheckingUpdate = false;
+                    UpdateCheckMessage = null;
+                }
+                Settings = s;
+                UpdateActivityFilters();
+            })));
         watches.Add(await backend.WatchAsync(backend.CachedUsageAsync,
             e => e is BackendEvent.UsageChanged u ? (true, u.Value) : (false, null), u => Set(() => { ReceiveUsage(u); LogUsage(u); }, usageOnly: true)));
         ApplyStatus(await backend.GetAppStatusAsync());
@@ -191,7 +202,6 @@ internal sealed partial class AppModel : IDisposable
     /// </summary>
     public void PanelOpening()
     {
-        lastClassicRefresh = Now;
         Panel.PanelDidOpen();
         ReadOnOpen();
     }
@@ -285,7 +295,6 @@ internal sealed partial class AppModel : IDisposable
             ClassicFilters.Clear();
             Panel.ClearFilters();
             Panel.Range = Classic ? new(Period.RollingDay) : UsageRange.Today;
-            lastClassicRefresh = Now;
             shownKey = null;
             pendingRead = null;
             requestedActivity = pendingActivity = null;

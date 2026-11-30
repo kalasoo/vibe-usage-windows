@@ -7,6 +7,76 @@ use tokio::time::sleep;
 
 const IDLE: Duration = Duration::from_millis(500);
 
+#[cfg(not(feature = "external-test-diagnostics"))]
+#[tokio::test]
+async fn selected_manifest_versions_missing_feed_and_recovery() {
+    use UpdateChannel::{Preview, Stable};
+    let test = Download::new().await;
+    for (channel, current, released, expected) in [
+        (Stable, "0.8.0", Some("0.8.0"), Ok(None)),
+        (Preview, "0.8.0", Some("0.8.2"), Ok(Some("0.8.2"))),
+        (Stable, "0.8.2", Some("0.8.0"), Ok(None)),
+        (Stable, "0.8.0", Some("0.8.4"), Ok(Some("0.8.4"))),
+        (Stable, "0.8.2", Some("0.8.4"), Ok(Some("0.8.4"))),
+        (Preview, "0.8.2", Some("0.8.4"), Ok(Some("0.8.4"))),
+        (Stable, "0.8.0", None, Ok(None)),
+        (
+            Preview,
+            "0.8.0",
+            None,
+            Err("预览更新清单暂不可用，请稍后重试"),
+        ),
+        (Preview, "0.8.0", Some("0.8.4"), Ok(Some("0.8.4"))),
+    ] {
+        let filename = if channel == Stable {
+            "latest.json"
+        } else {
+            "preview.json"
+        };
+        let path = format!("/vibe-cafe/vibe-usage-windows/releases/latest/download/{filename}");
+        assert_eq!(channel.manifest_url(), format!("https://github.com{path}"));
+        let local = format!("http://{}{path}", test.server.local_addr().unwrap());
+        let serve = async {
+            let (socket, _) = test.server.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+            let (status, body) = match released {
+                None => ("404 Not Found", String::new()),
+                Some(version) => ("200 OK", serde_json::json!({
+                    "version":version, "url":format!("https://example.invalid/{version}/setup.exe"),
+                    "sha256":"fixture-hash"
+                }).to_string()),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            reader
+                .into_inner()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        };
+        let (found, ()) = tokio::join!(fetch_update(&test.http, current, channel, &local), serve);
+        assert_eq!(
+            found
+                .as_ref()
+                .map(|o| o.as_ref().map(|i| i.version.as_str()))
+                .map_err(String::as_str),
+            expected
+        );
+        if let Ok(Some(info)) = found {
+            assert_eq!(
+                info.url,
+                format!("https://example.invalid/{}/setup.exe", info.version)
+            );
+            assert_eq!(info.sha256.as_deref(), Some("fixture-hash"));
+        }
+    }
+}
+
 struct Download {
     server: TcpListener,
     directory: TempDir,

@@ -2,6 +2,7 @@ use crate::services::{
     api_client, cursor_login, diagnostics, rate_limits, sync_engine, sync_history::SyncTrigger,
     updater,
 };
+use crate::state::UpdateChannel;
 use crate::{ActivityFilters, Backend, UpdateInfo, UsageQuery};
 use async_trait::async_trait;
 use serde::Serialize;
@@ -36,7 +37,11 @@ pub(crate) trait Network: Send + Sync {
         region: ZCodeQuotaRegion,
     ) -> Vec<ProviderRateLimit>;
     async fn sync(&self, app: &Backend) -> sync_engine::CliRun;
-    async fn update(&self, app: &Backend) -> Result<Option<UpdateInfo>, String>;
+    async fn update(
+        &self,
+        app: &Backend,
+        channel: UpdateChannel,
+    ) -> Result<Option<UpdateInfo>, String>;
     fn cursor_support(&self, app: &Backend);
     async fn diagnostics(&self, app: &Backend) -> String;
 }
@@ -77,8 +82,18 @@ impl Network for Live {
     async fn sync(&self, app: &Backend) -> sync_engine::CliRun {
         sync_engine::run_cli_sync(app).await
     }
-    async fn update(&self, app: &Backend) -> Result<Option<UpdateInfo>, String> {
-        updater::check(app).await
+    async fn update(
+        &self,
+        app: &Backend,
+        channel: UpdateChannel,
+    ) -> Result<Option<UpdateInfo>, String> {
+        updater::fetch_update(
+            &app.ctx().http,
+            &app.options().version,
+            channel,
+            channel.manifest_url(),
+        )
+        .await
     }
     fn cursor_support(&self, app: &Backend) {
         cursor_login::check_support(app);
@@ -113,7 +128,7 @@ impl Backend {
             let app = self.clone();
             self.spawn(async move {
                 loop {
-                    let _ = app.0.network.update(&app).await;
+                    let _ = updater::check(&app, true).await;
                     tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
                 }
             });

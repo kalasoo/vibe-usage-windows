@@ -11,6 +11,8 @@
     "quotaSelectedTabId": null,
     "quotaSelectionInitialized": false,
     "zCodeQuotaRegion": "bigModel",
-    "egressMode": "auto"
+    "egressMode": "auto",
+    "updateChannel": "stable",
+    "autoCheckUpdates": true
   }
 }

@@ -432,14 +432,6 @@ internal sealed partial class AppModel
     public void PanelClockTick()
     {
         var today = Today();
-        if (Classic && Now - lastClassicRefresh >= TimeSpan.FromMinutes(1))
-        {
-            lastClassicRefresh = Now;
-            RememberDay(today);
-            if (!QuotasBusy) Run(() => backend.GetRateLimitsAsync(false), "get_rate_limits");
-            if (IsConfigured && !ClassicLoading) ReadUsage(SelectionRead());
-            return;
-        }
         if (readDay is not { } day || day == today) return;
         RememberDay(today);
         if (!IsConfigured) return;
@@ -448,8 +440,6 @@ internal sealed partial class AppModel
         if (!results.ContainsKey(read.Key)) pendingRead = read;
         ReadUsage(read);
     }
-
-    private DateTimeOffset lastClassicRefresh;
 
     private async void ReadUsage(UsageRead read, bool selectionChanged = false)
     {

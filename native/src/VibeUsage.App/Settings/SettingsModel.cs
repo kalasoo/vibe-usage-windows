@@ -87,6 +87,35 @@ internal sealed class SettingsModel : IDisposable
     public bool CheckingUpdate => app.CheckingUpdate;
     public string? UpdateMessage => app.UpdateCheckMessage ?? app.InstallError;
     public UpdatePhase UpdatePhase => app.UpdatePhase;
+    public bool SavingUpdatePreference { get; private set; }
+    public string? UpdatePreferenceError { get; private set; }
+
+    public void SetUpdateChannel(UpdateChannel channel)
+    {
+        if (UpdatePhase != UpdatePhase.Installing && Settings?.UpdateChannel != channel)
+            SaveUpdatePreference(SettingChange.UpdateChannel(channel));
+    }
+
+    public void SetAutoCheckUpdates(bool enabled) => SaveUpdatePreference(SettingChange.AutoCheckUpdates(enabled));
+
+    private async void SaveUpdatePreference(SettingChange change)
+    {
+        if (Status?.UpdatesAvailable != true || Settings == null || SavingUpdatePreference) return;
+        SavingUpdatePreference = true;
+        UpdatePreferenceError = null;
+        Changed?.Invoke();
+        try { await backend.UpdateSettingAsync(change); }
+        catch (Exception ex)
+        {
+            Failed("update_setting", ex);
+            UpdatePreferenceError = "更新偏好保存失败，请重试";
+        }
+        finally
+        {
+            SavingUpdatePreference = false;
+            Changed?.Invoke();
+        }
+    }
     public bool DiagnosticsBusy { get; private set; }
     /// <summary>What was collected and copied: the preview shows this same text.</summary>
     public string? DiagnosticsText { get; private set; }
@@ -166,6 +195,7 @@ internal sealed class SettingsModel : IDisposable
         DiagnosticsCopied = false;
         DiagnosticsMessage = null;
         ExportMessage = null;
+        UpdatePreferenceError = null;
         app.DismissSettingsMessages();
     }
 
@@ -614,8 +644,12 @@ internal sealed class SettingsModel : IDisposable
 
     // -- 关于 ---------------------------------------------------------------------------------------
 
-    /// <summary>「检查更新…」: GitHub's latest.json, only when clicked. A recheck can also withdraw an offer.</summary>
-    public void CheckUpdate() => _ = app.CheckUpdateAsync();
+    /// <summary>「检查更新…」 checks the selected feed. A recheck can also withdraw an offer.</summary>
+    public void CheckUpdate()
+    {
+        UpdatePreferenceError = null;
+        _ = app.CheckUpdateAsync();
+    }
 
     public void InstallUpdate() => _ = app.InstallUpdateAsync();
 

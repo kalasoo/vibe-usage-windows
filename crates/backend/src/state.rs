@@ -114,6 +114,38 @@ pub struct UpdateInfo {
     pub sha256: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Preview,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdatePreferences {
+    pub update_channel: UpdateChannel,
+    pub auto_check_updates: bool,
+}
+
+impl Default for UpdatePreferences {
+    fn default() -> Self {
+        Self {
+            update_channel: UpdateChannel::Stable,
+            auto_check_updates: true,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Updates {
+    pub preferences: UpdatePreferences,
+    pub generation: u64,
+    pub offer: Option<UpdateInfo>,
+    pub installing: bool,
+}
+
 #[derive(Default)]
 pub struct RateLimitCache {
     pub refreshing: bool,
@@ -209,7 +241,7 @@ pub struct AppCtx {
     /// Prevent overlapping UI events from launching duplicate network/probe work.
     pub rate_limit_refresh: tokio::sync::Mutex<()>,
     pub rate_limits: Mutex<RateLimitCache>,
-    pub update_info: Mutex<Option<UpdateInfo>>,
+    pub updates: Mutex<Updates>,
     /// False while a login launch (`--autostart`) waits for the user's proxy
     /// (`system_proxy::wait_for_launch_proxy`): usage reads, quota reads and
     /// syncs share that wait (`wait_launch_network`). True otherwise.
@@ -232,6 +264,10 @@ impl AppCtx {
         version: &str,
     ) -> Self {
         let settings_path = app_config_dir.join("settings.json");
+        let preferences = std::fs::read(app_config_dir.join("update-preferences.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         let raw_settings = std::fs::read_to_string(&settings_path).ok();
         let raw_object = raw_settings
             .as_deref()
@@ -304,7 +340,10 @@ impl AppCtx {
             scheduler_task: Mutex::new(None),
             rate_limit_refresh: tokio::sync::Mutex::new(()),
             rate_limits: Mutex::new(RateLimitCache::default()),
-            update_info: Mutex::new(None),
+            updates: Mutex::new(Updates {
+                preferences,
+                ..Default::default()
+            }),
             launch_network: tokio::sync::watch::channel(network_ready).0,
             cursor_login: Default::default(),
         }
@@ -333,14 +372,14 @@ impl AppCtx {
     pub fn update_settings(
         &self,
         edit: impl FnOnce(&mut AppSettings),
-    ) -> Result<AppSettings, String> {
+    ) -> Result<(), String> {
         let mut current = self.settings.lock().unwrap();
         let mut next = current.clone();
         edit(&mut next);
         let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
         vibe_core::config::atomic_write(&self.settings_path, &bytes).map_err(|e| e.to_string())?;
-        *current = next.clone();
-        Ok(next)
+        *current = next;
+        Ok(())
     }
 
     pub fn hostname() -> Option<String> {

@@ -59,6 +59,7 @@ internal sealed record DestinationArgs(string Destination);
 [JsonSerializable(typeof(BackendError))]
 [JsonSerializable(typeof(Provider?))]
 [JsonSerializable(typeof(EgressMode))]
+[JsonSerializable(typeof(UpdateChannel))]
 [JsonSerializable(typeof(Dictionary<string, JsonElement>))]
 [JsonSerializable(typeof(Provider[]))]
 [JsonSerializable(typeof(JsonElement))]
@@ -79,6 +80,8 @@ public sealed class SettingChange
     public static SettingChange ShowCostInTray(bool value) => new("showCostInTray", Wire.Element(value));
     public static SettingChange ShowTokensInTray(bool value) => new("showTokensInTray", Wire.Element(value));
     public static SettingChange EgressMode(EgressMode value) => new("egressMode", Wire.Element(value));
+    public static SettingChange UpdateChannel(UpdateChannel value) => new("updateChannel", Wire.Element(value));
+    public static SettingChange AutoCheckUpdates(bool value) => new("autoCheckUpdates", Wire.Element(value));
     public static SettingChange QuotaProductOrder(Provider[] value) => new("quotaProductOrder", Wire.Element(value));
     public static SettingChange QuotaSelectedTabId(Provider? value) => new("quotaSelectedTabId", Wire.Element(value));
 }

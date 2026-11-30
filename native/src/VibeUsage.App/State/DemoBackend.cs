@@ -56,6 +56,8 @@ internal sealed class DemoData
     private readonly DemoSettingsScene? settingsScene;
     private bool linked;
     private bool showCost = true, showTokens;
+    private string updateChannel = "stable";
+    private bool autoCheckUpdates = true, hasUpdate;
     private string region = "bigModel", egress = "auto";
     private bool bigModelKey, zAiKey;
     private bool launchAtLogin;
@@ -80,6 +82,7 @@ internal sealed class DemoData
     public DemoData(DemoScenario scenario, DateTimeOffset now, DemoSettingsScene? settings = null)
     {
         scene = DemoScenes.For(scenario);
+        hasUpdate = scene.Id == "136b";
         if (scenario.Id == "classic")
         {
             using var stream = typeof(DemoData).Assembly.GetManifestResourceStream("classic-fixture.json")!;
@@ -207,7 +210,11 @@ internal sealed class DemoData
                     ["isDev"] = false,
                     ["runtimeAvailable"] = true,
                     ["testDiagnosticsAvailable"] = settingsScene?.TestBuild ?? false,
+#if EXTERNAL_TEST
+                    ["updatesAvailable"] = false,
+#else
                     ["updatesAvailable"] = true,
+#endif
                 };
                 if (linked) status["apiKeyDisplay"] = "vbu_k3f9...a41c";
                 return Element(status);
@@ -235,7 +242,8 @@ internal sealed class DemoData
                 return Element(SyncState(syncStatus));
             case "get_update_info":
             case "check_for_update":
-                if (scene.Id != "136b") return Element(null);
+                if (name == "check_for_update") hasUpdate = scene.Id == "136b";
+                if (!hasUpdate) return Element(null);
                 var update = new JsonObject { ["version"] = "0.8.1", ["url"] = "https://example.invalid/update" };
                 if (name == "check_for_update")
                     fake.Publish(new BackendEvent.UpdateAvailable(Typed(update, b => b.GetUpdateInfoAsync())!));
@@ -332,6 +340,13 @@ internal sealed class DemoData
                 if (change.TryGetProperty("showCostInTray", out var cost)) showCost = cost.GetBoolean();
                 if (change.TryGetProperty("showTokensInTray", out var tokens)) showTokens = tokens.GetBoolean();
                 if (change.TryGetProperty("egressMode", out var mode)) egress = mode.GetString() ?? "auto";
+                if (change.TryGetProperty("autoCheckUpdates", out var enabled)) autoCheckUpdates = enabled.GetBoolean();
+                if (change.TryGetProperty("updateChannel", out var channel) && channel.GetString() != updateChannel)
+                {
+                    updateChannel = channel.GetString()!;
+                    hasUpdate = false;
+                    fake.Publish(new BackendEvent.UpdateCleared());
+                }
             }
         }
         return PublishSettings(fake);
@@ -396,6 +411,8 @@ internal sealed class DemoData
                 ["quotaSelectionInitialized"] = true,
                 ["zCodeQuotaRegion"] = region,
                 ["egressMode"] = egress,
+                ["updateChannel"] = updateChannel,
+                ["autoCheckUpdates"] = autoCheckUpdates,
                 ["lastSuccessfulSyncAt"] = lastSync.ToUnixTimeMilliseconds(),
             };
         }
