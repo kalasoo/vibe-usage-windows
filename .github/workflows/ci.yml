@@ -82,6 +82,18 @@ jobs:
       - name: Frontend build
         run: pnpm build
 
+      - name: Capture frozen panel reference with the native classic fixture
+        shell: pwsh
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP/classic-browser" playwright-core@1.56.1 --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:NODE_PATH = "$env:RUNNER_TEMP/classic-browser/node_modules"
+          node native/ci/tauri-classic-reference.cjs "$env:RUNNER_TEMP/classic-reference"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tauri-classic-reference
+          path: ${{ runner.temp }}/classic-reference/
+
       # tauri.windows.conf.json declares resources/node/node.exe as a bundle
       # resource — tauri-build validates its existence even for cargo check.
       - name: Bundle Node runtime

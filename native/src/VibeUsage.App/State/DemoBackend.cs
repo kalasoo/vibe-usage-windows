@@ -70,6 +70,8 @@ internal sealed class DemoData
     public const long TotalTokens = 65_500_000;
 
     private readonly DemoUsage usage;
+    private readonly JsonObject? classicFixture;
+    private string? selectedTab;
     private UsageQuery? firstUsageRead;
     private JsonElement? cachedUsage;
     private int linkStarts, installStarts;
@@ -78,6 +80,12 @@ internal sealed class DemoData
     public DemoData(DemoScenario scenario, DateTimeOffset now, DemoSettingsScene? settings = null)
     {
         scene = DemoScenes.For(scenario);
+        if (scenario.Id == "classic")
+        {
+            using var stream = typeof(DemoData).Assembly.GetManifestResourceStream("classic-fixture.json")!;
+            classicFixture = JsonNode.Parse(stream)!.AsObject();
+            now = DateTimeOffset.Parse((string)classicFixture["now"]!, CultureInfo.InvariantCulture);
+        }
         this.now = now;
         readings = new DemoReadings(now);
         usage = new DemoUsage(scene, now, TimeZoneInfo.Local);
@@ -85,10 +93,12 @@ internal sealed class DemoData
         settingsScene = settings;
         selected = settings?.Selected ?? scene.Subscriptions;
         order = settings?.Order ?? scene.Subscriptions;
+        if (classicFixture != null)
+            order = selected = classicFixture["get_rate_limits"]!.AsArray().Select(q => (string)q!["provider"]!).ToArray();
         linked = settings?.Linked ?? (scene.Id != "136j");
         if (linked && !scene.StartupWait && !scene.UsageHangs && !scene.UsageFails)
             cachedUsage = Element(new JsonObject { ["query"] = new JsonObject { ["kind"] = "days", ["days"] = 1 },
-                ["data"] = usage.Response(new UsageQuery.Days(1)) });
+                ["data"] = UsageResponse(new UsageQuery.Days(1)) });
         bigModelKey = settings?.ZCodeKey ?? false;
         cursorState = settings?.Cursor ?? "signedOut";
         cursorEmail = cursorState is "signedIn" or "expired" ? "name@example.com" : null;
@@ -153,7 +163,7 @@ internal sealed class DemoData
                 PublishSafe(fake, new BackendEvent.UsageFailed(new UsageError(query, "读取失败")));
                 return Task.FromResult(Element(null));
             }
-            var data = usage.Response(query);
+            var data = UsageResponse(query);
             var snapshot = new JsonObject { ["query"] = JsonNode.Parse(args.GetProperty("query").GetRawText()), ["data"] = data };
             cachedUsage = Element(snapshot);
             if (name != "panel_opened") return Task.FromResult(Element(data));
@@ -164,6 +174,7 @@ internal sealed class DemoData
     }
 
     private static JsonObject EmptyUsage() => new() { ["buckets"] = new JsonArray(), ["hasAnyData"] = false };
+    private JsonNode UsageResponse(UsageQuery query) => classicFixture?["fetch_usage"]?.DeepClone() ?? usage.Response(query);
 
     private static void PublishSafe(FakeBackend fake, BackendEvent e)
     {
@@ -293,6 +304,7 @@ internal sealed class DemoData
     /// <summary>The product catalogue: all eight, detected unless the scene says otherwise.</summary>
     private JsonArray Products()
     {
+        if (classicFixture != null) return classicFixture["get_quota_products"]!.DeepClone().AsArray();
         (string Id, string Name)[] catalog =
         [
             ("codex", "Codex"), ("claudeCode", "Claude"), ("cursor", "Cursor"), ("kimi-code", "Kimi Code"),
@@ -316,6 +328,7 @@ internal sealed class DemoData
             {
                 if (change.TryGetProperty("quotaProductOrder", out var list))
                     order = list.EnumerateArray().Select(e => e.GetString() ?? "").Where(e => e.Length > 0).ToArray();
+                if (change.TryGetProperty("quotaSelectedTabId", out var tab)) selectedTab = tab.GetString();
                 if (change.TryGetProperty("showCostInTray", out var cost)) showCost = cost.GetBoolean();
                 if (change.TryGetProperty("showTokensInTray", out var tokens)) showTokens = tokens.GetBoolean();
                 if (change.TryGetProperty("egressMode", out var mode)) egress = mode.GetString() ?? "auto";
@@ -379,7 +392,7 @@ internal sealed class DemoData
                 ["claudeRateLimitEnabled"] = true,
                 ["selectedQuotaProductIds"] = Strings(selected),
                 ["quotaProductOrder"] = Strings(order),
-                ["quotaSelectedTabId"] = null,
+                ["quotaSelectedTabId"] = selectedTab,
                 ["quotaSelectionInitialized"] = true,
                 ["zCodeQuotaRegion"] = region,
                 ["egressMode"] = egress,
@@ -391,6 +404,7 @@ internal sealed class DemoData
     /// <summary>The scene's readings of the enabled subscriptions.</summary>
     private JsonArray Quotas()
     {
+        if (classicFixture != null) return classicFixture["get_rate_limits"]!.DeepClone().AsArray();
         var all = readings.For(scene);
         if (settingsScene?.Warnings == true)
             foreach (var q in DemoSettings.Warnings(readings)) all[(string)q["provider"]!] = q;

@@ -29,9 +29,9 @@ DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_HOME="$(pwd)/.display-c
 | `RecentUsageFigures`、`RecentUsageChart` | 用服务端去重的活跃时长和 AI 工时、快照、主指标及单位生成数字、坐标轴、峰值和每格悬停内容。曲线的横坐标为 0–1。 |
 | `UsageReadKey`、`ActivityReadKey`、`UsageFiguresKeeper` | 调用方在换账号、换服务器、重置配置时递增账号代次。用量键包含代次、周期和时区，今天及 24H 还包含当地日期。活跃时长键再加生效的工具和终端。将当前周期最近一次成功的快照传给 keeper，并告知是否等待读取，即可区分当前数字、变淡的旧数字、加载和读取失败。 |
 
-用量缓存保存该周期返回的完整用量桶。切换模型时用同一批桶和新筛选重建 `UsageDisplaySnapshot`。活跃时长由服务端单独汇总，`LoadedActivity.For` 只接受与当前条件相符的结果。
+新版按终端、工具、模型筛选。切换模型时用该周期缓存的用量桶重建 `UsageDisplaySnapshot`。活跃时长由服务端单独汇总，`LoadedActivity.For` 只接受与当前条件相符的结果。打开面板后的快捷周期预取至少间隔 60 秒，每次最多 8 个请求，预取的结果在 5 分钟内复用。
 
-Windows 按总票 #85 决定 1 只提供新版，筛选和分布的维度为终端、工具、模型。Claude 桌面端记录沿用 Windows 的四种失败原因、来源说明和记录时间，凭据管理器读取失败及 ZCode 两个区域沿用 Windows 文案。外壳上报打开、换周期和有效筛选变化，Rust 后端负责读取和预取。启动及同步成功只读当前周期和当前筛选。打开面板时先等当前用量和时长读完，只要用量读取成功，就预取其余快捷周期。预取至少间隔 60 秒，每次最多多读 8 个请求，其他周期的后台读取 5 分钟内复用。换周期可接上在途读取，切换模型只重算展示。
+经典沿用 Tauri 的 24H 默认周期和四维筛选，项目分布来自用量桶，活跃时长来自同一回复的会话。两种样式沿用 Windows 的 Claude 桌面端记录来源和时间、凭据管理器错误及 ZCode 区域文案。样式可在「设置 → 通用」切换。CI 的 `--test-demo=classic` 与冻结前端共用 `native/ci/classic-fixture.json`。
 
 ## 原生外壳
 

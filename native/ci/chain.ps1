@@ -75,6 +75,8 @@ function Install-App {
 function New-DataDir([string]$Name, [string]$EgressMode, [string[]]$Providers = @('codex')) {
     $dir = Join-Path $Data $Name
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'roaming') | Out-Null
+    # These scenarios exercise the modern dashboard's activity requests and prefetch.
+    'Modern' | Set-Content (Join-Path $dir 'roaming\interface-style.txt') -Encoding ascii
     # The fake Codex token below makes its account request visible to the local HTTPS service.
     @{
         showCostInTray = $true; showTokensInTray = $false; codexRateLimitEnabled = $true; claudeRateLimitEnabled = $false

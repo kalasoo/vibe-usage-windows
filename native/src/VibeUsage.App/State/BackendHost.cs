@@ -20,7 +20,7 @@ namespace VibeUsage.App.State;
 /// </summary>
 internal static class BackendHost
 {
-    public static IBackend Create(LaunchOptions options, SynchronizationContext context)
+    public static IBackend Create(LaunchOptions options, SynchronizationContext context, bool classic)
     {
         if (options.FakeBackend)
         {
@@ -31,6 +31,7 @@ internal static class BackendHost
         var metadata = typeof(BackendHost).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>();
         var host = new HostOptions(roaming, local, AppContext.BaseDirectory, AppVersion, options.Autostart)
         {
+            Classic = classic,
             AppBuild = metadata.FirstOrDefault(a => a.Key == "AppBuild")?.Value,
             AppCommit = metadata.FirstOrDefault(a => a.Key == "AppCommit")?.Value,
         };

@@ -46,9 +46,16 @@ internal sealed partial class AppModel : IDisposable
     /// <summary>The backend asked the host to quit (an update is being installed).</summary>
     public event Action? ExitRequested;
 
-    public AppModel(IBackend backend, bool autostart = false)
+    public StylePreference Style { get; }
+    public bool Classic => Style.Style == InterfaceStyle.Classic;
+    public ClassicFilters ClassicFilters { get; } = new();
+    public QuotaProduct[] Products { get; private set; } = [];
+
+    public AppModel(IBackend backend, bool autostart = false, StylePreference? style = null)
     {
         this.backend = backend;
+        Style = style ?? new();
+        if (Classic) Panel.Range = new(Period.RollingDay);
         waitingForStartupUsage = autostart;
         // The demo clock and report are fixed for reproducible screenshots.
         if (DemoBackend.Find(backend) is { } demo)
@@ -76,7 +83,7 @@ internal sealed partial class AppModel : IDisposable
             if (e is BackendEvent.UsageFailed(var failed) && ReadForEvent(failed.Query, failed.Context) is { } failedRead)
             {
                 ShellLog.Write("usage: read failed");
-                Set(() => { waitingForStartupUsage = false; Fail(failedRead); }, usageOnly: true);
+                Set(() => { waitingForStartupUsage = false; Fail(failedRead, failed.Error); }, usageOnly: true);
             }
         }));
         watches.Add(await backend.WatchQuotasAsync(q => Set(() => { Quotas = q; LogQuotas(q); })));
@@ -105,7 +112,7 @@ internal sealed partial class AppModel : IDisposable
         try
         {
             var products = await backend.GetQuotaProductsAsync();
-            Set(() => Detected = products.Where(p => p.IsDetected).Select(p => DisplayMapping.Provider(p.Provider)).ToHashSet());
+            UpdateDetected(products);
         }
         catch (Exception ex)
         {
@@ -184,6 +191,7 @@ internal sealed partial class AppModel : IDisposable
     /// </summary>
     public void PanelOpening()
     {
+        lastClassicRefresh = Now;
         Panel.PanelDidOpen();
         ReadOnOpen();
     }
@@ -261,7 +269,48 @@ internal sealed partial class AppModel : IDisposable
 
     /// <summary>「重新检测」 in Settings found the products again: the panel's 「未检测到安装」 follows.</summary>
     public void UpdateDetected(IEnumerable<QuotaProduct> products) =>
-        Set(() => Detected = products.Where(p => p.IsDetected).Select(p => DisplayMapping.Provider(p.Provider)).ToHashSet());
+        Set(() =>
+        {
+            Products = products.ToArray();
+            Detected = Products.Where(p => p.IsDetected).Select(p => DisplayMapping.Provider(p.Provider)).ToHashSet();
+        });
+
+    public void ChangeStyle(Action<StylePreference> change)
+    {
+        var previous = Style.Style;
+        change(Style);
+        if (previous != Style.Style)
+        {
+            Panel.PanelDidOpen();
+            ClassicFilters.Clear();
+            Panel.ClearFilters();
+            Panel.Range = Classic ? new(Period.RollingDay) : UsageRange.Today;
+            lastClassicRefresh = Now;
+            shownKey = null;
+            pendingRead = null;
+            requestedActivity = pendingActivity = null;
+            var read = SelectionRead();
+            if (IsConfigured && !results.ContainsKey(read.Key)) pendingRead = read;
+            // Rust also remembers the skin and query when signed out, for the first sync after linking.
+            ReadUsage(read);
+        }
+        NotifyChanged();
+    }
+
+    public string? ClassicQuotaError { get; private set; }
+    public async void SaveClassicQuotaView(SettingChange change)
+    {
+        try
+        {
+            await backend.UpdateSettingAsync(change);
+            if (ClassicQuotaError != null) Set(() => ClassicQuotaError = null);
+        }
+        catch (Exception ex)
+        {
+            var error = ActionError(ex);
+            if (ClassicQuotaError != error) Set(() => ClassicQuotaError = error);
+        }
+    }
 
     private static async void Run(Func<Task> action, string what)
     {

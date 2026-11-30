@@ -1,0 +1,124 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using VibeUsage.App.Shell;
+using VibeUsage.App.State;
+using VibeUsage.Display;
+using Xunit;
+
+namespace VibeUsage.App.Tests;
+
+public sealed class InterfaceStyleTests : IDisposable
+{
+    private readonly string root = Directory.CreateTempSubdirectory().FullName;
+    private StylePreference Launch() => new(root, Path.Combine(root, "local"));
+    public void Dispose() => Directory.Delete(root, recursive: true);
+    private sealed class Inline : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object? state) => callback(state);
+    }
+
+    [Fact]
+    public void FirstLaunchPrecedesBackendSettingsAndRemainsModernOnRestart()
+    {
+        var first = Launch();
+        Assert.Equal(InterfaceStyle.Modern, first.Style);
+        File.WriteAllText(Path.Combine(root, "settings.json"), "{}");
+        var again = Launch();
+        Assert.Equal(InterfaceStyle.Modern, again.Style);
+        Assert.False(again.SwitchBack || again.Invite);
+    }
+
+    [Theory]
+    [InlineData("settings.json")]
+    [InlineData("window-size.json")]
+    [InlineData("sync-history.json")]
+    [InlineData("local/EBWebView")]
+    public void UpgradeKeepsInvitationUntilAnsweredAcrossRollbacks(string marker)
+    {
+        if (marker.Contains('/')) Directory.CreateDirectory(Path.Combine(root, marker));
+        else File.WriteAllText(Path.Combine(root, marker), "{}");
+        var first = Launch();
+        Assert.Equal(InterfaceStyle.Classic, first.Style);
+        first.Select(InterfaceStyle.Classic);
+        Assert.True(Launch().Invite);
+        Launch().TryModern();
+        // The old app reserializes only settings it understands.
+        File.WriteAllText(Path.Combine(root, "settings.json"), """{"showTokensInTray":false}""");
+        var modern = Launch();
+        Assert.Equal(InterfaceStyle.Modern, modern.Style);
+        Assert.False(modern.Invite);
+        Assert.True(modern.SwitchBack);
+        modern.Dismiss();
+        Assert.False(Launch().SwitchBack);
+        Launch().Select(InterfaceStyle.Classic);
+        Assert.False(Launch().Invite);
+        Assert.Equal(InterfaceStyle.Classic, Launch().Style);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NotNowAndSwitchingInGeneralSettingsEndTheInvitation(bool inSettings)
+    {
+        File.WriteAllText(Path.Combine(root, "settings.json"), "{}");
+        if (inSettings) Launch().Select(InterfaceStyle.Modern); else Launch().Dismiss();
+        var state = Launch();
+        Assert.False(state.SwitchBack || state.Invite);
+        Assert.Equal(inSettings ? InterfaceStyle.Modern : InterfaceStyle.Classic, state.Style);
+    }
+
+    [Fact]
+    public async Task VisibleClassicClockRefreshesOnlyAtMinuteIntervals()
+    {
+        ShellLog.UseDirectory(root);
+        var backend = DemoBackend.Create(new DemoScenario("classic"), new Inline());
+        var respond = backend.Respond!;
+        int reads = 0, quotas = 0;
+        backend.Respond = (name, args) => {
+            if (name == "select_period")
+            {
+                Assert.True(args.GetProperty("classic").GetBoolean());
+                reads++;
+            }
+            if (name == "get_rate_limits")
+            {
+                Assert.False(args.GetProperty("force").GetBoolean());
+                quotas++;
+            }
+            return respond(name, args);
+        };
+        using var app = new AppModel(backend, style: new(true));
+        await app.StartAsync();
+        var now = app.Now;
+        app.Clock = () => now;
+        app.PanelOpening();
+        now = now.AddSeconds(30);
+        app.PanelClockTick();
+        Assert.Equal((0, 0), (reads, quotas));
+        now = now.AddSeconds(30);
+        app.PanelClockTick();
+        app.PanelClockTick();
+        Assert.Equal((1, 1), (reads, quotas));
+    }
+
+    [Fact]
+    public async Task ScreenshotSceneUsesClassicPeriodAndBothProjectDimensionsFromTheWire()
+    {
+        ShellLog.UseDirectory(Path.Combine(Path.GetTempPath(), "vu-app-tests"));
+        using var app = new AppModel(DemoBackend.Create(new DemoScenario("classic"), new Inline()), style: new(true));
+        await app.StartAsync();
+        Assert.Equal(Period.RollingDay, app.Panel.Range.Period);
+        Assert.True(app.ClassicHasData);
+        Assert.Equal(909500, app.ClassicFigures().Total.TotalTokens);
+        app.ClassicFilters[ClassicDimension.Project].Add("Atlas");
+        var filtered = app.ClassicFigures();
+        Assert.Equal(332500, filtered.Total.TotalTokens);
+        Assert.Equal(2400, filtered.ActiveSeconds);
+        Assert.Equal("Atlas", Assert.Single(filtered.Slices(ClassicDimension.Project)).Label);
+        app.ChangeStyle(s => s.Select(InterfaceStyle.Modern));
+        Assert.Equal(Period.Today, app.Panel.Range.Period);
+        Assert.False(app.ClassicFilters.Active);
+    }
+}

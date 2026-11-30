@@ -148,6 +148,7 @@ internal sealed partial class PanelWindow
     {
         if (!model.Panel.FilterMenuOpen && menuLayer.Children.Count == 0) return;
         model.Panel.FilterMenuOpen = false;
+        classicDropdown = null;
         submenu = null;
         customDraft = null;
         dateText.Clear();

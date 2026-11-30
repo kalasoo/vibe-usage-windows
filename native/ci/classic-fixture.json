@@ -1,0 +1,36 @@
+{
+  "now": "2026-11-28T15:42:00Z",
+  "get_quota_products": [
+    {"provider":"codex","displayName":"Codex","availability":"ready","isDetected":true},
+    {"provider":"claudeCode","displayName":"Claude","availability":"ready","isDetected":true},
+    {"provider":"cursor","displayName":"Cursor","availability":"ready","isDetected":false},
+    {"provider":"kimi-code","displayName":"Kimi Code","availability":"ready","isDetected":false},
+    {"provider":"grok","displayName":"Grok","availability":"ready","isDetected":false},
+    {"provider":"opencode-go","displayName":"OpenCode Go","availability":"ready","isDetected":false},
+    {"provider":"zcode","displayName":"ZCode","availability":"ready","isDetected":false},
+    {"provider":"antigravity","displayName":"Antigravity / AGY","availability":"ready","isDetected":false}
+  ],
+  "get_rate_limits": [
+    {"provider":"codex","status":{"kind":"ok"},"planLabel":"Plus","fiveHour":{"utilization":35,"windowDuration":18000,"resetsAt":1795884120},"sevenDay":{"utilization":74,"windowDuration":604800,"resetsAt":1796100120}},
+    {"provider":"claudeCode","status":{"kind":"ok"},"planLabel":"Pro","fiveHour":{"utilization":62},"sevenDay":{"utilization":18}}
+  ],
+  "fetch_usage": {
+    "hasAnyData": true,
+    "names": {
+      "sources":{"codex":"Codex CLI","claude-code":"Claude Code"},
+      "models":{"gpt":"GPT","sonnet":"Sonnet"},
+      "modelFamilies":{"gpt":"openai","sonnet":"claude"},
+      "families":[{"key":"openai","label":"GPT","provider":"OpenAI"},{"key":"claude","label":"Claude","provider":"Anthropic"}]
+    },
+    "buckets": [
+      {"source":"codex","hostname":"Laptop","project":"Atlas","model":"gpt","bucketStart":"2026-11-27T20:00:00Z","inputTokens":45000,"cachedInputTokens":12000,"outputTokens":8000,"reasoningOutputTokens":500,"totalTokens":65500,"estimatedCost":1.75},
+      {"source":"claude-code","hostname":"Desktop","project":"Studio","model":"sonnet","bucketStart":"2026-11-28T08:00:00Z","inputTokens":87000,"cachedInputTokens":220000,"outputTokens":16000,"reasoningOutputTokens":0,"totalTokens":323000,"estimatedCost":2.8},
+      {"source":"codex","hostname":"Desktop","project":"Studio","model":"gpt","bucketStart":"2026-11-28T11:00:00Z","inputTokens":72000,"cachedInputTokens":149000,"outputTokens":31000,"reasoningOutputTokens":2000,"totalTokens":254000,"estimatedCost":3.45},
+      {"source":"claude-code","hostname":"Laptop","project":"Atlas","model":"sonnet","bucketStart":"2026-11-28T15:00:00Z","inputTokens":43000,"cachedInputTokens":185000,"outputTokens":39000,"reasoningOutputTokens":0,"totalTokens":267000,"estimatedCost":3.25}
+    ],
+    "sessions": [
+      {"source":"codex","hostname":"Laptop","project":"Atlas","firstMessageAt":"2026-11-27T20:00:00Z","lastMessageAt":"2026-11-27T21:00:00Z","activeSeconds":2400,"durationSeconds":3600,"messageCount":24,"userMessageCount":12},
+      {"source":"claude-code","hostname":"Desktop","project":"Studio","firstMessageAt":"2026-11-28T08:00:00Z","lastMessageAt":"2026-11-28T09:15:00Z","activeSeconds":3900,"durationSeconds":4500,"messageCount":38,"userMessageCount":19}
+    ]
+  }
+}

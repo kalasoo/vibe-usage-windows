@@ -4,6 +4,7 @@ public sealed record UsageBucket(DateTimeOffset BucketStart, string Source, stri
     long InputTokens = 0, long OutputTokens = 0, long CachedInputTokens = 0, long ReasoningOutputTokens = 0,
     long? CacheCreation5mTokens = null, long? CacheCreation1hTokens = null, double? EstimatedCost = null)
 {
+    public string Project { get; init; } = "";
     internal UsageAmount Amount => new(InputTokens + (CacheCreation5mTokens ?? 0) + (CacheCreation1hTokens ?? 0),
         OutputTokens + ReasoningOutputTokens, CachedInputTokens, EstimatedCost ?? 0);
 }

@@ -159,6 +159,24 @@ jobs:
         if: always() && steps.dpi.outputs.scaled == 'true'
         shell: pwsh
         run: ./native/ci/actions-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 150
+      - name: Classic panel at 200 %
+        if: always()
+        shell: pwsh
+        run: |
+          . ./native/ci/common.ps1
+          Set-Resolution @('2560x1440', '1920x1200', '1920x1080')
+          ./native/ci/set-dpi.ps1 -Percent 200
+          if ($LASTEXITCODE -ne 0) { throw "Runner could not switch to 200 %" }
+          ./native/ci/screenshot.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 200 -ClassicOnly
+      - name: Require top and bottom classic screenshots at all three scales
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($scale in 100, 150, 200) {
+            foreach ($scene in 'classic', 'classic-end') {
+              Get-Item "C:\vu\out\$scale-$scene.png" -ErrorAction Stop | Out-Null
+            }
+          }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

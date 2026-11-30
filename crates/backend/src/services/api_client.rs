@@ -261,6 +261,7 @@ mod tests {
                 app_build: None,
                 app_commit: None,
                 autostart: true,
+                classic: false,
             },
             Arc::new(Host),
             ConfigManager::with_dir(dir.into(), false),

@@ -100,7 +100,7 @@ struct UsageError {
     error: String,
 }
 
-mod dashboard;
+pub(crate) mod dashboard;
 pub(crate) use dashboard::Usage;
 
 impl Backend {

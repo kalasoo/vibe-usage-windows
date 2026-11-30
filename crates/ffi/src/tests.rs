@@ -20,6 +20,7 @@ fn options(root: &Path) -> Options {
         app_build: None,
         app_commit: None,
         autostart: false,
+        classic: false,
     }
 }
 

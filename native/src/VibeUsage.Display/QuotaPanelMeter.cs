@@ -90,7 +90,7 @@ public sealed class QuotaPanelMeter
         return rows.ToArray();
     }
 
-    private static (QuotaMeter Meter, double? Duration) Canonical(QuotaMeter m)
+    internal static (QuotaMeter Meter, double? Duration) Canonical(QuotaMeter m)
     {
         var label = string.Concat(m.Label.Where(c => !char.IsWhiteSpace(c))).ToLowerInvariant();
         label = label switch { "daily" or "day" => "1d", "weekly" or "week" or "1w" => "7d", "monthly" or "month" => "Month", _ => label };

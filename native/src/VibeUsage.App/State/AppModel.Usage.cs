@@ -31,6 +31,19 @@ internal sealed partial class AppModel
         public ulong? ReadId { get; } = data.DesktopReadId;
         public UsageBucket[] Buckets { get; } = DisplayMapping.Buckets(data);
         public UsageNames? Names { get; } = DisplayMapping.Names(data.Names);
+        public bool HasAnyData { get; } = data.HasAnyData;
+        private readonly UsageSession[] sessions = data.Sessions ?? Array.Empty<UsageSession>();
+        private UsageAmount? classicTotal;
+
+        public UsageAmount ClassicTotal(DateTimeOffset now, TimeZoneInfo zone) =>
+            classicTotal ??= ClassicUsage.UnfilteredTotal(Buckets, Read.Range, now, zone);
+
+        public IEnumerable<ClassicSession> Sessions()
+        {
+            foreach (var s in sessions)
+                if (DateTimeOffset.TryParse(s.FirstMessageAt, out var start))
+                    yield return new(start, s.Hostname, s.Source, s.Project, s.ActiveSeconds);
+        }
         private UsageDisplaySnapshot? unfiltered, filtered;
         private UsageFilters? lastFilters;
 
@@ -82,7 +95,7 @@ internal sealed partial class AppModel
         {
             if (results.TryGetValue(key, out var current))
             {
-                total = current.Figures(Now, Zone).Total;
+                total = Classic ? current.ClassicTotal(Now, Zone) : current.Figures(Now, Zone).Total;
             }
             else if (todayTray is { } today && today.Key == key) total = today.Total;
         }
@@ -151,6 +164,13 @@ internal sealed partial class AppModel
 
     /// <summary>The selected period is being read.</summary>
     public bool UsageReadPending => pendingRead?.Key == KeyFor(Panel.Range, Now);
+    private UsageRead? classicRefreshing;
+    public bool ClassicLoading => UsageReadPending || classicRefreshing?.Key == KeyFor(Panel.Range, Now);
+    private readonly Dictionary<UsageReadKey, string> errors = [];
+    public string? ClassicError => errors.GetValueOrDefault(KeyFor(Panel.Range, Now));
+    public bool? ClassicHasData => accountChecks == 0 ? Shown?.HasAnyData : null;
+    public ClassicUsage ClassicFigures(UsageRange? displayRange = null) => new(LoadedBuckets, Shown?.Sessions() ?? Array.Empty<ClassicSession>(),
+        UsageNames, ClassicFilters, displayRange ?? Panel.Range, Now, Zone);
 
     /// <summary>The server's names for tools and models of the shown usage.</summary>
     public UsageNames? UsageNames => Shown?.Names;
@@ -212,7 +232,7 @@ internal sealed partial class AppModel
     private void UpdateActivityFilters()
     {
         var key = ActivityKey(Panel.Range);
-        if (!IsConfigured || requestedActivity == null || key == requestedActivity) return;
+        if (Classic || !IsConfigured || requestedActivity == null || key == requestedActivity) return;
         var filters = RequestActivity(key);
         Run(() => backend.ChangeFiltersAsync(SelectionQuery, filters), "change_filters");
     }
@@ -281,6 +301,8 @@ internal sealed partial class AppModel
             shownKey = null;
             pendingRead = null;
             finishedReads.Clear();
+            ClassicFilters.Clear();
+            errors.Clear();
             if (Panel.Filters.Hostnames.Count > 0) Panel.Filters = new(Panel.Filters.Sources, Panel.Filters.Models);
             ShellLog.Write("usage: account or server changed, figures and terminal filter dropped");
         }
@@ -328,6 +350,7 @@ internal sealed partial class AppModel
         waitingForStartupUsage = false;
         foreach (var old in results.Keys.Where(k => k.LocalDay is { } d && d != today).ToArray()) results.Remove(old);
         results[read.Key] = prepared ?? new PeriodResult(read, data);
+        errors.Remove(read.Key);
         finishedReads.Add(read.Key);
         if (read.Key == KeyFor(Panel.Range, Now)) shownKey = read.Key;
         if (pendingRead?.Key == read.Key) pendingRead = null;
@@ -335,10 +358,11 @@ internal sealed partial class AppModel
     }
 
     /// <summary>A read ended without figures (its error event, or the command failed). Earlier figures of the period stay.</summary>
-    private void Fail(UsageRead read)
+    private void Fail(UsageRead read, string? error = null)
     {
         if (read.Key.AccountGeneration != accountGeneration) return;
         finishedReads.Add(read.Key);
+        if (error != null) errors[read.Key] = error;
         if (pendingRead?.Key == read.Key) pendingRead = null;
     }
 
@@ -370,12 +394,12 @@ internal sealed partial class AppModel
         NotifyChanged();
         try
         {
-            await backend.PanelOpenedAsync(read.Query, filters, ContextFor(read));
+            await backend.PanelOpenedAsync(read.Query, filters, ContextFor(read), Classic);
         }
         catch (Exception ex)
         {
             ShellLog.Write($"panel_opened failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
-            Set(() => { if (pendingActivity == activityKey) pendingActivity = null; if (waits) Fail(read); });
+            Set(() => { if (pendingActivity == activityKey) pendingActivity = null; if (waits) Fail(read, ActionError(ex)); });
             return;
         }
         if (!waits || pendingRead?.Key != read.Key) return;
@@ -408,6 +432,14 @@ internal sealed partial class AppModel
     public void PanelClockTick()
     {
         var today = Today();
+        if (Classic && Now - lastClassicRefresh >= TimeSpan.FromMinutes(1))
+        {
+            lastClassicRefresh = Now;
+            RememberDay(today);
+            if (!QuotasBusy) Run(() => backend.GetRateLimitsAsync(false), "get_rate_limits");
+            if (IsConfigured && !ClassicLoading) ReadUsage(SelectionRead());
+            return;
+        }
         if (readDay is not { } day || day == today) return;
         RememberDay(today);
         if (!IsConfigured) return;
@@ -417,21 +449,34 @@ internal sealed partial class AppModel
         ReadUsage(read);
     }
 
+    private DateTimeOffset lastClassicRefresh;
+
     private async void ReadUsage(UsageRead read, bool selectionChanged = false)
     {
         var key = ActivityKey(read.Range);
         var filters = RequestActivity(key);
-        if (selectionChanged) NotifyChanged(usageOnly: true);
+        bool classic = Classic;
+        if (classic && IsConfigured) classicRefreshing = read;
+        if (selectionChanged || classic) NotifyChanged(usageOnly: true);
         try
         {
             results.TryGetValue(read.Key, out var current);
-            var data = await backend.SelectPeriodAsync(read.Query, filters, current?.ReadId, ContextFor(read));
+            var data = await backend.SelectPeriodAsync(read.Query, filters, current?.ReadId, ContextFor(read), classic);
             if (!disposed && data != null && Accept(read, data)) NotifyChanged(usageOnly: true);
         }
         catch (Exception ex)
         {
+            if (!IsConfigured) return;
             ShellLog.Write($"select_period failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
-            Set(() => Fail(read), usageOnly: true);
+            Set(() => Fail(read, ActionError(ex)), usageOnly: true);
+        }
+        finally
+        {
+            if (ReferenceEquals(classicRefreshing, read))
+            {
+                classicRefreshing = null;
+                if (!disposed && Classic) NotifyChanged(usageOnly: true);
+            }
         }
     }
 
@@ -457,6 +502,12 @@ internal sealed partial class AppModel
         UpdateActivityFilters();
         ShellLog.Write($"usage filters terminal={filters.Hostnames.Count} tool={filters.Sources.Count} model={filters.Models.Count}");
         NotifyChanged(usageOnly: true);
+    }
+
+    public void ApplyClassicRange(UsageRange range)
+    {
+        if (range != Panel.Range) SelectPeriod(range);
+        else if (!ClassicLoading) ReadUsage(SelectionRead());
     }
 
     public void SetHero(Hero hero)
