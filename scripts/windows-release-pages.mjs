@@ -83,7 +83,7 @@ export function stageRelease(store, bundle, baseline) {
   for (const [name, bytes] of files) {
     const item = asset(page, name);
     if (item && matches(store, item, bytes)) continue;
-    if (!page.draft || (item && item.state !== "starter")) throw Error("Missing or conflicting release asset: " + name);
+    if (!page.draft || item?.state === "uploaded") throw Error("Missing or conflicting release asset: " + name);
     missing.push({ item, name, bytes });
   }
   for (const { item, name, bytes } of missing) {
@@ -117,7 +117,7 @@ async function restorePreview(store, baseline, attempted) {
   const item = asset(page, previewName);
   if (!matches(store, item, baseline.preview)) {
     if (item) {
-      if (item.state !== "starter" && !matches(store, item, attempted)) throw Error("Preview baseline changed during recovery");
+      if (item.state === "uploaded" && !matches(store, item, attempted)) throw Error("Preview baseline changed during recovery");
       store.remove(item);
     }
     store.upload(page.id, previewName, baseline.preview);
@@ -144,9 +144,9 @@ export async function verifyAndRoute(store, bundle, baseline) {
     await verifyFeeds(store, baseline, baseline.stable, manifest);
     return;
   }
-  // A killed runner can leave a gap after DELETE or a GitHub "starter"
-  // upload. The retained artifact supplies the exact bytes for recovery.
-  if (!item || item.state === "starter") {
+  // A killed runner can leave a missing or unfinished upload.
+  // The retained artifact supplies the exact bytes for recovery.
+  if (item?.state !== "uploaded") {
     await restorePreview(store, baseline, manifest);
   } else {
     requireAsset(store, page, previewName, baseline.preview);

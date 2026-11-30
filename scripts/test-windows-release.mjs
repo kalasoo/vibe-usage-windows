@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import timers from "node:timers/promises";
+import { readPublicBytes } from "./publish-windows-release.mjs";
 import { checkVersionHistory, releaseTag } from "./windows-release-plan.mjs";
 import { captureBaseline, readBundle, sha256, stageRelease, verifyAndRoute } from "./windows-release-pages.mjs";
 
@@ -42,10 +44,10 @@ class Pages {
     page.draft = false;
     if (!page.prerelease) this.latestId = page.id;
   }
-  upload(id, name, bytes) {
+  upload(id, name, bytes, state = "uploaded") {
     const page = this.get(id);
     assert.ok(!page.assets.some(item => item.name === name), "upload cannot overwrite an existing asset");
-    page.assets.push({ page, name, bytes: Buffer.from(bytes), state: "uploaded" });
+    page.assets.push({ page, name, bytes: Buffer.from(bytes), state });
   }
   remove(item) { item.page.assets.splice(item.page.assets.indexOf(item), 1); }
   digest(item) { return sha256(item.bytes); }
@@ -53,7 +55,7 @@ class Pages {
     this.reads.push([tag, name]);
     const page = tag ? this.find(tag) : this.latest();
     const item = page?.assets.find(item => item.name === name);
-    if (!item || page.draft) throw Error("HTTP 404");
+    if (item?.state !== "uploaded" || page.draft) throw Error("HTTP 404");
     return item.bytes;
   }
 }
@@ -141,17 +143,17 @@ test("withdraw one preview, a native stable or the channel; retained fallback an
   for (const name of ["latest.json", "preview.json"]) assert.deepEqual(store.publicBytes(null, name), fixed.manifest);
 });
 
-test("wrong installer identity fails even under a release filename; partial drafts only accept matching bytes", t => {
+test("drafts can replace unfinished uploads but reject conflicting completed assets", t => {
   assert.throws(() => fixture(t, "preview-0.8.2", "Vibe Usage Test"), /identity/);
   const store = new Pages(), b = fixture(t, "v0.8.0");
   const page = store.draft(b.tag, false);
   store.upload(page.id, b.name, Buffer.from("different bytes for same version"));
   assert.throws(() => stageRelease(store, b), /conflicting/);
   assert.equal(page.draft, true);
-  store.remove(page.assets[0]);
-  store.upload(page.id, b.name, b.files.get(b.name));
+  page.assets[0].state = "open";
   assert.equal(stageRelease(store, b), true);
   assert.equal(page.assets.length, 3);
+  assert.deepEqual(page.assets.find(item => item.name === b.name).bytes, b.files.get(b.name));
   store.publish(b.tag);
   assert.equal(stageRelease(store, b), false);
 });
@@ -166,15 +168,22 @@ test("failed replacement restores the prior preview; a killed or completed run r
   store.publish(b.tag);
   const upload = store.upload.bind(store);
   store.upload = (id, name, bytes) => {
-    if (bytes.equals(b.manifest)) throw Error("upload interrupted");
+    if (bytes.equals(b.manifest)) {
+      upload(id, name, Buffer.alloc(0), "open");
+      throw Error("upload interrupted");
+    }
     upload(id, name, bytes);
   };
   await assert.rejects(() => verifyAndRoute(store, b, saved), /upload interrupted/);
   assert.deepEqual(store.publicBytes(null, "preview.json"), previous.manifest);
   store.upload = upload;
-  store.remove(store.latest().assets.find(item => item.name === "preview.json")); // hard stop after DELETE
-  assert.equal(stageRelease(store, b, saved), false);
-  await verifyAndRoute(store, b, saved);
+  for (const state of [undefined, "open"]) {
+    store.remove(store.latest().assets.find(item => item.name === "preview.json"));
+    if (state) store.upload(saved.id, "preview.json", Buffer.alloc(0), state);
+    assert.equal(stageRelease(store, b, saved), false);
+    await verifyAndRoute(store, b, saved);
+    assert.deepEqual(store.publicBytes(null, "preview.json"), b.manifest);
+  }
   store.upload = () => assert.fail("completed rerun must not upload");
   await verifyAndRoute(store, b, saved);
   assert.deepEqual(store.publicBytes(null, "latest.json"), stable.manifest);
@@ -266,24 +275,39 @@ test("manual tag runs stay candidates, with increasing versions across the round
   assert.throws(() => plan("workflow_dispatch", "branch", "native", "external-test"));
 });
 
+test("public readback waits for missing and stale CDN responses", async t => {
+  const expected = Buffer.from("current preview manifest");
+  let elapsed = 0;
+  t.mock.method(timers, "setTimeout", async delay => { elapsed += delay; });
+  t.mock.method(globalThis, "fetch", async () => {
+    if (elapsed < 15_000) return new Response(null, { status: 404 });
+    return new Response(elapsed < 55_000 ? "stale preview manifest" : expected);
+  });
+  const url = "https://github.com/example/windows/releases/latest/download/preview.json";
+  assert.deepEqual(await readPublicBytes(url, expected), expected);
+  assert.ok(elapsed <= 60_000);
+});
+
 test("native manifest names the native tag and hashes the final bytes", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "vu-release-"));
+  const options = { env: { GITHUB_REPOSITORY: "example/windows" } };
   try {
     const file = path.join(dir, "VibeUsage-1.2.3-Windows-Setup.exe");
     writeFileSync(file, "synthetic installer");
-    execFileSync(process.execPath, ["scripts/generate-updater-manifest.mjs", file, "--version", "1.2.3"]);
+    execFileSync(process.execPath, ["scripts/generate-updater-manifest.mjs", file, "--version", "1.2.3"], options);
     const manifest = JSON.parse(readFileSync(path.join(dir, "latest.json")));
     assert.equal(manifest.version, "1.2.3");
     assert.ok(manifest.url.endsWith("/v1.2.3/" + path.basename(file)));
     assert.equal(manifest.sha256, createHash("sha256").update("synthetic installer").digest("hex"));
-    execFileSync(process.execPath, ["scripts/generate-updater-manifest.mjs", file, "--fallback-version", "1.2.3"]);
+    execFileSync(process.execPath, ["scripts/generate-updater-manifest.mjs", file, "--fallback-version", "1.2.3"], options);
     const emergency = JSON.parse(readFileSync(path.join(dir, "latest.json")));
     assert.equal(emergency.version, manifest.version);
     assert.equal(emergency.sha256, manifest.sha256);
     assert.ok(emergency.url.endsWith("/fallback-1.2.3/" + path.basename(file)));
     assert.deepEqual(readFileSync(path.join(dir, "latest.json")), readFileSync(path.join(dir, "preview.json")));
-    execFileSync(process.execPath, ["scripts/generate-updater-manifest.mjs", file, "--preview-version", "1.2.3"]);
+    execFileSync(process.execPath, ["scripts/generate-updater-manifest.mjs", file, "--preview-version", "1.2.3"], options);
     const preview = JSON.parse(readFileSync(path.join(dir, "preview.json")));
+    assert.equal(preview.notes, "Vibe Usage for Windows 1.2.3");
     assert.ok(preview.url.endsWith("/preview-1.2.3/" + path.basename(file)));
     assert.equal(preview.sha256, manifest.sha256);
   } finally {

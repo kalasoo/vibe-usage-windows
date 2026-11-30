@@ -23,7 +23,7 @@ if (!installer || !fs.existsSync(installer)) {
   console.error("usage: node scripts/generate-updater-manifest.mjs <installer.exe> [notes]");
   process.exit(1);
 }
-const notes = process.argv[explicitVersion ? 5 : 3] ?? `Vibe Usage for Windows v${version}`;
+const notes = process.argv[explicitVersion ? 5 : 3] ?? `Vibe Usage for Windows ${preview ? "" : "v"}${version}`;
 
 const sha256 = createHash("sha256").update(fs.readFileSync(installer)).digest("hex");
 const repo = process.env.GITHUB_REPOSITORY ?? "vibe-cafe/vibe-usage-windows";
