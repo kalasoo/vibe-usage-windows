@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Generate latest.json (update manifest) from a built NSIS installer.
+// Generate updater manifests from the final NSIS installer.
 // Counterpart of the macOS generate-appcast.sh (Sparkle appcast).
 //
-// Usage: node scripts/generate-updater-manifest.mjs <installer.exe> [--version X.Y.Z | --fallback-version X.Y.Z] [notes]
+// --version keeps the single-manifest format for artifact-only external tests.
+// Public builds use --release-version, --preview-version or --fallback-version.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -11,7 +12,9 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fallback = process.argv[3] === "--fallback-version";
-const explicitVersion = fallback || process.argv[3] === "--version";
+const preview = process.argv[3] === "--preview-version";
+const stable = process.argv[3] === "--release-version";
+const explicitVersion = stable || fallback || preview || process.argv[3] === "--version";
 const version = explicitVersion ? process.argv[4] : JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error("Expected installer version X.Y.Z");
 
@@ -28,11 +31,12 @@ const manifest = {
   version,
   notes,
   pub_date: new Date().toISOString(),
-  url: `https://github.com/${repo}/releases/download/${fallback ? "fallback-" : "v"}${version}/${path.basename(installer)}`,
+  url: `https://github.com/${repo}/releases/download/${fallback ? "fallback-" : preview ? "preview-" : "v"}${version}/${path.basename(installer)}`,
   sha256,
 };
 
-const out = path.join(path.dirname(installer), "latest.json");
+const out = path.join(path.dirname(installer), preview ? "preview.json" : "latest.json");
 fs.writeFileSync(out, JSON.stringify(manifest, null, 2));
+if (stable || fallback) fs.copyFileSync(out, path.join(path.dirname(installer), "preview.json"));
 console.log(`[manifest] wrote ${out}`);
 console.log(JSON.stringify(manifest, null, 2));

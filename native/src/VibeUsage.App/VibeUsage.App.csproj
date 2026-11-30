@@ -38,6 +38,7 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <WarningsAsErrors>$(WarningsAsErrors);RS0030</WarningsAsErrors>
     <Version>0.8.0</Version>
+    <WindowsReleaseType>stable</WindowsReleaseType>
     <Product>Vibe Usage</Product>
     <Company>Vibe Café</Company>
   </PropertyGroup>
