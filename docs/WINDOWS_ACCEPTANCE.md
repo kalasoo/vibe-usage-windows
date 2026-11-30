@@ -6,6 +6,16 @@ and both actual HEADs against MANIFEST.json before testing. The Windows bundle
 is a source snapshot; `sourceCommit` is the original Mac development commit.
 Diagnostics must record the actual cloned snapshot HEAD.
 
+## Native update channels (0.8.0 candidate)
+
+Use synthetic profiles and a local release service for this checklist. Record the installed version, channel, request paths, counts and both windows' install actions.
+
+1. Start fresh and with 0.7.11 settings. Expect stable and automatic checks enabled. With each channel selected, startup, the next 24-hour tick and a manual check each fetch one manifest. Opening About or the panel and switching channels add zero checks. Disable automatic checks, switch channels, restart and advance the clock. Only a manual check may issue a request.
+2. Offer stable 0.8.0 and preview 0.8.2 to a 0.8.0 client. Switch back with a preview offer visible and a second check delayed. Both install actions disappear and stay absent after that response. With 0.8.2 installed, stable 0.8.0 offers nothing. Publish 0.8.4 to both fixtures and verify both clients can update.
+3. Return 404 on preview, retry after restoring it, then test stable 404. During download the channel is locked. A missing or wrong SHA-256 prevents installer launch. After failure retry or switch. External-test builds expose neither preference and send zero manifest and installer requests.
+4. With a recording proxy and a local redirect to a second host, verify each manifest and installer hop under manual proxy, explicit PAC (proxy and direct), proxy environment variables, bypass, live changes and proxy failure. Check destinations, counts, absence of account headers and cookies, and firewall logs. Recheck with a real Windows proxy and TUN.
+5. Rehearse native → Tauri rollback → native recovery. Choose preview and disable automatic checks before rollback, save another setting in Tauri, and confirm both original choices after recovery. Verify installer digest, relaunch, sign-in and autostart on the installation VM.
+
 ## Accepted evidence and preserved failures
 
 The complete 0.5.13 return was received and all **64 checksum targets** verified,

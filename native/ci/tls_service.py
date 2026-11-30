@@ -13,6 +13,8 @@ import argparse
 import os
 import socketserver
 import ssl
+import time
+from pathlib import Path
 
 from netlog import Log, owner
 
@@ -21,6 +23,7 @@ parser.add_argument('--port', type=int, default=443)
 parser.add_argument('--log', required=True)
 parser.add_argument('--certs', required=True)
 parser.add_argument('--host', action='append', default=[])
+parser.add_argument('--update-feed', type=Path)
 args = parser.parse_args()
 log = Log(args.log)
 
@@ -45,6 +48,29 @@ TRACE = b'fl=1\nh=chatgpt.com\nip=127.0.0.1\nts=0\nvisit_scheme=https\nloc=XX\nt
 
 def answer(status, body, kind):
     return (f'HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n').encode() + body
+
+
+def update_reply(host, path):
+    base = '/vibe-cafe/vibe-usage-windows/releases/'
+    assets = 'release-assets.githubusercontent.com'
+    if not args.update_feed or not args.update_feed.is_dir():
+        return answer('404 Not Found', b'', 'text/plain')
+    for feed in ('latest', 'preview'):
+        for name, origin in [(feed + '.json', base + 'latest/download/'),
+                             (feed + '.exe', base + 'download/fixture/')]:
+            if host == 'github.com' and path == origin + name:
+                return (f'HTTP/1.1 302 Found\r\nLocation: https://{assets}/{name}\r\n'
+                        'Content-Length: 0\r\nConnection: close\r\n\r\n').encode()
+            if host == assets and path == '/' + name:
+                resource = args.update_feed / name
+                if not resource.is_file():
+                    return answer('404 Not Found', b'', 'text/plain')
+                body = resource.read_bytes()
+                deadline = time.monotonic() + 18
+                while (args.update_feed / ('hold-' + name)).exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                return answer('200 OK', body, 'application/json' if name.endswith('.json') else 'application/octet-stream')
+    return answer('404 Not Found', b'', 'text/plain')
 
 
 class Handler(socketserver.BaseRequestHandler):
@@ -77,6 +103,8 @@ class Handler(socketserver.BaseRequestHandler):
             reply = answer('200 OK', TRACE, 'text/plain')
         elif path.startswith('/backend-api/'):
             reply = answer('401 Unauthorized', b'{}', 'application/json')
+        elif sni in ('github.com', 'release-assets.githubusercontent.com'):
+            reply = update_reply(sni, path)
         else:
             reply = answer('404 Not Found', b'', 'text/plain')
         try:

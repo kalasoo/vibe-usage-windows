@@ -310,7 +310,7 @@ internal sealed partial class SettingsWindow
     {
         var rows = Rows();
         var offer = model.UpdateOffer;
-        string? message = model.UpdateMessage ?? (offer != null ? "发现新版本 " + offer.Version : null);
+        string? message = model.UpdatePreferenceError ?? model.UpdateMessage ?? (offer != null ? "发现新版本 " + offer.Version : null);
         var captionBrush = model.UpdatePhase == UpdatePhase.Failed || message?.StartsWith("检查失败", StringComparison.Ordinal) == true
             ? Theme.RedBrush : Theme.Secondary;
         var right = new List<UIElement>();
@@ -325,6 +325,17 @@ internal sealed partial class SettingsWindow
             }
         }
         rows.Children.Add(Row(true, RowLabel("版本 " + version, message, captionBrush), right.ToArray(), tall: message != null));
+        if (model.Status?.UpdatesAvailable == true && model.Settings is { } settings)
+        {
+            var caption = model.App.UpdateChannelCaption;
+            var channel = Segmented<UpdateChannel>("update-channel",
+                new (UpdateChannel, string)[] { (UpdateChannel.Stable, "稳定版"), (UpdateChannel.Preview, "预览版") },
+                settings.UpdateChannel, model.SetUpdateChannel,
+                enabled: model.UpdatePhase != UpdatePhase.Installing && !model.SavingUpdatePreference);
+            rows.Children.Add(Row(false, RowLabel("更新通道", caption), [channel], tall: caption != null));
+            rows.Children.Add(Row(false, Label("自动检查更新"),
+                [Switch(settings.AutoCheckUpdates, "自动检查更新", "auto-check-updates", model.SetAutoCheckUpdates, !model.SavingUpdatePreference)]));
+        }
         return rows;
     }
 

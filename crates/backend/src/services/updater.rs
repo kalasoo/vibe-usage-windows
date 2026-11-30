@@ -1,21 +1,26 @@
 //! Self-update — Windows counterpart of Sparkle (custom flow, same as ATM):
-//! fetch latest.json from GitHub Releases, compare versions, download the
+//! fetch the selected GitHub Releases manifest, compare versions, download the
 //! NSIS installer, verify SHA-256, launch it in update mode and exit.
 //! See docs/WINDOWS_UPDATE.md.
 
-use crate::state::UpdateInfo;
+use crate::state::{UpdateChannel, UpdateInfo, Updates};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 use crate::Backend;
 
-pub const UPDATE_MANIFEST_URL: &str =
-    "https://github.com/vibe-cafe/vibe-usage-windows/releases/latest/download/latest.json";
+impl UpdateChannel {
+    pub(crate) fn manifest_url(self) -> &'static str {
+        match self {
+            Self::Stable => "https://github.com/vibe-cafe/vibe-usage-windows/releases/latest/download/latest.json",
+            Self::Preview => "https://github.com/vibe-cafe/vibe-usage-windows/releases/latest/download/preview.json",
+        }
+    }
+}
 
 /// Switches for the Tauri NSIS template, the same ones tauri-plugin-updater
 /// passes: `/P` passive (progress bar only, closes itself), `/UPDATE` overwrite
@@ -34,16 +39,17 @@ fn installer_command(installer: &Path) -> std::process::Command {
 
 /// One install at a time: a second click while the first download is still
 /// running would otherwise start a second passive installer over the same files.
-static INSTALLING: AtomicBool = AtomicBool::new(false);
+struct InstallGuard<'a>(&'a Mutex<Updates>);
 
-struct InstallGuard;
-
-impl InstallGuard {
-    fn acquire() -> Option<Self> {
-        INSTALLING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| InstallGuard)
+impl<'a> InstallGuard<'a> {
+    fn acquire(slot: &'a Mutex<Updates>) -> Result<(Self, UpdateInfo), String> {
+        let mut updates = slot.lock().unwrap();
+        if updates.installing {
+            return Err("正在下载更新，请稍候".into());
+        }
+        let offer = updates.offer.clone().ok_or("没有可安装的更新")?;
+        updates.installing = true;
+        Ok((Self(slot), offer))
     }
 
     /// The installer is running and the app is exiting: stay locked.
@@ -52,9 +58,9 @@ impl InstallGuard {
     }
 }
 
-impl Drop for InstallGuard {
+impl Drop for InstallGuard<'_> {
     fn drop(&mut self) {
-        INSTALLING.store(false, Ordering::Release);
+        self.0.lock().unwrap().installing = false;
     }
 }
 
@@ -86,22 +92,22 @@ struct Manifest {
 /// marked latest again, see docs/WINDOWS_UPDATE.md 「撤回」) stops being
 /// offered and its download address is forgotten. A failed check changes
 /// nothing.
-pub async fn check(app: &Backend) -> Result<Option<UpdateInfo>, String> {
+pub async fn check(app: &Backend, automatic: bool) -> Result<Option<UpdateInfo>, String> {
     require_updates()?;
-    let http = {
-        let ctx = app.ctx();
-        ctx.http.clone()
+    let (channel, generation) = {
+        let updates = app.ctx().updates.lock().unwrap();
+        if automatic && !updates.preferences.auto_check_updates {
+            return Ok(None);
+        }
+        (updates.preferences.update_channel, updates.generation)
     };
-    let info = fetch_update(
-        &http,
-        &app.options().version,
-        UPDATE_MANIFEST_URL,
-    )
-    .await?;
-    let cleared = {
-        let ctx = app.ctx();
-        record_check(&ctx.update_info, info.as_ref())
-    };
+    let result = app.0.network.update(app, channel).await;
+    let mut updates = app.ctx().updates.lock().unwrap();
+    if updates.generation != generation {
+        return Ok(None);
+    }
+    let info = result?;
+    let cleared = record_check(&mut updates.offer, info.as_ref());
     if let Some(ref info) = info {
         let _ = app.emit("update-available", info);
     } else if cleared {
@@ -112,16 +118,16 @@ pub async fn check(app: &Backend) -> Result<Option<UpdateInfo>, String> {
 
 /// Store the result of a successful check. Returns whether an update found
 /// earlier was dropped because the manifest no longer names a newer version.
-fn record_check(slot: &Mutex<Option<UpdateInfo>>, found: Option<&UpdateInfo>) -> bool {
-    let mut slot = slot.lock().unwrap();
+fn record_check(slot: &mut Option<UpdateInfo>, found: Option<&UpdateInfo>) -> bool {
     let had_update = slot.is_some();
     *slot = found.cloned();
     had_update && found.is_none()
 }
 
-async fn fetch_update(
+pub(crate) async fn fetch_update(
     http: &reqwest::Client,
     current: &str,
+    channel: UpdateChannel,
     manifest_url: &str,
 ) -> Result<Option<UpdateInfo>, String> {
     require_updates()?;
@@ -133,6 +139,9 @@ async fn fetch_update(
         .map_err(|e| format!("网络错误：{e}"))?;
     let status = res.status();
     if status.as_u16() == 404 {
+        if channel == UpdateChannel::Preview {
+            return Err("预览更新清单暂不可用，请稍后重试".into());
+        }
         log::info!("update manifest not found; treating as no update");
         return Ok(None);
     }
@@ -157,14 +166,8 @@ async fn fetch_update(
 /// Download + verify + launch the installer, then quit so it can replace us.
 pub async fn install(app: &Backend) -> Result<(), String> {
     require_updates()?;
+    let (guard, info) = InstallGuard::acquire(&app.ctx().updates)?;
     app.ctx().wait_launch_network().await;
-    let guard = InstallGuard::acquire().ok_or("正在下载更新，请稍候")?;
-    let info = {
-        let ctx = app.ctx();
-        let info = ctx.update_info.lock().unwrap().clone();
-        info
-    }
-    .ok_or("没有可安装的更新")?;
 
     if !cfg!(windows) {
         return Err("自动更新仅支持 Windows".into());
@@ -313,28 +316,35 @@ mod installer_tests {
     /// must go, or 「发现更新」 keeps downloading the withdrawn installer.
     #[test]
     fn a_check_without_a_newer_version_drops_the_stale_update() {
-        let slot = Mutex::new(None);
-        assert!(!record_check(&slot, Some(&update("0.7.6"))));
-        assert_eq!(slot.lock().unwrap().as_ref().unwrap().version, "0.7.6");
+        let mut slot = None;
+        assert!(!record_check(&mut slot, Some(&update("0.7.6"))));
+        assert_eq!(slot.as_ref().unwrap().version, "0.7.6");
 
-        assert!(record_check(&slot, None), "the earlier offer is withdrawn");
-        assert!(slot.lock().unwrap().is_none());
-        assert!(!record_check(&slot, None), "nothing left to withdraw");
+        assert!(
+            record_check(&mut slot, None),
+            "the earlier offer is withdrawn"
+        );
+        assert!(slot.is_none());
+        assert!(!record_check(&mut slot, None), "nothing left to withdraw");
 
         // A newer release replaces the old one rather than clearing it.
-        record_check(&slot, Some(&update("0.7.6")));
-        assert!(!record_check(&slot, Some(&update("0.7.7"))));
-        let stored = slot.lock().unwrap().clone().unwrap();
+        record_check(&mut slot, Some(&update("0.7.6")));
+        assert!(!record_check(&mut slot, Some(&update("0.7.7"))));
+        let stored = slot.unwrap();
         assert_eq!(stored.version, "0.7.7");
         assert!(stored.url.ends_with("VibeUsage-0.7.7-Setup.exe"));
     }
 
     #[test]
     fn second_install_is_refused_until_the_first_finishes() {
-        let first = InstallGuard::acquire().expect("first install starts");
-        assert!(InstallGuard::acquire().is_none());
+        let slot = Mutex::new(Updates {
+            offer: Some(update("0.8.2")),
+            ..Default::default()
+        });
+        let first = InstallGuard::acquire(&slot).expect("first install starts");
+        assert!(InstallGuard::acquire(&slot).is_err());
         drop(first);
-        assert!(InstallGuard::acquire().is_some());
+        assert!(InstallGuard::acquire(&slot).is_ok());
     }
 
     /// Start a stand-in installer the way `install` does and record the exact
@@ -395,8 +405,10 @@ mod tests {
             .timeout(std::time::Duration::from_millis(200))
             .build()
             .unwrap();
-        let result = fetch_update(&client, "0.0.1", &url).await;
-        assert_eq!(result.unwrap_err(), "外测版不检查或安装正式版更新");
+        for channel in [UpdateChannel::Stable, UpdateChannel::Preview] {
+            let result = fetch_update(&client, "0.0.1", channel, &url).await;
+            assert_eq!(result.unwrap_err(), "外测版不检查或安装正式版更新");
+        }
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock

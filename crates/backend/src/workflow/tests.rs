@@ -24,7 +24,7 @@ enum Call {
     Activity(UsageQuery, ActivityFilters),
     Quotas(Vec<RateLimitProvider>),
     Sync,
-    Update,
+    Update(UpdateChannel),
     Support,
     Diagnostics,
 }
@@ -43,6 +43,9 @@ struct Fake {
     fail_activity: AtomicBool,
     hold_query: Mutex<Option<UsageQuery>>,
     finish_read: Notify,
+    hold_update: AtomicBool,
+    finish_update: Notify,
+    update_offer: Mutex<Option<UpdateInfo>>,
 }
 
 impl Fake {
@@ -128,9 +131,17 @@ impl Network for Fake {
             cli_fallback: None,
         }
     }
-    async fn update(&self, _: &Backend) -> Result<Option<UpdateInfo>, String> {
-        self.record(Call::Update);
-        Ok(None)
+    async fn update(
+        &self,
+        _: &Backend,
+        channel: UpdateChannel,
+    ) -> Result<Option<UpdateInfo>, String> {
+        self.record(Call::Update(channel));
+        let offer = self.update_offer.lock().unwrap().clone();
+        if self.hold_update.load(Ordering::SeqCst) {
+            self.finish_update.notified().await;
+        }
+        Ok(offer)
     }
     fn cursor_support(&self, _: &Backend) {
         self.record(Call::Support);
@@ -144,10 +155,14 @@ impl Network for Fake {
 #[derive(Default)]
 struct TestHost {
     quota_events: Mutex<Vec<Value>>,
+    update_events: Mutex<Vec<String>>,
     dashboard_events: Mutex<Vec<(String, Value)>>,
 }
 impl Host for TestHost {
     fn event(&self, name: &str, value: Value) {
+        if matches!(name, "update-available" | "update-cleared") {
+            self.update_events.lock().unwrap().push(name.to_string());
+        }
         if matches!(
             name,
             "usage-updated" | "usage-error" | "activity-updated" | "shortcut-ready"
@@ -172,6 +187,18 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn options(dir: &TempDir, autostart: bool) -> Options {
+        Options {
+            roaming_config: dir.path().join("roaming"),
+            local_data: dir.path().join("local"),
+            resources: dir.path().join("resources"),
+            version: "1.0".into(),
+            app_build: None,
+            app_commit: None,
+            autostart,
+        }
+    }
+
     fn new(autostart: bool, linked: bool, selected: Vec<RateLimitProvider>) -> Self {
         Self::with_retirement(autostart, linked, selected, |_| {})
     }
@@ -193,15 +220,7 @@ impl Fixture {
                 })
                 .unwrap();
         }
-        let options = Options {
-            roaming_config: dir.path().join("roaming"),
-            local_data: dir.path().join("local"),
-            resources: dir.path().join("resources"),
-            version: "1.0".into(),
-            app_build: None,
-            app_commit: None,
-            autostart,
-        };
+        let options = Self::options(&dir, autostart);
         let net = Arc::new(Fake::default());
         let host = Arc::new(TestHost::default());
         let app = Backend::initialize_with(
@@ -228,6 +247,18 @@ impl Fixture {
     }
     fn reload(&self) -> crate::state::AppCtx {
         crate::state::AppCtx::new(self.dir.path().join("roaming"))
+    }
+
+    fn restart(&self, previous: &Backend) -> Backend {
+        drop(previous.0.tasks.lock().unwrap().take());
+        let app = Backend::new(
+            Self::options(&self.dir, false),
+            self.host.clone(),
+            ConfigManager::with_dir(self.dir.path().join("cli"), false),
+            self.net.clone(),
+        );
+        app.start_network();
+        app
     }
 
     async fn advance(&self, seconds: u64) {
@@ -694,10 +725,13 @@ async fn autostart_blocks_every_reader_and_manual_sync_but_not_updates() {
     f.advance(90).await;
     let calls = f.net.take();
     assert!(calls.contains(&Call::Proxy));
-    assert_eq!(calls.contains(&Call::Update), updater::available());
+    assert_eq!(
+        calls.contains(&Call::Update(UpdateChannel::Stable)),
+        updater::available()
+    );
     assert!(calls
         .iter()
-        .all(|c| matches!(c, Call::Proxy | Call::Update)));
+        .all(|c| matches!(c, Call::Proxy | Call::Update(_))));
     assert!(!doctor.is_finished() && !quota.is_finished() && !detail.is_finished() && !usage.is_finished());
     f.net.proxy.notify_one();
     doctor.await.unwrap();
@@ -729,7 +763,7 @@ async fn startup_reads_once_and_only_panel_opening_checks_product_intervals() {
     let f = Fixture::new(false, true, vec![Cursor, Grok]);
     settle().await;
     let mut calls = f.net.take();
-    calls.retain(|c| *c != Call::Update);
+    calls.retain(|c| !matches!(c, Call::Update(_)));
     assert_eq!(calls.len(), 4);
     assert!(calls.contains(&Call::Sync) && calls.contains(&Call::Usage(today())));
     assert!(calls.contains(&Call::Quotas(vec![Cursor, Grok])));
@@ -980,11 +1014,173 @@ async fn cursor_sign_in_ending_during_its_detail_read_does_not_read_another_stal
 }
 
 #[tokio::test(start_paused = true)]
+#[cfg(not(feature = "external-test-diagnostics"))]
+async fn disabling_background_updates_survives_switching_channels_and_restart() {
+    let f = Fixture::new(false, false, vec![]);
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Update(UpdateChannel::Stable)]);
+    for change in [
+        serde_json::json!({"autoCheckUpdates":false}),
+        serde_json::json!({"updateChannel":"preview"}),
+    ] {
+        commands::update_setting(f.app.clone(), serde_json::from_value(change).unwrap()).unwrap();
+    }
+    f.advance(86400).await;
+    assert!(f.net.take().is_empty());
+    // The rollback app rewrites its own file. Neither preference is lost.
+    let old = br#"{"quotaSelectionInitialized":true,"showCostInTray":false}"#;
+    std::fs::write(f.dir.path().join("roaming/settings.json"), old).unwrap();
+    let restarted = f.restart(&f.app);
+    settle().await;
+    f.advance(86400).await;
+    assert!(f.net.take().is_empty());
+    let settings = serde_json::to_value(commands::get_settings(restarted.clone())).unwrap();
+    assert_eq!(settings["updateChannel"], "preview");
+    assert_eq!(settings["autoCheckUpdates"], false);
+    commands::check_for_update(restarted.clone()).await.unwrap();
+    assert_eq!(f.net.take(), [Call::Update(UpdateChannel::Preview)]);
+    commands::update_setting(restarted.clone(), Setting::AutoCheckUpdates(true)).unwrap();
+    assert_eq!(
+        std::fs::read(f.dir.path().join("roaming/settings.json")).unwrap(),
+        old
+    );
+    let reopened = f.restart(&restarted);
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Update(UpdateChannel::Preview)]);
+    commands::get_settings(reopened.clone());
+    commands::get_update_info(reopened);
+    f.advance(86399).await;
+    assert!(f.net.take().is_empty());
+    f.advance(1).await;
+    assert_eq!(f.net.take(), [Call::Update(UpdateChannel::Preview)]);
+}
+
+#[cfg(not(feature = "external-test-diagnostics"))]
+#[tokio::test(start_paused = true)]
+async fn switching_discards_offer_and_late_response_even_after_switching_back() {
+    let f = Fixture::new(false, false, vec![]);
+    settle().await;
+    let switch =
+        |channel| commands::update_setting(f.app.clone(), Setting::UpdateChannel(channel)).unwrap();
+    switch(UpdateChannel::Preview);
+    *f.net.update_offer.lock().unwrap() = Some(UpdateInfo {
+        version: "0.8.2".into(),
+        url: "https://example.invalid/preview.exe".into(),
+        notes: None,
+        sha256: None,
+    });
+    commands::check_for_update(f.app.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    f.net.hold_update.store(true, Ordering::SeqCst);
+    let late = tokio::spawn(commands::check_for_update(f.app.clone()));
+    settle().await;
+    assert!(commands::get_update_info(f.app.clone()).is_some());
+    switch(UpdateChannel::Stable);
+    assert_eq!(
+        commands::install_update(f.app.clone()).await.unwrap_err(),
+        "没有可安装的更新"
+    );
+    switch(UpdateChannel::Preview);
+    f.net.finish_update.notify_one();
+    assert!(late.await.unwrap().unwrap().is_none());
+    assert!(commands::get_update_info(f.app.clone()).is_none());
+    settle().await;
+    assert_eq!(
+        *f.host.update_events.lock().unwrap(),
+        [
+            "update-cleared",
+            "update-available",
+            "update-cleared",
+            "update-cleared"
+        ]
+    );
+    assert_eq!(
+        f.net.take(),
+        [
+            Call::Update(UpdateChannel::Stable),
+            Call::Update(UpdateChannel::Preview),
+            Call::Update(UpdateChannel::Preview)
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+#[cfg(not(feature = "external-test-diagnostics"))]
+async fn install_owns_its_channel_until_failure_then_user_can_switch() {
+    let f = Fixture::new(false, false, vec![]);
+    settle().await;
+    f.app.ctx().launch_network.send_replace(false);
+    let offer = UpdateInfo {
+        version: "0.8.2".into(),
+        url: "https://example.invalid/unused".into(),
+        notes: None,
+        sha256: None,
+    };
+    f.app.ctx().updates.lock().unwrap().offer = Some(offer);
+    let install = tokio::spawn(commands::install_update(f.app.clone()));
+    settle().await;
+    let switch = || {
+        commands::update_setting(
+            f.app.clone(),
+            Setting::UpdateChannel(UpdateChannel::Preview),
+        )
+    };
+    assert!(switch().is_err());
+    assert!(commands::get_update_info(f.app.clone()).is_some());
+    f.app.ctx().launch_network.send_replace(true);
+    assert!(install.await.unwrap().is_err());
+    switch().unwrap();
+    assert!(commands::get_update_info(f.app.clone()).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_install_defaults_to_stable_and_external_build_cannot_enable_updates() {
+    let f = Fixture::new(false, false, vec![]);
+    let dir = &f.app.options().roaming_config;
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("settings.json"),
+        r#"{"showTokensInTray":true,"codexRateLimitEnabled":false}"#,
+    )
+    .unwrap();
+    let mut app = f.restart(&f.app);
+    let read = serde_json::to_value(commands::get_settings(app.clone())).unwrap();
+    assert_eq!(read["showTokensInTray"], true);
+    assert_eq!(read["updateChannel"], "stable");
+    assert_eq!(read["autoCheckUpdates"], true);
+    if !updater::available() {
+        for channel in ["stable", "preview"] {
+            std::fs::write(
+                dir.join("update-preferences.json"),
+                serde_json::json!({"updateChannel":channel}).to_string(),
+            )
+            .unwrap();
+            app = f.restart(&app);
+            assert!(
+                commands::update_setting(app.clone(), Setting::AutoCheckUpdates(true)).is_err()
+            );
+            assert!(commands::update_setting(
+                app.clone(),
+                Setting::UpdateChannel(UpdateChannel::Preview)
+            )
+            .is_err());
+            let disabled = "外测版不检查或安装正式版更新";
+            assert_eq!(commands::check_for_update(app.clone()).await.unwrap_err(), disabled);
+            assert_eq!(commands::install_update(app.clone()).await.unwrap_err(), disabled);
+            f.advance(86400).await;
+            assert!(f.net.take().is_empty());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn preloading_panels_about_history_and_settings_snapshots_are_offline() {
     let f = Fixture::new(true, false, vec![]);
     settle().await;
     let updates: Vec<_> = updater::available()
-        .then_some(Call::Update)
+        .then_some(Call::Update(UpdateChannel::Stable))
         .into_iter()
         .collect();
     assert_eq!(f.net.take(), updates);

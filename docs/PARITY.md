@@ -64,7 +64,7 @@
 | 旧 `StatuslineHook` | `crates/core/statusline_hook.rs` 仅用于安全退休本应用可证明归属的旧 hook |
 | 设置「关于」→「诊断信息」：「复制诊断信息」最小本机摘要 + App 本机保留最近 10 次同步摘要（一键诊断 1b；维护者 2026-11-09 在架构审批门批准方案修订二：「可以开工，你派活吧。 1、2、3我都同意。」） | `services/diagnostics.rs`（白名单结构化字段）+ `services/cli_doctor.rs`（并入 CLI 的 `doctor --json`，方案 2′）+ `services/sync_history.rs`（`sync-history.json`）+ `lib/diagnostics.ts`（排版与兜底过滤）；字段、脱敏和存放位置见 `docs/DIAGNOSTICS.md`。macOS 同一功能由 vibe-usage-app 按同一方案实现（并入 `doctor --json` 那一步 macOS 尚未做） |
 | `MenuBarController`（NSStatusItem + NSPanel） | `tray.rs` + `panel.rs`（托盘 + 标准主窗口，可调整大小）+ `window_geometry.rs`（再次打开时缩到屏幕放得下再居中） |
-| Sparkle | `services/updater.rs`（latest.json + SHA-256 + NSIS 被动模式覆盖升级，见 `docs/WINDOWS_UPDATE.md`） |
+| Sparkle | `services/updater.rs`（所选通道清单 + SHA-256 + NSIS 被动模式覆盖升级，见 `docs/WINDOWS_UPDATE.md`） |
 | `SMAppService`（登录项） | `auto-launch` crate（HKCU Run 注册表键，值带 `--autostart`）。开机自启只进托盘，点图标再打开面板（G02）。已链接账号或启用了配额卡时，面板用量（也供托盘统计）、配额和同步（含手动同步）共用一次启动等待。应用代理变量或系统路由（含 PAC）指定的代理端口能连上就放行，PAC 暂时取不到也会等，上限约 2 分钟。等待期间托盘提示先显示「Vibe Usage」，面板用量显示「加载中」，配额卡显示「正在读取」。放行后用当前账号和服务器读用量，已解绑就不发请求。没设代理时首轮检查即放行，四家厂商的读取仍由出口检测把关。手动启动直接读取。旧注册值在启动时补上参数，保留任务管理器的启用开关。 |
 | `EgressCheck`（没检测到代理时，先匿名检测出口国家再读 Codex、Claude；设置「隐私保护 → 没检测到代理时」三选一（自动判断（推荐）/ 暂停读取 / 照常读取），转给 CLI 检测 Antigravity） | `src-tauri/src/egress_check.rs`（同样的检测主机、地区、缓存时长和文案；网卡地址用 `GetAdaptersAddresses` 求摘要；设置在「隐私保护」分区，同样的弹出菜单（`MenuSelect`，自绘、对齐 macOS 原生弹出菜单），存为 `settings.json` 的 `egressMode`（开发时的两个旧字段读入时映射）；环境变量 `VIBE_USAGE_EGRESS_CHECK=1|0` / `VIBE_USAGE_REQUIRE_PROXY=1|0`） |
 | `SystemProxy`（按网址解析系统代理，PAC 由系统求值，交给 CLI、Claude Code 和厂商请求） | `src-tauri/src/system_proxy.rs`（注册表手动代理含按协议分开的写法和例外列表、PAC 由 WinHTTP 求值；CLI 的主机清单含 `cursor.com`（用量、额度后备、邮箱）和 `api2.cursor.sh`（额度、套餐名、登录轮询、续期）；reqwest 每次请求现解析；CLI 和 Claude 探测按同一份系统代理拿变量，Claude Code 只拿 HTTP 代理；系统把 Claude 的主机交给 SOCKS、Claude Code 又拿不到 HTTP 代理时，Windows 不启动 Claude Code、卡片暂停，Mac 用本机中转 `ClaudeSOCKSRelay` 照常读取，Windows 待做） |
@@ -75,7 +75,7 @@
 2. **「在 Dock 中显示」**：Windows 无 Dock，省略此设置项。托盘右键菜单提供「打开面板/立即同步/设置/退出」（Windows 惯例，macOS 无右键菜单，属增强）。
 3. **运行时**：两端都自带 Node，跑同一份 `cli-bootstrap.mjs`（macOS 的 `check-cli-bootstrap.sh` 保证两份逐字节相同），检测顺序也一样：捆绑 node → 系统 node ≥22.5 → 系统 node ≥20 → bun。只差捆绑的 Node 主版本（Windows 22，macOS 24），用户无感，以后两端一起升。
 4. **Claude 配额**：使用受限的只读官方 CLI 探测，不安装 statusline；启动时只退休旧版本可证明归属的包装器。
-5. **自更新**：Sparkle → 自研（GitHub Releases latest.json、SHA-256 校验、带 `/P /UPDATE /R` 启动 NSIS 安装器：只显示进度条、直接覆盖、装完重开）。UI 入口一致：有新版时标题旁出现蓝色「发现更新」小标，设置里有「检查更新」。macOS 由 Sparkle 先问一次「安装并重新启动」；Windows 点「发现更新」（或设置里查到新版后点「安装更新」）后不再询问，下载期间按钮显示进度。流程、旧版本过渡和撤回见 `docs/WINDOWS_UPDATE.md`。
+5. **自更新**：Sparkle → 自研（GitHub Releases 稳定或预览清单、SHA-256 校验、带 `/P /UPDATE /R` 启动 NSIS 安装器：只显示进度条、直接覆盖、装完重开）。UI 入口一致：有新版时标题旁出现蓝色「发现更新」小标，设置里有「检查更新」。macOS 由 Sparkle 先问一次「安装并重新启动」；Windows 点「发现更新」（或设置里查到新版后点「安装更新」）后不再询问，下载期间按钮显示进度。流程、旧版本过渡和撤回见 `docs/WINDOWS_UPDATE.md`。
 6. **面板关闭按钮**：macOS footer「关闭」= 退出应用（`NSApplication.terminate`）；Windows 同义（退出到无进程）。托盘常驻由开机自启保证。
 7. **配额悬停 tooltip**：交互与内容 1:1；Windows 使用 mouse enter/leave（无 NSTrackingArea 差异）。
 8. **配额卡片数量**：与 0.6.1 相同，不设上限、不折叠；选择顺序即卡片顺序，多于两张时横向滚动。首次启动勾选全部「已检测且已就绪」的产品（ZCode 未配置 Key 时除外；Antigravity / AGY 一律不自动勾选，要用户自己打开，2026-11-26 起；已保存的选择不变；与 macOS 一致）。
@@ -114,7 +114,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 
 `crates/backend` 供原生宿主调用。启动时传入漫游配置目录、本地数据目录、资源目录、版本、自启标志和回调。设置及最近十次同步记录使用漫游配置目录，同步日志使用本地数据目录下的 `logs`。CLI 继续使用与本机 CLI 共用的账号和状态目录。
 
-自启时，启动用量、已选额度、手动和定时同步共用代理等待。更新检查沿用启动和每 24 小时的独立节奏，外测构建禁用。手动启动直接读一次。启动和同步成功均读取当前周期的用量和活跃时长，开面板复用最近 60 秒的读取，额度遵循产品自己的缓存间隔。面板保持打开期间没有每分钟轮询；同步间隔为 30 分钟。真正显示设置窗口时才检查 Cursor CLI 登录支持（原生外壳在显示「订阅配额」页时发 `settings_shown`，照 Mac 页面出现时检查，见下节）。
+自启时，启动用量、已选额度、手动和定时同步共用代理等待。自动检查开启时，更新沿用启动和每 24 小时的独立节奏，外测构建禁用。手动启动直接读一次。启动和同步成功均读取当前周期的用量和活跃时长，开面板复用最近 60 秒的读取，额度遵循产品自己的缓存间隔。面板保持打开期间没有每分钟轮询；同步间隔为 30 分钟。真正显示设置窗口时才检查 Cursor CLI 登录支持（原生外壳在显示「订阅配额」页时发 `settings_shown`，照 Mac 页面出现时检查，见下节）。
 
 原生设置支持按项修改，记录 `quotaProductOrder`、`quotaSelectedTabId` 和上次成功同步的毫秒时间戳 `lastSuccessfulSyncAt`。旧设置缺少这些字段时使用默认值，重置账号会清除同步时间。冻结版继续使用上表所列的服务。
 
@@ -139,7 +139,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 **登录、更新与托盘（#97 界面部分）**
 
 - 未链接时按 Mac `ModernSignInBody`（136j、136k、136k-asking、136l）保留「近期消耗」卡片高度和订阅配额，底栏只留退出。面板与设置共用同一次设备链接。收起面板保留步骤，取消后旧验证码、旧错误和已排队的旧事件都失效。浏览器由 Rust 打开。
-- 顶栏使用 Mac 136b 的「发现更新」胶囊。Windows 直接调用已有的 NSIS 更新入口。面板和设置共用下载中、失败原因和重试状态。启动及每 24 小时的检查由后端负责。显示面板只消费本地快照和事件，设置里的手动检查仍须点击。ABI v1 没有已下载字节数和总量，下载时显示转圈和「正在下载更新…」。
+- 顶栏使用 Mac 136b 的「发现更新」胶囊。Windows 直接调用已有的 NSIS 更新入口。面板和设置共用下载中、失败原因和重试状态。后端只在「自动检查更新」开启时执行启动和每 24 小时的检查。显示面板只消费本地快照和事件，设置里的手动检查仍须点击。ABI v1 没有已下载字节数和总量，下载时显示转圈和「正在下载更新…」。
 - Mac 在菜单栏图标旁显示数字。Windows 在 Explorer 悬停提示里按「悬停托盘时显示费用 / Token」两项开关显示。首次开面板前用启动已有的 `days=1` 结果按本地「今天」汇总，自启等代理期间只显示应用名。之后跟随面板周期和后端同步成功后的用量事件，始终按全部终端、工具和模型求和。右键四项见下方平台差异第 4 条，「立即同步」与底栏共用用量同步命令。
 
 原生设置页的状态列跟随 Mac。没有更优先的读取告警时，ZCode 当前区域缺少 Key 就显示「需 Key」，Cursor 单独登录已失效就显示「已失效」，关闭卡片也能看到。冻结的 Tauri 设置页按当前区域显示「待配置 / 已配置」，关闭 Cursor 时显示本机检测结果，详见 [SUBSCRIPTION_QUOTAS.md 的设置页状态列](SUBSCRIPTION_QUOTAS.md#设置页状态列)。
@@ -164,7 +164,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 1. 支持标题栏自定义时，WinUI `TitleBar` 在同一行居中显示图标和标题，并使用系统窗口按钮。其他系统沿用深色系统标题栏。侧边栏从标题栏下面开始，设置内容区为 700×460 DIP，宽度固定、只能拉高。Mac 的内容伸到透明标题栏下，侧边栏留 52 给红绿灯。
 2. 「通用」只有「悬停托盘时显示费用」「悬停托盘时显示 Token」和「开机自启动」：Windows 托盘图标旁不能显示文字（平台差异 1），没有菜单栏预览、「在 Dock 中显示」，也没有界面样式（总票 #85 决定 1 只做新版）。
 3. 「数据目录」只有「隔离运行时目录」：后端没有 Mac 的「额外 Codex Home」设置（Tauri 版同样没有，缺口 G20），隔离目录能覆盖同样的需要。路径是完整的 Windows 路径，中间省略，悬停看全文。
-4. 「关于」的更新照 Windows 自己的更新流程（平台差异 5）：「检查更新…」的结果写在版本下面，查到新版多一个「安装更新」；外测版不自己更新，版本后写「· 外测」、没有按钮。链接是 vibe-usage、vibe-usage-windows 和 VibeCafé。诊断是原生版报告（「Vibe Usage 原生版诊断报告」），点一次收集一次，预览和剪贴板是同一份。
+4. 「关于」的更新照 Windows 自己的更新流程（平台差异 5）：「检查更新…」的结果写在版本下面，查到新版多一个「安装更新」；外测版不自己更新，版本后写「· 外测」、没有按钮。「更新通道」分为稳定版和预览版。新装和旧设置升级默认稳定，切换只清掉旧提示。下载期间锁定通道，切回稳定后保留已装版本。「自动检查更新」默认开启，关闭后仍可手动查。链接是 vibe-usage、vibe-usage-windows 和 VibeCafé。诊断是原生版报告（「Vibe Usage 原生版诊断报告」），点一次收集一次，预览和剪贴板是同一份。
 5. 打开哪一页只在本次运行里记住（Mac 跨启动记住）；不另写界面状态文件。
 6. 「没检测到代理时」的菜单是 Windows 的弹出层（点外面、Esc 收起，↑ ↓ 回车选），长相照 Mac 新版菜单。确认「重置配置」和「退出 Cursor 登录」用 Windows 的对话框。
 7. 表格行除了拖动，还能在开关上按 Alt+↑ / Alt+↓ 调整顺序；侧边栏 ↑ ↓ 切页。

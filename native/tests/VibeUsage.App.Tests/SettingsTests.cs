@@ -610,6 +610,89 @@ public class SettingsModelTests
         }
     }
 
+#if EXTERNAL_TEST
+    [Fact]
+    public async Task ExternalBuildCannotEditOrCheckFromEitherWindow()
+    {
+        var (app, settings, sent) = Start();
+        using var close = app;
+        Assert.False(settings.Status!.UpdatesAvailable);
+        settings.SetUpdateChannel(UpdateChannel.Preview);
+        settings.SetAutoCheckUpdates(false);
+        await app.CheckUpdateAsync();
+        ((FakeBackend)app.Backend).Publish(new BackendEvent.UpdateAvailable(new("0.8.2", "https://example.invalid")));
+        await app.InstallUpdateAsync();
+        Assert.DoesNotContain("update_setting", sent);
+        Assert.DoesNotContain("check_for_update", sent);
+        Assert.DoesNotContain("install_update", sent);
+    }
+#else
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UpdatePreferenceErrorClearsOnCheckOrClose(bool check)
+    {
+        var (app, settings, _) = Start();
+        using var closeApp = app;
+        using var closeSettings = settings;
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.About));
+        var fake = (FakeBackend)app.Backend;
+        var respond = fake.Respond!;
+        fake.Respond = (name, args) => name == "update_setting"
+            ? Task.FromException<JsonElement>(new BackendException(new("backend", "无法保存设置")))
+            : respond(name, args);
+
+        settings.SetAutoCheckUpdates(false);
+        Assert.Equal("更新偏好保存失败，请重试", settings.UpdatePreferenceError);
+
+        if (check)
+        {
+            settings.CheckUpdate();
+            Assert.Equal("已是最新版本", settings.UpdateMessage);
+        }
+        else
+        {
+            settings.Hidden();
+        }
+        Assert.Null(settings.UpdatePreferenceError);
+    }
+
+    [Fact]
+    public async Task SwitchingChannelClearsBothOffersAndIgnoresTheOldCheckReply()
+    {
+        var (app, settings, sent) = Start();
+        using var close = app;
+        var fake = (FakeBackend)app.Backend;
+        Assert.Null(app.UpdateChannelCaption);
+        settings.SetAutoCheckUpdates(false);
+        settings.SetUpdateChannel(UpdateChannel.Preview);
+        Assert.Equal("同时接收公测版和正式版。", app.UpdateChannelCaption);
+        Assert.False(settings.Settings!.AutoCheckUpdates);
+        Assert.DoesNotContain("check_for_update", sent);
+        fake.Publish(new BackendEvent.UpdateAvailable(new("0.8.2", "https://example.invalid/preview")));
+        var old = new TaskCompletionSource<JsonElement>();
+        var respond = fake.Respond!;
+        fake.Respond = (name, args) => name == "check_for_update" ? old.Task : respond(name, args);
+        var pending = app.CheckUpdateAsync();
+        settings.SetUpdateChannel(UpdateChannel.Stable);
+        Assert.Null(app.UpdateOffer);
+        Assert.Null(settings.UpdateOffer);
+        Assert.False(settings.CheckingUpdate);
+        Assert.False(settings.Settings.AutoCheckUpdates);
+        Assert.Equal("保留当前版本，等更新的正式版。", app.UpdateChannelCaption);
+        old.SetException(new BackendException(new("backend", "预览更新清单暂不可用，请稍后重试")));
+        await pending;
+        Assert.Null(settings.UpdateMessage);
+        await app.InstallUpdateAsync();
+        Assert.DoesNotContain("install_update", sent);
+        settings.SetUpdateChannel(UpdateChannel.Preview);
+        await app.CheckUpdateAsync();
+        Assert.Equal("预览更新清单暂不可用，请稍后重试", settings.UpdateMessage);
+        fake.Respond = respond;
+        await app.CheckUpdateAsync();
+        Assert.Equal("已是最新版本", settings.UpdateMessage);
+    }
+
     [Fact]
     public async Task UpdateOfferWithdrawalAndInstallRetryAreSharedAcrossWindows()
     {
@@ -631,6 +714,9 @@ public class SettingsModelTests
         var pending = app.InstallUpdateAsync();
         settings.InstallUpdate();
         Assert.Equal(UpdatePhase.Installing, settings.UpdatePhase);
+        settings.SetUpdateChannel(UpdateChannel.Preview);
+        Assert.Equal(UpdateChannel.Stable, settings.Settings!.UpdateChannel);
+        Assert.DoesNotContain("update_setting", sent);
         Assert.Equal(1, installs);
         install.SetException(new BackendException(new("backend", "安装包校验失败")));
         await pending;
@@ -642,6 +728,7 @@ public class SettingsModelTests
         Assert.Equal(2, installs);
         Assert.DoesNotContain("check_for_update", sent);
     }
+#endif
 
     [Fact]
     public void RelinkShowsTheCodeAndCancelForgetsIt()
