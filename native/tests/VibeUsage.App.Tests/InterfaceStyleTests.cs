@@ -86,7 +86,7 @@ public sealed class InterfaceStyleTests : IDisposable
     [InlineData(false)]
     public async Task VisiblePanelReadsOnOpenAndPeriodChangeButNotOnMinuteTicks(bool classic)
     {
-        ShellLog.UseDirectory(root);
+        ShellLog.UseDirectory(Path.Combine(Path.GetTempPath(), "vu-app-tests"));
         var backend = DemoBackend.Create(new DemoScenario("classic"), new Inline());
         var respond = backend.Respond!;
         var calls = new List<(string Name, bool Classic)>();
@@ -115,7 +115,7 @@ public sealed class InterfaceStyleTests : IDisposable
     [Fact]
     public async Task SessionWithoutOffsetSharesItsUtcBucketUnderALocalCalendar()
     {
-        ShellLog.UseDirectory(root);
+        ShellLog.UseDirectory(Path.Combine(Path.GetTempPath(), "vu-app-tests"));
         var backend = DemoBackend.Create(new DemoScenario("classic"), new Inline());
         using var app = new AppModel(backend, style: new(true));
         await app.StartAsync();
