@@ -163,7 +163,7 @@ internal sealed partial class PanelWindow : Window
     public void PrepareForOpen()
     {
         notedThisOpen.Clear();
-        classicDropdown = null;
+        CloseMenu(redraw: false);
         focusKey = null;
         hoveredOverviewRow = null;
         hoveredDetailRow = null;
@@ -211,6 +211,7 @@ internal sealed partial class PanelWindow : Window
     /// <summary>The panel was hidden.</summary>
     public void OnHidden()
     {
+        CloseMenu(redraw: false);
         StopPop();
         CompositionTarget.Rendered -= OnDetailRendered;
         frameClip.Reset();
@@ -229,11 +230,11 @@ internal sealed partial class PanelWindow : Window
         {
             clock = DispatcherQueue.CreateTimer();
             clock.Interval = TimeSpan.FromSeconds(30);
-            // Not while the filter menu is open: a redraw would rebuild a date the user is typing.
+            // Keep date controls mounted while the user is editing in either panel.
             clock.Tick += (_, _) =>
             {
                 model.PanelClockTick();
-                if (!model.Panel.FilterMenuOpen) Render();
+                if (!model.Panel.FilterMenuOpen && !editingClassicDates) Render();
             };
         }
         clock.Start();

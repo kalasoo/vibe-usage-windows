@@ -58,7 +58,7 @@ internal sealed partial class PanelWindow
         {
             drawingClassic = false;
             ResetClassicOverlay();
-            classicDropdown = null;
+            CloseMenu(redraw: false);
             editingClassicDates = false;
             cards.Padding = new Thickness(Theme.CardInset, 0, Theme.CardInset, 0);
             cards.Spacing = Theme.CardSpacing;

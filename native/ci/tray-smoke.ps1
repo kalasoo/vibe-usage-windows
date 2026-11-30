@@ -538,6 +538,33 @@ Add-Result 'P2 底栏电源键：后端关闭前窗口已隐藏，随后进程�
     (Any $l 'click quit') -and (Any $l 'quit: panel visible before backend close=False') -and
     (Any $l 'quit: backend closed in')) $l
 
+# A classic filter's options belong only to the current open of the panel.
+Stop-App
+Focus-Form
+$proc = Start-App ($base + @('--test-demo=classic'))
+Pump 5000
+$elements = Join-Path $OutDir "$Tag-classic-filter.txt"
+function Read-ClassicButtons {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $elements
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read classic panel controls' }
+    Get-Content $elements -Encoding utf8 | Where-Object { $_.StartsWith("Button`t") } | ForEach-Object { $_.Split("`t")[1] }
+}
+Read-ClassicButtons | Out-Null
+$filter = Get-ButtonRect $elements '终端 全部'
+Click ([int]($filter[0] + $filter[2] / 2)) ([int]($filter[1] + $filter[3] / 2))
+Pump 700
+$open = Read-ClassicButtons
+$panelHandle = [IntPtr]((Read-Numbers $rectFile)[0])
+Click $fx $fy
+Pump 1200
+$hidden = -not [VuNative]::IsWindowVisible($panelHandle)
+$ic = Wait-IconCenter
+Click $ic[0] $ic[1]
+Pump 1500
+$reopened = Read-ClassicButtons
+Add-Result '经典终端筛选：打开列表后点窗外收起，再点托盘打开，旧选项已消失' (
+    $open -contains 'Laptop' -and $hidden -and $reopened -contains '终端 全部' -and $reopened -notcontains 'Laptop')
+
 # ES: shutdown or sign-out: the app closes the backend and leaves in time.
 Stop-App
 $proc = Start-App ($base + @('--autostart'))

@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using VibeUsage.App.Shell;
 using VibeUsage.App.State;
+using VibeUsage.Backend;
 using VibeUsage.Display;
 using Xunit;
 
@@ -36,11 +38,19 @@ public sealed class InterfaceStyleTests : IDisposable
     [InlineData("window-size.json")]
     [InlineData("sync-history.json")]
     [InlineData("local/EBWebView")]
-    public void UpgradeKeepsInvitationUntilAnsweredAcrossRollbacks(string marker)
+    public void LegacyMarkersOnlyInviteReleaseUsers(string marker)
     {
         if (marker.Contains('/')) Directory.CreateDirectory(Path.Combine(root, marker));
         else File.WriteAllText(Path.Combine(root, marker), "{}");
         var first = Launch();
+#if EXTERNAL_TEST
+        Assert.Equal(InterfaceStyle.Modern, first.Style);
+        Assert.False(first.Invite || first.SwitchBack);
+        first.Select(InterfaceStyle.Classic);
+        var again = Launch();
+        Assert.Equal(InterfaceStyle.Classic, again.Style);
+        Assert.False(again.Invite || again.SwitchBack);
+#else
         Assert.Equal(InterfaceStyle.Classic, first.Style);
         first.Select(InterfaceStyle.Classic);
         Assert.True(Launch().Invite);
@@ -56,6 +66,7 @@ public sealed class InterfaceStyleTests : IDisposable
         Launch().Select(InterfaceStyle.Classic);
         Assert.False(Launch().Invite);
         Assert.Equal(InterfaceStyle.Classic, Launch().Style);
+#endif
     }
 
     [Theory]
@@ -63,7 +74,7 @@ public sealed class InterfaceStyleTests : IDisposable
     [InlineData(true)]
     public void NotNowAndSwitchingInGeneralSettingsEndTheInvitation(bool inSettings)
     {
-        File.WriteAllText(Path.Combine(root, "settings.json"), "{}");
+        File.WriteAllText(Path.Combine(root, "interface-style.txt"), "Invite");
         if (inSettings) Launch().Select(InterfaceStyle.Modern); else Launch().Dismiss();
         var state = Launch();
         Assert.False(state.SwitchBack || state.Invite);
@@ -99,6 +110,27 @@ public sealed class InterfaceStyleTests : IDisposable
         Assert.Empty(calls);
         app.SelectPeriod(new(Period.SevenDays));
         Assert.Equal(("select_period", classic), Assert.Single(calls));
+    }
+
+    [Fact]
+    public async Task SessionWithoutOffsetSharesItsUtcBucketUnderALocalCalendar()
+    {
+        ShellLog.UseDirectory(root);
+        var backend = DemoBackend.Create(new DemoScenario("classic"), new Inline());
+        using var app = new AppModel(backend, style: new(true));
+        await app.StartAsync();
+        var snapshot = (await backend.CachedUsageAsync())!;
+        var session = snapshot.Data.Sessions![0] with { FirstMessageAt = "2026-11-27 20:00:00" };
+        backend.Publish(new BackendEvent.UsageChanged(snapshot with { Data = snapshot.Data with { Sessions = new[] { session } } }));
+
+        var culture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("th-TH");
+            var bar = Assert.Single(app.ClassicFigures().Bars, b => b.Amount.TotalTokens == 65500);
+            Assert.Equal(session.ActiveSeconds, bar.Seconds);
+        }
+        finally { CultureInfo.CurrentCulture = culture; }
     }
 
     [Fact]

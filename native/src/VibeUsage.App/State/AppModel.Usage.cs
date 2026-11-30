@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using VibeUsage.App.Shell;
@@ -41,7 +42,7 @@ internal sealed partial class AppModel
         public IEnumerable<ClassicSession> Sessions()
         {
             foreach (var s in sessions)
-                if (DateTimeOffset.TryParse(s.FirstMessageAt, out var start))
+                if (DateTimeOffset.TryParse(s.FirstMessageAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var start))
                     yield return new(start, s.Hostname, s.Source, s.Project, s.ActiveSeconds);
         }
         private UsageDisplaySnapshot? unfiltered, filtered;

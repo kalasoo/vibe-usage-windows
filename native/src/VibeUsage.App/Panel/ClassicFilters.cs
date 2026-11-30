@@ -85,7 +85,11 @@ internal sealed partial class PanelWindow
             b.Height = 28;
             b.IsEnabled = model.LoadedBuckets.Count > 0;
             b.HorizontalAlignment = HorizontalAlignment.Stretch;
-            if (classicDropdown == d) classicAnchor = b;
+            if (classicDropdown == d)
+            {
+                classicAnchor = b;
+                b.Loaded += RenderClassicDropdown;
+            }
             buttons.Add(b);
         }
         classicFilterRow = EqualColumns(8, buttons.ToArray());
@@ -102,11 +106,19 @@ internal sealed partial class PanelWindow
         CloseMenu(redraw: false);
     }
 
-    private void RenderClassicDropdown()
+    private void RenderClassicDropdown(object sender, RoutedEventArgs args)
     {
-        if (!model.Classic || classicDropdown is not { } d || classicAnchor?.XamlRoot == null) return;
+        if (sender != classicAnchor || classicDropdown is not { } d || classicAnchor?.XamlRoot == null) return;
         menuLayer.Children.Clear();
-        var anchor = classicAnchor.TransformToVisual(root).TransformPoint(new Point(0, classicAnchor.ActualHeight));
+        Point anchor;
+        try
+        {
+            anchor = classicAnchor.TransformToVisual(root).TransformPoint(new Point(0, classicAnchor.ActualHeight));
+        }
+        catch (ArgumentException)
+        {
+            return;
+        }
         var selected = model.ClassicFilters[d];
         var rows = Vertical(2);
         FrameworkElement CheckRow(string title, bool on, bool mixed = false)

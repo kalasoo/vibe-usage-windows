@@ -122,7 +122,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 
 ## 原生外壳（开发中，#92）
 
-`native/src/VibeUsage.App` 的新版面板和设置窗口以 Mac 为基准，经典面板以冻结的 Windows Tauri 面板为基准。两种样式共用原生托盘窗口。新装默认新版，检测到旧版设置或 WebView 数据时默认经典。「先不用」关闭升级提醒；点「切换新版」后可从提醒直达通用设置。样式和提醒一起保存在漫游配置目录的 `interface-style.txt`。
+`native/src/VibeUsage.App` 的新版面板和设置窗口以 Mac 为基准，经典面板以冻结的 Windows Tauri 面板为基准。两种样式共用原生托盘窗口。已有样式选择时沿用该选择。首次选择样式时，正式版检测到旧版设置或 WebView 数据后默认经典，其余情况和外测构建默认新版。「先不用」关闭升级提醒；点「切换新版」后可从提醒直达通用设置。样式和提醒一起保存在漫游配置目录的 `interface-style.txt`。
 
 | Mac 新版 | 原生外壳 |
 |---|---|

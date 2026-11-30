@@ -31,11 +31,15 @@ internal sealed class StylePreference
         {
             ShellLog.Write("interface style: cannot read the saved choice");
         }
+#if EXTERNAL_TEST
+        Save(Choice.Modern);
+#else
         bool upgrade = File.Exists(Path.Combine(roaming, "settings.json"))
             || File.Exists(Path.Combine(roaming, "sync-history.json"))
             || File.Exists(Path.Combine(roaming, "window-size.json"))
             || Directory.Exists(Path.Combine(local, "EBWebView"));
         Save(upgrade ? Choice.Invite : Choice.Modern);
+#endif
     }
 
     public void Select(InterfaceStyle next)

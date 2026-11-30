@@ -89,12 +89,13 @@ internal sealed partial class PanelWindow
 
     private void RenderClassic()
     {
+        classicAnchor = null;
+        menuLayer.Children.Clear();
         if (!drawingClassic)
         {
             drawingClassic = true;
             HideTooltip();
             HideUsageFloat();
-            menuLayer.Children.Clear();
             remainderLayer.Children.Clear();
             scroller.ChangeView(null, 0, null, true);
         }
@@ -166,7 +167,7 @@ internal sealed partial class PanelWindow
             rowHost.IsHitTestVisible = false;
         }
         else ResetClassicOverlay();
-        if (classicDropdown != null) DispatcherQueue.TryEnqueue(RenderClassicDropdown);
+        if (classicDropdown != null && classicAnchor == null) CloseMenu(redraw: false);
     }
 
     private void ResetClassicOverlay()

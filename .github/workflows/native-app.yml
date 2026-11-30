@@ -72,8 +72,8 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Shell unit tests (open and close rules, placement, click race, demo data)
         run: dotnet test native/tests/VibeUsage.App.Tests -c Release
-      - name: External-test tray identity and update isolation
-        run: dotnet test native/tests/VibeUsage.App.Tests -c Release -p:NativeBuildKind=external-test --filter 'FullyQualifiedName~TrayUsesStartupBuckets|FullyQualifiedName~ExternalBuildCannotEditOrCheckFromEitherWindow'
+      - name: External-test tray identity, update isolation and interface style
+        run: dotnet test native/tests/VibeUsage.App.Tests -c Release -p:NativeBuildKind=external-test --filter 'FullyQualifiedName~TrayUsesStartupBuckets|FullyQualifiedName~ExternalBuildCannotEditOrCheckFromEitherWindow|FullyQualifiedName~LegacyMarkersOnlyInviteReleaseUsers'
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.88.0
