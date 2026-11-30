@@ -329,7 +329,7 @@ internal sealed partial class SettingsWindow
         {
             var caption = model.App.UpdateChannelCaption;
             var channel = Segmented<UpdateChannel>("update-channel",
-                [(UpdateChannel.Stable, "稳定版"), (UpdateChannel.Preview, "预览版")],
+                new (UpdateChannel, string)[] { (UpdateChannel.Stable, "稳定版"), (UpdateChannel.Preview, "预览版") },
                 settings.UpdateChannel, model.SetUpdateChannel,
                 enabled: model.UpdatePhase != UpdatePhase.Installing && !model.SavingUpdatePreference);
             rows.Children.Add(Row(false, RowLabel("更新通道", caption), [channel], tall: caption != null));

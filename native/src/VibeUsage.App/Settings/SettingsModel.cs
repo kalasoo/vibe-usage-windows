@@ -195,6 +195,7 @@ internal sealed class SettingsModel : IDisposable
         DiagnosticsCopied = false;
         DiagnosticsMessage = null;
         ExportMessage = null;
+        UpdatePreferenceError = null;
         app.DismissSettingsMessages();
     }
 
@@ -644,7 +645,11 @@ internal sealed class SettingsModel : IDisposable
     // -- 关于 ---------------------------------------------------------------------------------------
 
     /// <summary>「检查更新…」 checks the selected feed. A recheck can also withdraw an offer.</summary>
-    public void CheckUpdate() => _ = app.CheckUpdateAsync();
+    public void CheckUpdate()
+    {
+        UpdatePreferenceError = null;
+        _ = app.CheckUpdateAsync();
+    }
 
     public void InstallUpdate() => _ = app.InstallUpdateAsync();
 

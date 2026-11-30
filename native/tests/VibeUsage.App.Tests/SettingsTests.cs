@@ -627,6 +627,36 @@ public class SettingsModelTests
         Assert.DoesNotContain("install_update", sent);
     }
 #else
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UpdatePreferenceErrorClearsOnCheckOrClose(bool check)
+    {
+        var (app, settings, _) = Start();
+        using var closeApp = app;
+        using var closeSettings = settings;
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.About));
+        var fake = (FakeBackend)app.Backend;
+        var respond = fake.Respond!;
+        fake.Respond = (name, args) => name == "update_setting"
+            ? Task.FromException<JsonElement>(new BackendException(new("backend", "无法保存设置")))
+            : respond(name, args);
+
+        settings.SetAutoCheckUpdates(false);
+        Assert.Equal("更新偏好保存失败，请重试", settings.UpdatePreferenceError);
+
+        if (check)
+        {
+            settings.CheckUpdate();
+            Assert.Equal("已是最新版本", settings.UpdateMessage);
+        }
+        else
+        {
+            settings.Hidden();
+        }
+        Assert.Null(settings.UpdatePreferenceError);
+    }
+
     [Fact]
     public async Task SwitchingChannelClearsBothOffersAndIgnoresTheOldCheckReply()
     {
