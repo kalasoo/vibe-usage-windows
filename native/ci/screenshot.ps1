@@ -48,6 +48,22 @@ function Test-DismissButton([string]$Png, [int[]]$Visible, [int]$ProcessId) {
     } finally { $bmp.Dispose() }
 }
 
+# The classic fixture is synced. A 9 DIP solid dot covers about 64 square DIPs;
+# the old check mark has much less green ink in the same footer slot.
+function Test-ClassicSyncDot([string]$Png, [double]$Scale) {
+    $bmp = [Drawing.Bitmap]::new($Png)
+    try {
+        $green = 0
+        for ($y = $bmp.Height - [int](28 * $Scale); $y -lt $bmp.Height; $y++) {
+            for ($x = [int](14 * $Scale); $x -lt 32 * $Scale; $x++) {
+                $p = $bmp.GetPixel($x, $y)
+                if ($p.R -lt 70 -and $p.G -ge 170 -and $p.B -ge 100 -and $p.B -lt 150) { $green++ }
+            }
+        }
+        if ($green -lt 40 * $Scale * $Scale) { throw "Missing solid green sync dot in $Png" }
+    } finally { $bmp.Dispose() }
+}
+
 function Invoke-Case([string]$Name, [string[]]$Extra) {
     Stop-App
     $rect = Join-Path $OutDir "$Tag-$Name.rect.txt"
@@ -72,12 +88,24 @@ function Invoke-Case([string]$Name, [string[]]$Extra) {
                     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $elements
                     $expected = if ($Name -eq 'classic-end') { '项目分布' } else { '预估费用' }
                     if ($LASTEXITCODE -ne 0) { throw "Could not read classic panel controls" }
-                    $inView = Get-Content -Encoding utf8 -LiteralPath $elements | Where-Object {
+                    $controls = Get-Content -Encoding utf8 -LiteralPath $elements
+                    $inView = $controls | Where-Object {
                         $fields = $_ -split "`t"
                         $fields[1] -like "*$expected*" -and [int]$fields[3] -ge $visible[1] -and
                             ([int]$fields[3] + [int]$fields[5]) -le ($visible[1] + $visible[3])
                     }
                     if (!$inView) { throw "Missing visible $expected in $png" }
+                    $scale = [int]$Tag / 100.0
+                    Test-ClassicSyncDot $png $scale
+                    if ($Name -eq 'classic-end') {
+                        # This legend value sizes to its text: six 0.6 em advances at 11 DIP.
+                        $mono = $controls | Where-Object {
+                            $f = $_ -split "`t"
+                            $f[0] -eq 'Text' -and $f[1] -eq '577.0K' -and
+                                [Math]::Abs([int]$f[4] / $scale - 39.6) -le 3
+                        }
+                        if (!$mono) { throw "Expected a monospace 577.0K legend value in $png" }
+                    }
                 } else { Test-DismissButton $png $visible $proc.Id }
             }
             catch { Write-Host "::error::${Name}: $_"; $script:failed++ }

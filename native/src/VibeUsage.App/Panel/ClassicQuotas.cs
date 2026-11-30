@@ -156,7 +156,7 @@ internal sealed partial class PanelWindow
             var meters = ClassicQuota.Meters(q).ToArray();
             var rows = Vertical(6);
             if (ClassicQuota.FiveHourPlaceholder(q, raw.FiveHourNotEnforced) is string info)
-                rows.Children.Add(Across(6, ClassicText("5h", 11), ClassicText(info, 11)));
+                rows.Children.Add(Across(6, ClassicMono("5h", 11, 0x666666), ClassicText(info, 11)));
             bool expanded = classicExpanded.Contains(raw.Provider);
             foreach (var m in meters.Take(expanded ? meters.Length : 3)) rows.Children.Add(ClassicMeter(m));
             if (rows.Children.Count == 0) rows.Children.Add(ClassicText("暂无订阅配额数据", 11, 0x737373));
@@ -211,8 +211,8 @@ internal sealed partial class PanelWindow
             bars.Children.Add(Bar(elapsed, 3, 0x7A7A7A));
             time = $"时间  已过去 {ClassicPercent(elapsed)} · 剩余 {remaining}";
         }
-        var row = Split(bars, ClassicText(ClassicPercent(w.Utilization), 12, color));
-        var label = ClassicText(meter.Label, 11, 0x999999);
+        var row = Split(bars, ClassicMono(ClassicPercent(w.Utilization), 12, color, 500));
+        var label = ClassicMono(meter.Label, 11, 0x999999, 500);
         label.Width = 40;
         row.ColumnDefinitions.Insert(0, new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(bars, 1);

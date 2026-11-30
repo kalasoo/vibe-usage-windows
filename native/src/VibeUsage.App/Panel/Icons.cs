@@ -237,6 +237,33 @@ internal static class Icons
         var arcCanvas = new Canvas { Width = size, Height = size };
         arcCanvas.Children.Add(Geo.Stroke(Geo.Arc(size / 2, size / 2, r, 0, 90), new SolidColorBrush(Theme.TextC()), lw));
         g.Children.Add(arcCanvas);
+        Spin(arcCanvas, size, 0.9);
+        return g;
+    }
+
+    /// <summary>The classic footer uses a 12 DIP slot for its sync status, including the local-only state.</summary>
+    public static Canvas ClassicSyncMark(bool busy, bool failed)
+    {
+        if (busy)
+        {
+            var ring = new Ellipse { Width = 12, Height = 12, StrokeThickness = 1.5,
+                Stroke = Theme.Solid(Theme.Hex(0xFFFFFF, 0.25)) };
+            var arc = Box(12, 12, Geo.Stroke(Geo.Arc(6, 6, 5.25, -45, 45),
+                Theme.Solid(Theme.Hex(0xFFFFFF, 0.85)), 1.5, PenLineCap.Flat));
+            Spin(arc, 12, 0.7);
+            return Box(12, 12, ring, arc);
+        }
+
+        var fill = Theme.Solid(Theme.Hex(failed ? 0xEF4444u : 0x33CC80u));
+        var ink = Theme.Solid(Theme.Hex(0x0A0A0A));
+        var detail = failed ? Geo.Poly(false, 6, 4, 6, 6) : Geo.Poly(false, 4.5, 6, 5.5, 7, 7.5, 5);
+        var mark = Box(12, 12, Dot(6, 6, 4.5, fill), Geo.Stroke(Geo.Geometry(detail), ink, 1));
+        if (failed) mark.Children.Add(Dot(6, 8, 0.5, ink));
+        return mark;
+    }
+
+    private static void Spin(Canvas arcCanvas, double size, double seconds)
+    {
         arcCanvas.Loaded += (_, _) =>
         {
             var v = ElementCompositionPreview.GetElementVisual(arcCanvas);
@@ -244,11 +271,10 @@ internal static class Icons
             var spin = v.Compositor.CreateScalarKeyFrameAnimation();
             spin.InsertKeyFrame(0f, 0f, v.Compositor.CreateLinearEasingFunction());
             spin.InsertKeyFrame(1f, 360f, v.Compositor.CreateLinearEasingFunction());
-            spin.Duration = TimeSpan.FromSeconds(0.9);
+            spin.Duration = TimeSpan.FromSeconds(seconds);
             spin.IterationBehavior = AnimationIterationBehavior.Forever;
             v.StartAnimation("RotationAngleInDegrees", spin);
         };
-        return g;
     }
 
     /// <summary>The 概览 lamp (Mac <c>ModernLamp</c>): a dark well with a glowing dot when 概览 is selected.</summary>

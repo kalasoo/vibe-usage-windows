@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using VibeUsage.Display;
@@ -21,7 +22,9 @@ internal sealed partial class PanelWindow
     {
         FrameworkElement Stat(string label, string value, uint color, Action? toggle = null, string? hint = null)
         {
-            var face = ClassicBox(Vertical(6, ClassicText(label, 12), ClassicText(value, 20, color, true)), new Thickness(11, 13, 11, 13));
+            var number = ClassicText(value, 20, color, true);
+            Typography.SetNumeralAlignment(number, FontNumeralAlignment.Tabular);
+            var face = ClassicBox(Vertical(6, ClassicText(label, 12), number), new Thickness(11, 13, 11, 13));
             if (toggle == null) return face;
             var b = Bare(face, "stat-" + label, label + "，" + value, () => { toggle(); Render(); }, tooltip: hint);
             b.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -62,7 +65,7 @@ internal sealed partial class PanelWindow
         var axis = new Grid { Width = 44, Height = height };
         foreach (var (text, align) in new[] { (peak, VerticalAlignment.Top), ("0", VerticalAlignment.Bottom) })
         {
-            var tick = ClassicText(text, 11, 0x616161);
+            var tick = ClassicMono(text, 11, 0x616161);
             tick.VerticalAlignment = align;
             tick.HorizontalAlignment = HorizontalAlignment.Right;
             axis.Children.Add(tick);
@@ -144,10 +147,10 @@ internal sealed partial class PanelWindow
                     start = end;
                     var name = ClassicName(slice.Label, 11, 0xB3B3B3);
                     ToolTipService.SetToolTip(name, slice.Label);
-                    var percent = ClassicText(pct * 100 < .1 ? "<0.1%" : FormattableString.Invariant($"{pct * 100:F1}%"), 11, 0x616161);
+                    var percent = ClassicMono(pct * 100 < .1 ? "<0.1%" : FormattableString.Invariant($"{pct * 100:F1}%"), 11, 0x616161);
                     percent.Width = 42;
                     percent.TextAlignment = TextAlignment.Right;
-                    var row = Split(name, Across(6, ClassicText(cost ? RecentUsageNumber.Cost(slice.Amount.Cost) :
+                    var row = Split(name, Across(6, ClassicMono(cost ? RecentUsageNumber.Cost(slice.Amount.Cost) :
                         ClassicUsage.Tokens(slice.Amount.TotalTokens), 11, 0x8C8C8C), percent));
                     row.ColumnDefinitions.Insert(0, new ColumnDefinition { Width = GridLength.Auto });
                     Grid.SetColumn(name, 1);
@@ -156,7 +159,7 @@ internal sealed partial class PanelWindow
                     legend.Children.Add(row);
                 }
                 var center = Vertical(1, ClassicText(cost ? "预估" : "Tokens", 9, 0x737373),
-                    ClassicText(cost ? RecentUsageNumber.Cost(total) : ClassicUsage.Tokens((long)total, center: true), 12, 0xFFFFFF, true));
+                    ClassicMono(cost ? RecentUsageNumber.Cost(total) : ClassicUsage.Tokens((long)total, center: true), 12, 0xFFFFFF, 700));
                 center.VerticalAlignment = VerticalAlignment.Center;
                 center.HorizontalAlignment = HorizontalAlignment.Center;
                 foreach (FrameworkElement item in center.Children) item.HorizontalAlignment = HorizontalAlignment.Center;

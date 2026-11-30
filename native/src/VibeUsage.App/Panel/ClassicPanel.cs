@@ -21,6 +21,15 @@ internal sealed partial class PanelWindow
         VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
     };
 
+    // The frozen panel's font-mono uses JetBrains Mono; WinUI can synthesize the heavier weights.
+    private static TextBlock ClassicMono(string value, double size, uint color, ushort weight = 400)
+    {
+        var text = ClassicText(value, size, color);
+        text.FontFamily = Theme.Font(Face.Mono, weight == 400 ? Wt.Regular : Wt.Medium).Family;
+        text.FontWeight = new FontWeight { Weight = weight };
+        return text;
+    }
+
     private static StackPanel Vertical(double gap, params UIElement[] items)
     {
         var stack = new StackPanel { Spacing = gap };
@@ -180,7 +189,7 @@ internal sealed partial class PanelWindow
     private Grid ClassicHeader()
     {
         var title = Across(6, ClassicText("Vibe Usage", 15, 0xFFFFFF, true));
-        if (model.Status?.IsDev == true) title.Children.Add(ClassicText("DEBUG", 10, 0xFB923C, true));
+        if (model.Status?.IsDev == true) title.Children.Add(ClassicMono("DEBUG", 10, 0xFB923C, 700));
         if (model.UpdateOffer != null)
         {
             var label = classicInstallerStarted ? "正在启动安装…" :
@@ -219,8 +228,7 @@ internal sealed partial class PanelWindow
             model.RefreshQuotas(null);
         });
         refresh.IsEnabled = !busy;
-        var row = Split(Across(6, busy ? Icons.Spinner(12) : Icons.Fluent(failed ? "\uE783" : "\uE73E", 12,
-            ClassicBrush(failed ? 0xEF4444u : 0x33CC80u)), ClassicText(sync, 11, 0x616161)),
+        var row = Split(Across(6, Icons.ClassicSyncMark(busy, failed), ClassicText(sync, 11, 0x616161)),
             Across(12, refresh, ActionButton("关闭", Icons.Power, "quit", QuitFromFooter)));
         row.Padding = new Thickness(16, 8, 16, 8);
         return row;
@@ -246,7 +254,7 @@ internal sealed partial class PanelWindow
         {
             stack.Children.Add(ClassicText("请确认浏览器中显示的验证码与下方一致"));
             stack.Children.Add(ClassicText("验证码", 10));
-            stack.Children.Add(ClassicText(model.LinkCode, 22, 0xFFFFFF, true));
+            stack.Children.Add(ClassicMono(model.LinkCode, 22, 0xFFFFFF, 600));
         }
         if (model.LinkError != null) stack.Children.Add(ClassicText(model.LinkError, 12, 0xEF4444));
         var label = model.Linking ? "等待浏览器确认…" : "登录并链接数据";

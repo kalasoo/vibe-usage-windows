@@ -160,19 +160,24 @@ jobs:
         shell: pwsh
         run: ./native/ci/actions-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 150
       - name: Classic panel at 200 %
+        id: dpi200
         if: always()
         shell: pwsh
         run: |
           . ./native/ci/common.ps1
           Set-Resolution @('2560x1440', '1920x1200', '1920x1080')
           ./native/ci/set-dpi.ps1 -Percent 200
-          if ($LASTEXITCODE -ne 0) { throw "Runner could not switch to 200 %" }
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::the runner refused 200 %"; "scaled=false" >> $env:GITHUB_OUTPUT; exit 0 }
+          "scaled=true" >> $env:GITHUB_OUTPUT
           ./native/ci/screenshot.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 200 -ClassicOnly
-      - name: Require top and bottom classic screenshots at all three scales
+      - name: Require top and bottom classic screenshots at each supported scale
         if: always()
         shell: pwsh
         run: |
-          foreach ($scale in 100, 150, 200) {
+          $scales = @(100)
+          if ('${{ steps.dpi.outputs.scaled }}' -eq 'true') { $scales += 150 }
+          if ('${{ steps.dpi200.outputs.scaled }}' -eq 'true') { $scales += 200 }
+          foreach ($scale in $scales) {
             foreach ($scene in 'classic', 'classic-end') {
               Get-Item "C:\vu\out\$scale-$scene.png" -ErrorAction Stop | Out-Null
             }

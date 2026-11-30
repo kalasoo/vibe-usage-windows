@@ -108,7 +108,7 @@ internal sealed partial class PanelWindow
 
     private void RenderClassicDropdown(object sender, RoutedEventArgs args)
     {
-        if (sender != classicAnchor || classicDropdown is not { } d || classicAnchor?.XamlRoot == null) return;
+        if (!ReferenceEquals(sender, classicAnchor) || classicDropdown is not { } d || classicAnchor?.XamlRoot == null) return;
         menuLayer.Children.Clear();
         Point anchor;
         try
