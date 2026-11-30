@@ -43,6 +43,8 @@ C 签名见 [vibe_ffi.h](vibe_ffi.h)。Windows x64 加载 `vibe_ffi.dll`，macOS
 
 C# 外壳共用一个 `IBackend`。创建 `NativeBackend` 时传入界面线程的 `SynchronizationContext`，或在已有该上下文的界面线程创建。结果以 Task 返回，事件在同一队列上按顺序转交。窗口关闭时释放它的订阅，应用退出时释放后端。`NativeBackend.Dispose()` 遇到原生关闭错误时将结果保存在 `CloseError`，成功时该属性为 null。`shutdown` 表示子进程退出未能确认，重复释放可以安全返回。
 
+`get_settings`、`update_setting` 的回执和 `settings-updated` 事件均包含 `updateChannel`（`stable` 或 `preview`）和 `autoCheckUpdates`（布尔值）。例如 `{"change":{"updateChannel":"preview"}}` 和 `{"change":{"autoCheckUpdates":false}}` 分别只写一个偏好。首次默认 `stable` 和 `true`。切换通道先发 `update-cleared`，再发设置快照。旧检查不能发布候选，下载中切换返回错误。外测构建通过 `get_app_status.updatesAvailable=false` 告知外壳隐藏控件，后端也拒绝编辑和更新命令。
+
 `WatchUpdatesAsync` 同时处理发现新版和撤回，`WatchQuotasAsync` 同时处理额度快照和刷新状态。两者先挂事件再读当前值；读回之前已交付了新事件，就丢弃旧快照。其他状态共用 `WatchAsync`，传入当前值读取方法和对应的事件选择器。
 
 ```csharp

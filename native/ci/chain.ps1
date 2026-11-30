@@ -44,7 +44,9 @@ $proxyLog = Join-Path $OutDir 'proxy.jsonl'
 $httpsLog = Join-Path $OutDir 'local-https.jsonl'
 $FakeHost = 'vibecafe-fake.test'
 $ProxyPort = 18888
-$HttpsHosts = @('chatgpt.com', 'github.com', 'registry.npmjs.org')
+$assetHost = 'release-assets.githubusercontent.com'
+$updateFeed = Join-Path $OutDir 'update-feed'
+$HttpsHosts = @('chatgpt.com', 'github.com', 'registry.npmjs.org', $assetHost)
 $Ours = @('vibe-usage-app.exe', 'node.exe')
 # What the fake service returns for today (fake_vibecafe.py), as the panel shows it.
 $ExpectedCost = '$ 12.34'
@@ -231,7 +233,7 @@ try {
     $env:CODEX_HOME = $Codex
     Set-TestHosts @()
     $fake = Start-Process python -ArgumentList @("$PSScriptRoot\fake_vibecafe.py", '--port', '18080', '--log', $fakeLog, '--fail-usage', $failUsage, '--hold-thirty-day-usage', $holdThirty) -PassThru -WindowStyle Hidden
-    $httpsArgs = @("$PSScriptRoot\tls_service.py", '--port', '443', '--log', $httpsLog, '--certs', $Certs) + ($HttpsHosts | ForEach-Object { '--host', $_ })
+    $httpsArgs = @("$PSScriptRoot\tls_service.py", '--port', '443', '--log', $httpsLog, '--certs', $Certs, '--update-feed', $updateFeed) + ($HttpsHosts | ForEach-Object { '--host', $_ })
     $https = Start-Process python -ArgumentList $httpsArgs -PassThru -WindowStyle Hidden
     Pump 1500
 
@@ -248,7 +250,7 @@ try {
     $l = New-LogLines
     Add-Result 'A0 外壳加载真后端 DLL 并以开机自启方式初始化' ((Any $l 'backend: native .*autostart=True') -and (Any $l 'status: linked=True')) $l
 
-    $proxy = Start-Process python -ArgumentList @("$PSScriptRoot\logging_proxy.py", '--port', "$ProxyPort", '--log', $proxyLog, '--hold', 'registry.npmjs.org', '--tunnel', 'chatgpt.com=443') -PassThru -WindowStyle Hidden
+    $proxy = Start-Process python -ArgumentList @("$PSScriptRoot\logging_proxy.py", '--port', "$ProxyPort", '--log', $proxyLog, '--hold', 'registry.npmjs.org', '--tunnel', 'chatgpt.com=443', '--tunnel', 'github.com=443', '--tunnel', "${assetHost}=443") -PassThru -WindowStyle Hidden
     # "Proxy ready" is when the proxy itself logged that its port accepts connections.
     $tProxy = $null
     $deadline = (Get-Date).AddSeconds(15)
@@ -557,6 +559,7 @@ try {
         { param($r) ($r.sni -eq 'chatgpt.com' -and $r.path -eq '/cdn-cgi/trace' -and $r.process -eq 'vibe-usage-app.exe') -or
             ($r.sni -eq 'github.com' -and $r.process -eq 'vibe-usage-app.exe' -and -not $r.authorization) -or ($r.sni -eq 'registry.npmjs.org' -and $r.process -eq 'node.exe') }
 
+    . "$PSScriptRoot/update-channel.ps1"
 } finally {
     # --- clean up: the test CA and its private keys must not outlive the run ------------------
     foreach ($p in $fake, $https, $proxy) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }

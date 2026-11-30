@@ -5,7 +5,7 @@ use crate::services::{
     auto_launch, cursor_login, device_link, rate_limits, scheduler, sync_engine, test_diagnostics,
     updater, zcode_credentials,
 };
-use crate::state::{AppCtx, AppSettings, SyncState, UpdateInfo};
+use crate::state::{AppCtx, AppSettings, SyncState, UpdateChannel, UpdateInfo, UpdatePreferences};
 use crate::Backend;
 use serde::Serialize;
 use serde_json::Value;
@@ -198,7 +198,7 @@ pub async fn set_quota_product_selected(
             app.options(),
             settings.selected_quota_product_ids.clone(),
         );
-        let _ = app.emit("settings-updated", &settings);
+        publish_settings(&app);
     }
     Ok(rate_limits::after_settings_change(&app).await)
 }
@@ -241,7 +241,7 @@ pub async fn set_zcode_quota_region(
                 settings.selected_quota_product_ids.clone(),
             );
         }
-        let _ = app.emit("settings-updated", &settings);
+        publish_settings(&app);
     }
     Ok(rate_limits::after_settings_change(&app).await)
 }
@@ -283,7 +283,7 @@ pub async fn set_zcode_api_key(
                 settings.selected_quota_product_ids.clone(),
             );
         }
-        let _ = app.emit("settings-updated", &settings);
+        publish_settings(&app);
     }
     Ok(rate_limits::after_settings_change(&app).await)
 }
@@ -309,8 +309,64 @@ pub fn logout_cursor(app: Backend) -> Result<cursor_login::LoginStatus, String> 
 
 // -- Settings -------------------------------------------------------------------
 
-pub fn get_settings(app: Backend) -> AppSettings {
-    app.ctx().settings.lock().unwrap().clone()
+#[derive(serde::Serialize)]
+pub struct SettingsSnapshot {
+    #[serde(flatten)]
+    settings: AppSettings,
+    #[serde(flatten)]
+    updates: UpdatePreferences,
+}
+
+fn snapshot(app: &Backend, updates: UpdatePreferences) -> SettingsSnapshot {
+    SettingsSnapshot {
+        settings: app.ctx().settings.lock().unwrap().clone(),
+        updates,
+    }
+}
+
+pub fn get_settings(app: Backend) -> SettingsSnapshot {
+    let updates = app.ctx().updates.lock().unwrap();
+    snapshot(&app, updates.preferences)
+}
+
+fn publish_settings(app: &Backend) -> SettingsSnapshot {
+    let updates = app.ctx().updates.lock().unwrap();
+    emit_settings(app, updates.preferences)
+}
+
+fn emit_settings(app: &Backend, preferences: UpdatePreferences) -> SettingsSnapshot {
+    let settings = snapshot(app, preferences);
+    let _ = app.emit("settings-updated", &settings);
+    settings
+}
+
+fn set_update_preferences(
+    app: &Backend,
+    edit: impl FnOnce(&mut UpdatePreferences),
+) -> Result<SettingsSnapshot, String> {
+    updater::require_updates()?;
+    let mut updates = app.ctx().updates.lock().unwrap();
+    let mut next = updates.preferences;
+    edit(&mut next);
+    let switched = next.update_channel != updates.preferences.update_channel;
+    if switched && updates.installing {
+        return Err("正在下载更新，请稍候".into());
+    }
+    if next != updates.preferences {
+        let dir = &app.options().roaming_config;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(&mut file, &next).map_err(|e| e.to_string())?;
+        file.persist(dir.join("update-preferences.json"))
+            .map_err(|e| e.to_string())?;
+        updates.preferences = next;
+        if switched {
+            updates.generation += 1;
+            updates.offer = None;
+            let _ = app.emit("update-cleared", ());
+        }
+    }
+    Ok(emit_settings(app, next))
 }
 
 /// Exactly one independently editable preference per command. Selection,
@@ -323,23 +379,36 @@ pub enum Setting {
     EgressMode(crate::EgressMode),
     QuotaProductOrder(Vec<RateLimitProvider>),
     QuotaSelectedTabId(Option<RateLimitProvider>),
+    UpdateChannel(UpdateChannel),
+    AutoCheckUpdates(bool),
 }
 
-pub fn update_setting(app: Backend, change: Setting) -> Result<AppSettings, String> {
+pub fn update_setting(app: Backend, change: Setting) -> Result<SettingsSnapshot, String> {
+    let ctx = app.ctx();
     let mut egress_changed = false;
-    let snapshot = app.ctx().update_settings(|next| match change {
-        Setting::ShowCostInTray(value) => next.show_cost_in_tray = value,
-        Setting::ShowTokensInTray(value) => next.show_tokens_in_tray = value,
-        Setting::EgressMode(value) => {
+    match change {
+        Setting::UpdateChannel(channel) => {
+            return set_update_preferences(&app, |p| p.update_channel = channel)
+        }
+        Setting::AutoCheckUpdates(enabled) => {
+            return set_update_preferences(&app, |p| p.auto_check_updates = enabled)
+        }
+        Setting::ShowCostInTray(value) => ctx.update_settings(|s| s.show_cost_in_tray = value)?,
+        Setting::ShowTokensInTray(value) => {
+            ctx.update_settings(|s| s.show_tokens_in_tray = value)?
+        }
+        Setting::EgressMode(value) => ctx.update_settings(|next| {
             egress_changed = next.egress_mode != value;
             next.egress_mode = value;
+        })?,
+        Setting::QuotaProductOrder(order) => ctx.update_settings(|s| {
+            s.quota_product_order = quota_product::normalize_selection(order)
+        })?,
+        Setting::QuotaSelectedTabId(provider) => {
+            ctx.update_settings(|s| s.quota_selected_tab_id = provider)?
         }
-        Setting::QuotaProductOrder(order) => {
-            next.quota_product_order = quota_product::normalize_selection(order)
-        }
-        Setting::QuotaSelectedTabId(provider) => next.quota_selected_tab_id = provider,
-    })?;
-    let _ = app.emit("settings-updated", &snapshot);
+    };
+    let snapshot = publish_settings(&app);
     if egress_changed {
         app.refresh_quotas_after_change(None);
     }
@@ -417,15 +486,14 @@ pub fn export_test_diagnostics(app: Backend, destination: String) -> Result<(), 
 // -- Updates -----------------------------------------------------------------------
 
 pub async fn check_for_update(app: Backend) -> Result<Option<UpdateInfo>, String> {
-    updater::require_updates()?;
-    app.0.network.update(&app).await
+    updater::check(&app, false).await
 }
 
 /// The update the latest check found, if any. The check at startup can finish
 /// before a window has subscribed to `update-available`, so each window reads
 /// this once after subscribing. Read-only: it never starts a check.
 pub fn get_update_info(app: Backend) -> Option<UpdateInfo> {
-    app.ctx().update_info.lock().unwrap().clone()
+    app.ctx().updates.lock().unwrap().offer.clone()
 }
 
 pub async fn install_update(app: Backend) -> Result<(), String> {

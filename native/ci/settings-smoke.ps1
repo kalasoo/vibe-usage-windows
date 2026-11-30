@@ -200,6 +200,13 @@ $ui = Elements $proc.Id
 Show-Ui $ui
 $before = Get-Content $log -Encoding utf8 | Where-Object { $_ -match 'diagnostics collecting' }
 Add-Result 'S16 打开关于时不收集诊断' (@($before).Count -eq 0)
+Tap (Ctl $ui '^预览版$')
+$ui = Elements $proc.Id
+Add-Result 'S16a 选预览后显示通道说明和自动检查开关' ((Find $ui '^同时接收公测版和正式版。$') -and (Ctl $ui '^自动检查更新$'))
+Tap (Ctl $ui '^稳定版$')
+$ui = Elements $proc.Id
+Add-Result 'S16b 切回稳定后说明保留当前版本，切换未检查更新' (
+    (Find $ui '^保留当前版本，等更新的正式版。$') -and -not (Any (New-LogLines) 'settings: check for update'))
 Tap (Ctl $ui '^复制诊断信息$')
 Pump 800
 $l = New-LogLines
