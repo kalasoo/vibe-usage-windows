@@ -66,6 +66,7 @@ impl Entry {
 
 #[derive(Default)]
 pub(crate) struct Dashboard {
+    classic: bool,
     account: Option<Account>,
     generation: u64,
     zone: String,
@@ -81,6 +82,14 @@ pub(crate) struct Dashboard {
 pub(crate) type Usage = Mutex<Dashboard>;
 
 impl Dashboard {
+    pub(crate) fn new(classic: bool) -> Self {
+        Self {
+            classic,
+            selected: classic.then_some(UsageQuery::Days { days: 1 }),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn clear_account(&mut self) {
         self.account = None;
         self.invalidate();
@@ -290,14 +299,20 @@ impl Backend {
         ticket
     }
 
-    fn pair(&self, state: &mut Dashboard, query: UsageQuery, reason: Reason) -> [Ticket; 2] {
-        state
-            .reads(&query)
-            .map(|read| self.begin_read(state, read, reason))
+    fn read_period(
+        &self,
+        state: &mut Dashboard,
+        query: UsageQuery,
+        reason: Reason,
+    ) -> (Ticket, Option<Ticket>) {
+        let [usage, activity] = state.reads(&query);
+        let usage = self.begin_read(state, usage, reason);
+        let activity = (!state.classic).then(|| self.begin_read(state, activity, reason));
+        (usage, activity)
     }
 
     pub fn panel_opened(&self, query: UsageQuery, filters: ActivityFilters) {
-        self.panel_opened_for_host(query, filters, None)
+        self.panel_opened_for_host(query, filters, None, false)
     }
 
     pub fn panel_opened_for_host(
@@ -305,16 +320,22 @@ impl Backend {
         query: UsageQuery,
         filters: ActivityFilters,
         context: Option<u64>,
+        classic: bool,
     ) {
         self.refresh_quotas();
         let mut state = self.dashboard();
         state.host_context = context;
+        state.classic = classic;
         state.select(query.clone());
         state.filters = filters;
         if state.account.is_none() {
             return;
         }
-        let [usage, activity] = self.pair(&mut state, query, Reason::Open);
+        let (usage, activity) = self.read_period(&mut state, query, Reason::Open);
+        let Some(activity) = activity else {
+            state.last_open = None;
+            return;
+        };
         if state
             .last_open
             .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
@@ -373,7 +394,7 @@ impl Backend {
                     .is_none_or(|e| e.pending.is_none() && e.reusable(Reason::Prefetch).is_none())
             });
             if needed {
-                self.pair(state, query, Reason::Prefetch);
+                self.read_period(state, query, Reason::Prefetch);
                 periods += 1;
                 if periods == 4 {
                     break;
@@ -387,7 +408,7 @@ impl Backend {
         query: UsageQuery,
         filters: ActivityFilters,
     ) -> Result<Value, String> {
-        self.select_period_for_host(query, filters, None, None)
+        self.select_period_for_host(query, filters, None, None, false)
             .await
     }
 
@@ -397,16 +418,21 @@ impl Backend {
         filters: ActivityFilters,
         known: Option<u64>,
         context: Option<u64>,
+        classic: bool,
     ) -> Result<Value, String> {
         let ticket = {
             let mut state = self.dashboard();
+            state.classic = classic;
+            if classic {
+                state.last_open = None;
+            }
             if context.is_some() {
                 state.host_context = context;
             }
             state.select(query.clone());
             state.filters = filters;
             state.account.as_ref().ok_or("未配置")?;
-            let [usage, _activity] = self.pair(&mut state, query, Reason::Select(known));
+            let (usage, _) = self.read_period(&mut state, query, Reason::Select(known));
             usage
         };
         answer(ticket).await.map(|v| {
@@ -420,7 +446,8 @@ impl Backend {
 
     pub fn change_filters(&self, query: UsageQuery, filters: ActivityFilters) {
         let mut state = self.dashboard();
-        if state.account.is_none() || state.query() != query || state.filters == filters {
+        if state.classic || state.account.is_none() || state.query() != query || state.filters == filters
+        {
             return;
         }
         state.filters = filters.clone();
@@ -449,7 +476,7 @@ impl Backend {
                 }
             }
         }
-        self.pair(
+        self.read_period(
             &mut state,
             query,
             if force {

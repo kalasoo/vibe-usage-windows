@@ -68,7 +68,9 @@ public partial class ShellApp : Application
         tray.QuitRequested += Quit;
 
         var context = SynchronizationContext.Current ?? new DispatcherQueueSynchronizationContext(dispatcher);
-        model = new AppModel(BackendHost.Create(options, context), options.Autostart);
+        var (roaming, local) = options.DataFolders(AppIdentity.RoamingConfig, AppIdentity.LocalData);
+        var style = options.FakeBackend ? new StylePreference(options.Demo.Id == "classic") : new StylePreference(roaming, local);
+        model = new AppModel(BackendHost.Create(options, context, style.Style == InterfaceStyle.Classic), options.Autostart, style);
         void RefreshTip() => tray.SetTooltip(model.TrayTooltip());
         model.Changed += RefreshTip;
         // Relative sync time and the local-day cutoff also change while the panel is hidden.

@@ -5,7 +5,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$AppDir,
     [Parameter(Mandatory = $true)][string]$OutDir,
-    [string]$Tag = '100'
+    [string]$Tag = '100',
+    [switch]$ClassicOnly
 )
 
 . "$PSScriptRoot/common.ps1"
@@ -15,7 +16,7 @@ $logDir = Join-Path $OutDir "logs-screenshot-$Tag"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
 # Tall enough for more of the expanded panel when the runner allows it.
-Set-Resolution @('1920x1200', '1920x1080')
+if (!$ClassicOnly) { Set-Resolution @('1920x1200', '1920x1080') }
 Set-DarkTheme
 Write-Host "os: $([Environment]::OSVersion.VersionString)"
 
@@ -47,6 +48,24 @@ function Test-DismissButton([string]$Png, [int[]]$Visible, [int]$ProcessId) {
     } finally { $bmp.Dispose() }
 }
 
+# The 9 DIP disk has a dark check inside it. Count its antialiased green
+# pixels in the 12 DIP icon slot, centered about 16 DIP above the bottom.
+function Test-ClassicSyncDot([string]$Png, [double]$Scale) {
+    $bmp = [Drawing.Bitmap]::new($Png)
+    try {
+        $green = 0
+        for ($y = $bmp.Height - [int](23 * $Scale); $y -lt $bmp.Height - [int](9 * $Scale); $y++) {
+            for ($x = [int](16 * $Scale); $x -lt 28 * $Scale; $x++) {
+                $p = $bmp.GetPixel($x, $y)
+                # #33CC80 blended with the dark footer still has G > B > R.
+                if ($p.G - $p.B -ge 30 -and $p.B - $p.R -ge 25) { $green++ }
+            }
+        }
+        $minimum = 40 * $Scale * $Scale
+        if ($green -lt $minimum) { throw "Missing solid green sync dot in $Png ($green green pixels, expected at least $minimum)" }
+    } finally { $bmp.Dispose() }
+}
+
 function Invoke-Case([string]$Name, [string[]]$Extra) {
     Stop-App
     $rect = Join-Path $OutDir "$Tag-$Name.rect.txt"
@@ -64,7 +83,33 @@ function Invoke-Case([string]$Name, [string[]]$Extra) {
         Write-Host "${Name}: panel visible rect $($visible -join ' ')"
         $png = Join-Path $OutDir "$Tag-$Name.png"
         if (Save-Window $n[0] $visible $png) {
-            try { Test-DismissButton $png $visible $proc.Id }
+            try {
+                if ($Name -like 'classic*') {
+                    if ([Math]::Abs($visible[2] - 520 * [int]$Tag / 100) -gt 1) { throw "Unexpected DPI in $png" }
+                    $elements = [IO.Path]::ChangeExtension($png, 'uia.txt')
+                    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $elements
+                    $expected = if ($Name -eq 'classic-end') { '项目分布' } else { '预估费用' }
+                    if ($LASTEXITCODE -ne 0) { throw "Could not read classic panel controls" }
+                    $controls = Get-Content -Encoding utf8 -LiteralPath $elements
+                    $inView = $controls | Where-Object {
+                        $fields = $_ -split "`t"
+                        $fields[1] -like "*$expected*" -and [int]$fields[3] -ge $visible[1] -and
+                            ([int]$fields[3] + [int]$fields[5]) -le ($visible[1] + $visible[3])
+                    }
+                    if (!$inView) { throw "Missing visible $expected in $png" }
+                    $scale = [int]$Tag / 100.0
+                    Test-ClassicSyncDot $png $scale
+                    if ($Name -eq 'classic-end') {
+                        # This legend value sizes to its text: six 0.6 em advances at 11 DIP.
+                        $mono = $controls | Where-Object {
+                            $f = $_ -split "`t"
+                            $f[0] -eq 'Text' -and $f[1] -eq '577.0K' -and
+                                [Math]::Abs([int]$f[4] / $scale - 39.6) -le 3
+                        }
+                        if (!$mono) { throw "Expected a monospace 577.0K legend value in $png" }
+                    }
+                } else { Test-DismissButton $png $visible $proc.Id }
+            }
             catch { Write-Host "::error::${Name}: $_"; $script:failed++ }
         } else { $script:failed++ }
         # The same area from the screen, in case PrintWindow and the composed screen ever differ.
@@ -75,10 +120,14 @@ function Invoke-Case([string]$Name, [string[]]$Extra) {
 }
 
 # The Mac new panel's states (dark only, like the Mac panel).
-Invoke-Case '1-collapsed' @()
-Invoke-Case '2-expanded' @('--test-expand')
-Invoke-Case '3-expanded-end' @('--test-expand', '--test-scroll-end')
-Invoke-Case '4-single' @('--test-demo=single')
+if (!$ClassicOnly) {
+    Invoke-Case '1-collapsed' @()
+    Invoke-Case '2-expanded' @('--test-expand')
+    Invoke-Case '3-expanded-end' @('--test-expand', '--test-scroll-end')
+    Invoke-Case '4-single' @('--test-demo=single')
+}
+Invoke-Case 'classic' @('--test-demo=classic')
+Invoke-Case 'classic-end' @('--test-demo=classic', '--test-scroll-end')
 
 $log = Join-Path $logDir 'shell.log'
 if (Test-Path $log) {

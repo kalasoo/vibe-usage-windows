@@ -118,7 +118,7 @@ internal static class DisplayMapping
     public static D.UsageBucket[] Buckets(B.UsageData data) => data.Buckets
         .Select(b => DateTimeOffset.TryParse(b.BucketStart, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var start)
             ? new D.UsageBucket(start, b.Source, b.Model, b.Hostname, b.InputTokens, b.OutputTokens, b.CachedInputTokens,
-                b.ReasoningOutputTokens, b.CacheCreation5mTokens, b.CacheCreation1hTokens, b.EstimatedCost)
+                b.ReasoningOutputTokens, b.CacheCreation5mTokens, b.CacheCreation1hTokens, b.EstimatedCost) { Project = b.Project }
             : null)
         .OfType<D.UsageBucket>()
         .ToArray();

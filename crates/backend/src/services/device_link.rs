@@ -136,6 +136,7 @@ mod tests {
                 app_build: None,
                 app_commit: None,
                 autostart: false,
+                classic: false,
             },
             Arc::new(Host),
             vibe_core::config::ConfigManager::with_dir(dir.path().into(), false),

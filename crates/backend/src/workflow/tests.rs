@@ -187,7 +187,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn options(dir: &TempDir, autostart: bool) -> Options {
+    fn options(dir: &TempDir, autostart: bool, classic: bool) -> Options {
         Options {
             roaming_config: dir.path().join("roaming"),
             local_data: dir.path().join("local"),
@@ -196,17 +196,19 @@ impl Fixture {
             app_build: None,
             app_commit: None,
             autostart,
+            classic,
         }
     }
 
     fn new(autostart: bool, linked: bool, selected: Vec<RateLimitProvider>) -> Self {
-        Self::with_retirement(autostart, linked, selected, |_| {})
+        Self::with_retirement(autostart, linked, selected, false, |_| {})
     }
 
     fn with_retirement(
         autostart: bool,
         linked: bool,
         selected: Vec<RateLimitProvider>,
+        classic: bool,
         retire_legacy: impl FnOnce(&Backend) + Send + 'static,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -220,7 +222,7 @@ impl Fixture {
                 })
                 .unwrap();
         }
-        let options = Self::options(&dir, autostart);
+        let options = Self::options(&dir, autostart, classic);
         let net = Arc::new(Fake::default());
         let host = Arc::new(TestHost::default());
         let app = Backend::initialize_with(
@@ -252,7 +254,7 @@ impl Fixture {
     fn restart(&self, previous: &Backend) -> Backend {
         drop(previous.0.tasks.lock().unwrap().take());
         let app = Backend::new(
-            Self::options(&self.dir, false),
+            Self::options(&self.dir, false, previous.options().classic),
             self.host.clone(),
             ConfigManager::with_dir(self.dir.path().join("cli"), false),
             self.net.clone(),
@@ -313,7 +315,7 @@ async fn switching_away_from_an_open_still_delivers_both_completed_reads_to_the_
     let week = UsageQuery::Days { days: 7 };
     *f.net.hold_query.lock().unwrap() = Some(week.clone());
     f.app
-        .panel_opened_for_host(week.clone(), Default::default(), Some(42));
+        .panel_opened_for_host(week.clone(), Default::default(), Some(42), false);
     settle().await;
     f.app
         .select_period(today(), Default::default())
@@ -346,7 +348,7 @@ async fn prefetched_shortcut_is_delivered_before_selection_and_only_new_usage_cr
     settle().await;
     f.net.take();
     f.app
-        .panel_opened_for_host(today(), Default::default(), Some(42));
+        .panel_opened_for_host(today(), Default::default(), Some(42), false);
     settle().await;
     assert_eq!(f.net.take().len(), 8);
     let thirty = UsageQuery::Days { days: 30 };
@@ -371,7 +373,7 @@ async fn prefetched_shortcut_is_delivered_before_selection_and_only_new_usage_cr
     f.host.dashboard_events.lock().unwrap().clear();
     let select = || {
         f.app
-            .select_period_for_host(thirty.clone(), Default::default(), Some(id), Some(42))
+            .select_period_for_host(thirty.clone(), Default::default(), Some(id), Some(42), false)
     };
     assert_eq!(select().await.unwrap(), Value::Null);
     assert!(f.net.take().is_empty());
@@ -697,7 +699,7 @@ async fn initialization_and_task_shutdown_do_not_wait_for_hook_retirement() {
     let (started, ready) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let (finished, outcome) = tokio::sync::oneshot::channel();
-    let f = Fixture::with_retirement(false, false, vec![], move |_| {
+    let f = Fixture::with_retirement(false, false, vec![], false, move |_| {
         started.send(()).unwrap();
         let after_return = wait.recv_timeout(Duration::from_secs(2)).is_ok();
         finished.send(after_return).unwrap();
@@ -756,6 +758,39 @@ async fn autostart_blocks_every_reader_and_manual_sync_but_not_updates() {
             .count(),
         1
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn classic_reads_only_selected_usage_at_start_open_selection_and_sync() {
+    let f = Fixture::with_retirement(false, true, vec![], true, |_| {});
+    let rolling = UsageQuery::Days { days: 1 };
+    let week = UsageQuery::Days { days: 7 };
+    settle().await;
+    let startup: Vec<_> = f.net.take().into_iter()
+        .filter(|c| matches!(c, Call::Usage(_) | Call::Activity(..)))
+        .collect();
+    assert_eq!(startup, [Call::Usage(rolling.clone())]);
+    f.advance(61).await;
+    f.app.panel_opened_for_host(rolling.clone(), Default::default(), Some(1), true);
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Usage(rolling)]);
+    f.advance(5 * 60).await;
+    assert!(f.net.take().is_empty());
+    f.app.select_period_for_host(week.clone(), Default::default(), None, Some(1), true)
+        .await.unwrap();
+    assert_eq!(f.net.take(), [Call::Usage(week.clone())]);
+    f.app.change_filters(week.clone(), ActivityFilters {
+        sources: ["codex".into()].into(), ..Default::default()
+    });
+    settle().await;
+    assert!(f.net.take().is_empty());
+    f.net.success.store(true, Ordering::SeqCst);
+    commands::trigger_sync(f.app.clone());
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Sync, Call::Usage(week)]);
+    f.app.panel_opened(today(), Default::default());
+    settle().await;
+    assert!(f.net.take().contains(&Call::Activity(today(), Default::default())));
 }
 
 #[tokio::test(start_paused = true)]

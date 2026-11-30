@@ -72,8 +72,8 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Shell unit tests (open and close rules, placement, click race, demo data)
         run: dotnet test native/tests/VibeUsage.App.Tests -c Release
-      - name: External-test tray identity and update isolation
-        run: dotnet test native/tests/VibeUsage.App.Tests -c Release -p:NativeBuildKind=external-test --filter 'FullyQualifiedName~TrayUsesStartupBuckets|FullyQualifiedName~ExternalBuildCannotEditOrCheckFromEitherWindow'
+      - name: External-test tray identity, update isolation and interface style
+        run: dotnet test native/tests/VibeUsage.App.Tests -c Release -p:NativeBuildKind=external-test --filter 'FullyQualifiedName~TrayUsesStartupBuckets|FullyQualifiedName~ExternalBuildCannotEditOrCheckFromEitherWindow|FullyQualifiedName~LegacyMarkersOnlyInviteReleaseUsers'
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.88.0
@@ -159,6 +159,29 @@ jobs:
         if: always() && steps.dpi.outputs.scaled == 'true'
         shell: pwsh
         run: ./native/ci/actions-smoke.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 150
+      - name: Classic panel at 200 %
+        id: dpi200
+        if: always()
+        shell: pwsh
+        run: |
+          . ./native/ci/common.ps1
+          Set-Resolution @('2560x1440', '1920x1200', '1920x1080')
+          ./native/ci/set-dpi.ps1 -Percent 200
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::the runner refused 200 %"; "scaled=false" >> $env:GITHUB_OUTPUT; exit 0 }
+          "scaled=true" >> $env:GITHUB_OUTPUT
+          ./native/ci/screenshot.ps1 -AppDir C:\vu\app -OutDir C:\vu\out -Tag 200 -ClassicOnly
+      - name: Require top and bottom classic screenshots at each supported scale
+        if: always()
+        shell: pwsh
+        run: |
+          $scales = @(100)
+          if ('${{ steps.dpi.outputs.scaled }}' -eq 'true') { $scales += 150 }
+          if ('${{ steps.dpi200.outputs.scaled }}' -eq 'true') { $scales += 200 }
+          foreach ($scale in $scales) {
+            foreach ($scene in 'classic', 'classic-end') {
+              Get-Item "C:\vu\out\$scale-$scene.png" -ErrorAction Stop | Out-Null
+            }
+          }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -14,6 +14,8 @@
     <DefineConstants>$(DefineConstants);EXTERNAL_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/VibeUsage.App/State/InterfaceStyle.cs" Link="App/InterfaceStyle.cs" />
+    <EmbeddedResource Include="../../ci/classic-fixture.json" LogicalName="classic-fixture.json" />
     <Compile Include="../../src/VibeUsage.App/Shell/ShellRules.cs" Link="App/ShellRules.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/LaunchOptions.cs" Link="App/LaunchOptions.cs" />
     <Compile Include="../../src/VibeUsage.App/Shell/TrayToggleGate.cs" Link="App/TrayToggleGate.cs" />

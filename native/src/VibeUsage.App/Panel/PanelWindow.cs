@@ -94,6 +94,7 @@ internal sealed partial class PanelWindow : Window
         popups.Children.Add(menuLayer);
         root.Children.Add(popups);
         root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => DismissRemainder(e.GetCurrentPoint(root).Position)), true);
+        root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => DismissClassicFilter(e.OriginalSource as DependencyObject)), true);
         Content = CreateSurface();
 
         root.PreviewKeyDown += (_, _) => SetFocusVisuals(true);
@@ -140,6 +141,7 @@ internal sealed partial class PanelWindow : Window
     /// <summary>Natural height of the whole panel at the fixed width, in DIPs.</summary>
     public double MeasureDesiredHeightDip()
     {
+        if (model.Classic) return 620;
         root.Measure(new Windows.Foundation.Size(WidthDip, double.PositiveInfinity));
         double height = root.DesiredSize.Height;
         if (retainDetails && !model.Panel.DetailsExpanded && cards.Children.Contains(detailHost))
@@ -152,7 +154,7 @@ internal sealed partial class PanelWindow : Window
     // Even a usage-only refresh replaces the second card, so it identifies
     // the version of the tree that passed this layout check.
     public UIElement? ArrangedOpeningCard => headerHost.Children[0].ActualSize.Y > 0
-        && cards.Children[0].ActualSize.Y > 0 && cards.Children[1].ActualSize.Y > 0 ? cards.Children[1] : null;
+        && cards.Children.Count >= 2 && cards.Children[0].ActualSize.Y > 0 && cards.Children[1].ActualSize.Y > 0 ? cards.Children[1] : null;
 
     /// <summary>
     /// Called on every real open, after the model reset the navigation. The
@@ -161,6 +163,7 @@ internal sealed partial class PanelWindow : Window
     public void PrepareForOpen()
     {
         notedThisOpen.Clear();
+        CloseMenu(redraw: false);
         focusKey = null;
         hoveredOverviewRow = null;
         hoveredDetailRow = null;
@@ -208,6 +211,7 @@ internal sealed partial class PanelWindow : Window
     /// <summary>The panel was hidden.</summary>
     public void OnHidden()
     {
+        CloseMenu(redraw: false);
         StopPop();
         CompositionTarget.Rendered -= OnDetailRendered;
         frameClip.Reset();
@@ -226,11 +230,11 @@ internal sealed partial class PanelWindow : Window
         {
             clock = DispatcherQueue.CreateTimer();
             clock.Interval = TimeSpan.FromSeconds(30);
-            // Not while the filter menu is open: a redraw would rebuild a date the user is typing.
+            // Keep date controls mounted while the user is editing in either panel.
             clock.Tick += (_, _) =>
             {
                 model.PanelClockTick();
-                if (!model.Panel.FilterMenuOpen) Render();
+                if (!model.Panel.FilterMenuOpen && !editingClassicDates) Render();
             };
         }
         clock.Start();
@@ -274,7 +278,7 @@ internal sealed partial class PanelWindow : Window
     /// </summary>
     private void ApplyUsageScene()
     {
-        if (!options.FakeBackend || DemoScenes.Find(options.Demo) is not { } scene || model.Demo is not { } demo) return;
+        if (model.Classic || !options.FakeBackend || DemoScenes.Find(options.Demo) is not { } scene || model.Demo is not { } demo) return;
         model.Panel.Range = scene.Period == VibeUsage.Display.Period.Custom
             ? demo.Usage.CustomRange(scene.SingleCustomDay)
             : new VibeUsage.Display.UsageRange(scene.Period);

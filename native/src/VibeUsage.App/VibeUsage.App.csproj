@@ -80,6 +80,7 @@
 
   <ItemGroup>
     <Content Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../../ci/classic-fixture.json" LogicalName="classic-fixture.json" />
     <Content Include="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
     <AdditionalFiles Include="BannedSymbols.txt" />
   </ItemGroup>

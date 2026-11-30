@@ -538,6 +538,56 @@ Add-Result 'P2 底栏电源键：后端关闭前窗口已隐藏，随后进程�
     (Any $l 'click quit') -and (Any $l 'quit: panel visible before backend close=False') -and
     (Any $l 'quit: backend closed in')) $l
 
+# A classic filter's options belong only to the current open of the panel.
+function Read-ClassicButtons([string]$File) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/ui-elements.ps1" -ProcessId $proc.Id -OutFile $File
+    if ($LASTEXITCODE -ne 0) { throw "Could not read classic panel controls into $File" }
+    $buttons = @(Get-Content $File -Encoding utf8 | Where-Object { $_.StartsWith("Button`t") } | ForEach-Object { $_.Split("`t")[1] })
+    Write-Host "classic filter UIA $File, buttons=$($buttons.Count) Laptop=$($buttons -contains 'Laptop')"
+    return $buttons
+}
+$classicStep = '经典终端筛选：打开列表后点窗外收起，再点托盘打开，旧选项已消失'
+try {
+    Stop-App
+    if (Test-Path $rectFile) { Remove-Item $rectFile }
+    # Reproduce the empty read between the icon timer's truncate and write.
+    [IO.File]::WriteAllText($iconFile, '')
+    Add-Result '托盘坐标文件尚未写入时，图标位置待重试' ($null -eq (Get-IconCenter))
+    Focus-Form
+    $proc = Start-App ($base + @('--test-demo=classic'))
+    $deadline = [DateTime]::UtcNow.AddSeconds(8)
+    do { Pump 100; $panel = Read-Numbers $rectFile } until ($panel.Count -eq 5 -or [DateTime]::UtcNow -ge $deadline)
+    Write-Host "classic filter pid=$($proc.Id) $rectFile=[$panel] outside=($fx,$fy)"
+    if ($panel.Count -ne 5) { throw "Missing classic panel rectangle in $rectFile" }
+    $panelHandle = [IntPtr]$panel[0]
+
+    $elements = Join-Path $OutDir "$Tag-classic-filter.txt"
+    Read-ClassicButtons $elements | Out-Null
+    $filter = Get-ButtonRect $elements '终端 全部'
+    $filterX = [int]($filter[0] + $filter[2] / 2)
+    $filterY = [int]($filter[1] + $filter[3] / 2)
+    Write-Host "classic filter button=[$filter] click=($filterX,$filterY)"
+    Click $filterX $filterY
+    Pump 700
+    $open = Read-ClassicButtons (Join-Path $OutDir "$Tag-classic-filter-open.txt")
+    if ($open -notcontains 'Laptop') { throw 'Laptop missing after clicking the terminal filter' }
+
+    Click $fx $fy
+    Pump 1200
+    if ([VuNative]::IsWindowVisible($panelHandle)) { throw "Classic panel $panelHandle still visible after clicking ($fx,$fy)" }
+    $ic = Wait-IconCenter
+    Write-Host "classic filter panel hidden, tray center=[$ic] from $iconFile"
+    if (-not $ic) { throw "Timed out waiting for tray icon coordinates in $iconFile" }
+    Click $ic[0] $ic[1]
+    Pump 1500
+    $reopened = Read-ClassicButtons (Join-Path $OutDir "$Tag-classic-filter-reopened.txt")
+    if ($reopened -notcontains '终端 全部') { throw 'Terminal filter missing after reopening the panel' }
+    if ($reopened -contains 'Laptop') { throw 'Terminal options still open after reopening the panel' }
+    Add-Result $classicStep $true
+} catch {
+    Add-Result $classicStep $false (@($_.Exception.Message, $_.InvocationInfo.PositionMessage, $_.ScriptStackTrace) + @(New-LogLines))
+}
+
 # ES: shutdown or sign-out: the app closes the backend and leaves in time.
 Stop-App
 $proc = Start-App ($base + @('--autostart'))

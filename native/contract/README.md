@@ -37,6 +37,8 @@ C 签名见 [vibe_ffi.h](vibe_ffi.h)。Windows x64 加载 `vibe_ffi.dll`，macOS
 
 ## 状态订阅
 
+初始化、`panel_opened` 和 `select_period` 可传 `classic: true`。经典模式启动时选 24H，打开面板、选周期和同步成功时只读取所选周期的 `/api/usage`，筛选使用回复里的桶和会话。省略该字段沿用新版的时长查询与预取。
+
 `panel_opened` 和 `select_period` 带 `query` 和生效的 `filters`（`sources`、`hostnames` 字符串数组）。旧宿主省略打开命令的筛选时使用空筛选。`select_period` 返回所选周期的用量。`change_filters` 只按当前周期更新活跃时长。`activity-updated` 携带同样的周期和筛选，以及包含 `series` 的服务端时长结果；`data: null` 表示读取失败。面板打开或切换条件时可直接收到缓存结果。同条件的在途请求由后端合并。
 
 外壳可在 `panel_opened` 和 `select_period` 传入本地 `context`。在这个上下文内，当前选项的用量、错误和时长事件带回 `context`，外壳处理排队事件时据此核对账号、时区和日期。成功结果返回时若已切走，后端通过 `shortcut-ready` 在进程内交付 `context` 和一份 `usage` 或 `activity` 快照，预取也走这条路径。用量数据和时长快照的 `desktopReadId` 由后端按读取结果分配。选择周期时可传 `knownReadId`，用量版本相同就返回 `null`，新版本继续返回完整用量。省略该参数时成功结果始终包含用量。时长按周期、工具和终端独立交付。

@@ -37,6 +37,8 @@ pub struct Options {
     pub app_build: Option<String>,
     pub app_commit: Option<String>,
     pub autostart: bool,
+    #[serde(default)]
+    pub classic: bool,
 }
 
 pub trait Host: Send + Sync {
@@ -130,13 +132,14 @@ impl Backend {
             &options.version,
         );
         let (events, mut pending) = tokio::sync::mpsc::unbounded_channel();
+        let usage = Mutex::new(workflow::dashboard::Dashboard::new(options.classic));
         let app = Self(Arc::new(Inner {
             options,
             host: host.clone(),
             events,
             ctx,
             network,
-            usage: Default::default(),
+            usage,
             tasks: Mutex::new(Some(JoinSet::new())),
             shutdown: Default::default(),
         }));

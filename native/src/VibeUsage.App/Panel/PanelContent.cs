@@ -48,6 +48,25 @@ internal sealed partial class PanelWindow
         // Restore the user's target from before the tree was replaced.
         var previousKey = focusKey;
         bool previousKeyboard = focusByKeyboard;
+        if (model.Classic)
+        {
+            RenderClassic();
+            RestoreFocus(previousKey, previousKeyboard);
+            return;
+        }
+        if (drawingClassic)
+        {
+            drawingClassic = false;
+            ResetClassicOverlay();
+            CloseMenu(redraw: false);
+            editingClassicDates = false;
+            cards.Padding = new Thickness(Theme.CardInset, 0, Theme.CardInset, 0);
+            cards.Spacing = Theme.CardSpacing;
+            root.Background = Theme.Solid(Theme.Panel);
+            scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            scroller.ChangeView(null, 0, null, true);
+            usageOnly = false;
+        }
         if (usageOnly)
         {
             if (previousKey == null || !usageFocusKeys.Contains(previousKey)) previousKey = null;
@@ -68,7 +87,8 @@ internal sealed partial class PanelWindow
             // One subscription opens straight on it and none has nothing to choose: no 概览 row (132f, 132g).
             rowHost.Children.Add(quota.Buttons.Count > 1 ? SubscriptionRow(quota) : new Grid { Height = 4 });
             cards.Children.Clear();
-            cards.Children.Add(QuotaCard(quota));
+            var quotaCard = QuotaCard(quota);
+            cards.Children.Add(model.Style.SwitchBack ? Vertical(Theme.CardSpacing, StyleBanner(false), quotaCard) : quotaCard);
             buildingFixedControls = false;
         }
         else

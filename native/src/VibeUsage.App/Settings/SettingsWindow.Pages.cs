@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using VibeUsage.App.Panel;
 using VibeUsage.App.Shell;
+using VibeUsage.App.State;
 using VibeUsage.Backend;
 using WinRT.Interop;
 
@@ -18,7 +19,7 @@ namespace VibeUsage.App.Settings;
 /// 通用, 数据同步, 数据目录 and 关于 (Mac <c>SettingsGeneralPage</c>,
 /// <c>SettingsSyncPage</c>, <c>SettingsDirectoriesPage</c>,
 /// <c>SettingsAboutPage</c>, modern). Windows has no menu bar text, Dock or
-/// classic style, so 通用 keeps the tray's two switches and 开机自启动; the
+/// Dock preview. 通用 also selects the tray panel style. The
 /// CLI has no 额外 Codex Home setting on Windows, so 数据目录 is the isolated
 /// directories alone (docs/PARITY.md).
 /// </summary>
@@ -46,6 +47,12 @@ internal sealed partial class SettingsWindow
         start.Children.Add(Row(true, Label("开机自启动"),
             [Switch(model.LaunchAtLogin ?? false, "开机自启动", "autostart", model.SetLaunchAtLogin, model.LaunchAtLogin != null)]));
         page.Children.Add(Spaced(Card(start), 8));
+        var appearance = Rows();
+        var styles = new[] { (InterfaceStyle.Modern, "新版"), (InterfaceStyle.Classic, "经典") };
+        appearance.Children.Add(Row(true, Label("界面样式"), new UIElement[] {
+            Segmented("界面样式", styles, model.App.Style.Style, next => model.App.ChangeStyle(s => s.Select(next)))
+        }));
+        page.Children.Add(Spaced(Card(appearance), 8));
     }
 
     // -- 数据同步 -----------------------------------------------------------------------------------

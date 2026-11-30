@@ -64,7 +64,7 @@ internal sealed record QuotaReading(ReadState State, string? Title = null, strin
             _ => new(ReadState.ReadFailed, title, "读取失败", action)
         };
 
-    private static string AuthorizationText(QuotaSnapshot s, ZCodeRegion region)
+    internal static string AuthorizationText(QuotaSnapshot s, ZCodeRegion region)
     {
         if (s.LiveFailure is not (null or Failure.CredentialsRejected or Failure.CredentialsNotFound))
             return FailureText(s)!;
@@ -94,7 +94,7 @@ internal sealed record QuotaReading(ReadState State, string? Title = null, strin
         return label == null ? reason : $"来源：{label} · {reason}";
     }
 
-    private static string? FailureText(QuotaSnapshot s) => s.LiveFailure switch
+    internal static string? FailureText(QuotaSnapshot s) => s.LiveFailure switch
     {
         null => null,
         Failure.ClaudeBinaryNotFound => "未找到 Claude Code",

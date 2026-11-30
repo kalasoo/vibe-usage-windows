@@ -146,8 +146,10 @@ internal sealed partial class PanelWindow
 
     private void CloseMenu(bool redraw = true)
     {
-        if (!model.Panel.FilterMenuOpen && menuLayer.Children.Count == 0) return;
+        if (!model.Panel.FilterMenuOpen && classicDropdown == null && menuLayer.Children.Count == 0) return;
         model.Panel.FilterMenuOpen = false;
+        classicDropdown = null;
+        classicAnchor = null;
         submenu = null;
         customDraft = null;
         dateText.Clear();
