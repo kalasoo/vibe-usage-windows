@@ -216,8 +216,11 @@ function Check([string]$Step, [string[]]$Lines, [string]$MustMatch, [string]$Mus
 
 function Read-Numbers([string]$File) {
     if (-not (Test-Path $File)) { return $null }
-    $txt = (Get-Content $File -Raw).Trim()
-    if (-not $txt -or $txt -eq 'none') { return $null }
+    # WriteAllText truncates the file before writing the next rectangle.
+    $txt = Get-Content $File -Raw
+    if ([string]::IsNullOrWhiteSpace($txt)) { return $null }
+    $txt = $txt.Trim()
+    if ($txt -eq 'none') { return $null }
     return @($txt.Split(' ') | ForEach-Object { [long]$_ })
 }
 

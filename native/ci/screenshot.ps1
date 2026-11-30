@@ -48,19 +48,21 @@ function Test-DismissButton([string]$Png, [int[]]$Visible, [int]$ProcessId) {
     } finally { $bmp.Dispose() }
 }
 
-# The classic fixture is synced. A 9 DIP solid dot covers about 64 square DIPs;
-# the old check mark has much less green ink in the same footer slot.
+# The 9 DIP disk has a dark check inside it. Count its antialiased green
+# pixels in the 12 DIP icon slot, centered about 16 DIP above the bottom.
 function Test-ClassicSyncDot([string]$Png, [double]$Scale) {
     $bmp = [Drawing.Bitmap]::new($Png)
     try {
         $green = 0
-        for ($y = $bmp.Height - [int](28 * $Scale); $y -lt $bmp.Height; $y++) {
-            for ($x = [int](14 * $Scale); $x -lt 32 * $Scale; $x++) {
+        for ($y = $bmp.Height - [int](23 * $Scale); $y -lt $bmp.Height - [int](9 * $Scale); $y++) {
+            for ($x = [int](16 * $Scale); $x -lt 28 * $Scale; $x++) {
                 $p = $bmp.GetPixel($x, $y)
-                if ($p.R -lt 70 -and $p.G -ge 170 -and $p.B -ge 100 -and $p.B -lt 150) { $green++ }
+                # #33CC80 blended with the dark footer still has G > B > R.
+                if ($p.G - $p.B -ge 30 -and $p.B - $p.R -ge 25) { $green++ }
             }
         }
-        if ($green -lt 40 * $Scale * $Scale) { throw "Missing solid green sync dot in $Png" }
+        $minimum = 40 * $Scale * $Scale
+        if ($green -lt $minimum) { throw "Missing solid green sync dot in $Png ($green green pixels, expected at least $minimum)" }
     } finally { $bmp.Dispose() }
 }
 
