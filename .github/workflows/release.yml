@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "preview-*"]
   workflow_dispatch:
     inputs:
       kind:
@@ -17,8 +17,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.event_name == 'push' && 'windows-public-release' || format('windows-manual-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
   plan:
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-latest
     outputs:
       builds: ${{ steps.plan.outputs.builds }}
@@ -33,10 +38,17 @@ jobs:
         run: |
           builds=$(node scripts/windows-release-plan.mjs "$GITHUB_EVENT_NAME" "$GITHUB_REF_NAME" "$CHANNEL" "$KIND" "$VERSION" "$GITHUB_RUN_NUMBER")
           echo "builds=$builds" >> "$GITHUB_OUTPUT"
+      - name: Check retained release tags
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-windows-release.mjs check "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
   build-windows:
-    if: github.event_name == 'workflow_dispatch'
     needs: plan
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -44,13 +56,30 @@ jobs:
     runs-on: ${{ matrix.shell == 'native' && 'windows-2025' || 'windows-2022' }}
     steps:
       - uses: actions/checkout@v7
+      - name: Reuse the original installer and preview baseline on reruns
+        if: github.event_name == 'push'
+        id: retained
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=release-input" --jq '.total_count')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/windows-installer
+        if: steps.retained.outputs.count != '1'
         with:
           shell: ${{ matrix.shell }}
           version: ${{ matrix.version }}
           kind: ${{ matrix.kind }}
           rehearsal: ${{ inputs.kind == 'rehearsal' }}
+      - name: Save the verified release inputs
+        if: github.event_name == 'push' && steps.retained.outputs.count == '0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-windows-release.mjs prepare "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@v7
+        if: steps.retained.outputs.count != '1'
         with:
           name: ${{ matrix.artifact }}
           path: bundle/
@@ -63,27 +92,43 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: plan
-    strategy:
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.builds) }}
-    runs-on: ${{ matrix.shell == 'native' && 'windows-2025' || 'windows-2022' }}
+    needs: build-windows
+    runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/windows-installer
         with:
-          shell: ${{ matrix.shell }}
-          version: ${{ matrix.version }}
-          kind: ${{ matrix.kind }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-input
+          path: bundle
+          github-token: ${{ github.token }}
+      - name: Verify and complete the draft
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          draft=$(node scripts/publish-windows-release.mjs stage "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME")
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v3
+        if: steps.stage.outputs.draft == 'true' && startsWith(github.ref_name, 'v')
         with:
+          draft: false
+          prerelease: false
           make_latest: 'true'
-          fail_on_unmatched_files: true
-          files: |
-            bundle/VibeUsage-*-Windows-Setup.exe
-            bundle/latest.json
+      - uses: softprops/action-gh-release@v3
+        if: steps.stage.outputs.draft == 'true' && startsWith(github.ref_name, 'preview-')
+        with:
+          draft: false
+          prerelease: true
+          make_latest: 'false'
+      - name: Read public downloads and advance the preview feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-windows-release.mjs route "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
   rehearsal:
     if: github.event_name == 'workflow_dispatch' && inputs.kind == 'rehearsal'

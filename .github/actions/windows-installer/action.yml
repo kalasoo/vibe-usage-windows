@@ -113,6 +113,16 @@ runs:
           $exe = Find-VibeInstaller $paths $version -ExternalTest:($kind -eq 'external-test')
           Copy-Item -LiteralPath $exe.FullName -Destination $dest
         }
+        if ($kind -in 'release', 'preview', 'fallback') {
+          if ($env:BUILD_SHELL -eq 'native') {
+            $app = (Get-Item 'out/app/vibe-usage-app.exe').VersionInfo
+            $appVersion = "$($app.FileMajorPart).$($app.FileMinorPart).$($app.FileBuildPart)"
+            if ($app.ProductName -cne 'Vibe Usage' -or $appVersion -cne $version) {
+              throw "Unexpected native payload: $($app.ProductName) $appVersion"
+            }
+          }
+          ./scripts/inspect-windows-installer.ps1 -Installer $dest -Version $version
+        }
         if ($kind -notin 'release', 'external-test') {
           $installerHash = (Get-FileHash $dest -Algorithm SHA256).Hash
           "$name SHA-256: $installerHash" | Add-Content $env:GITHUB_STEP_SUMMARY
@@ -128,8 +138,12 @@ runs:
           }
           $meta | ConvertTo-Json | Set-Content bundle/expected.json
         }
+        $manifestMode = if ($kind -eq 'external-test') { '--version' } else { '--release-version' }
         if ($kind -in 'release', 'external-test') {
-          node scripts/generate-updater-manifest.mjs $dest --version $version
+          node scripts/generate-updater-manifest.mjs $dest $manifestMode $version
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ($kind -eq 'external-test') { Move-Item bundle/latest.json latest.json }
+        } elseif ($kind -eq 'preview') {
+          node scripts/generate-updater-manifest.mjs $dest --preview-version $version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
         }
