@@ -172,7 +172,7 @@ internal sealed partial class PanelWindow
             var text = ClassicText(message, 11, 0x808080);
             text.TextWrapping = TextWrapping.Wrap;
             stack.Children.Add(q.Status is QuotaStatus.NoData ? text : Split(text, ClassicButton("重试", "retry-" + raw.Provider,
-                () => model.RefreshQuotas(null), 0xC7C7C7, 0x363636, radius: 12)));
+                () => model.RefreshQuotas(q.Provider == Provider.Codex ? q.Provider : null), 0xC7C7C7, 0x363636, radius: 12)));
         }
         if (ClassicQuota.Source(q) is string note)
         {

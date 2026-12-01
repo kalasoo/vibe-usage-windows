@@ -4662,6 +4662,8 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_parser",
  "url",
  "vibe-core",
  "windows-sys 0.59.0",

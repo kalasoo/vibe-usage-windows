@@ -61,6 +61,7 @@ pub trait Host: Send + Sync {
 pub struct Backend(Arc<Inner>);
 
 struct Inner {
+    codex_cache: services::codex_usage::SnapshotCache,
     options: Options,
     host: Arc<dyn Host>,
     events: tokio::sync::mpsc::UnboundedSender<(&'static str, Value)>,
@@ -134,6 +135,9 @@ impl Backend {
         let (events, mut pending) = tokio::sync::mpsc::unbounded_channel();
         let usage = Mutex::new(workflow::dashboard::Dashboard::new(options.classic));
         let app = Self(Arc::new(Inner {
+            codex_cache: services::codex_usage::SnapshotCache::new(
+                options.local_data.join("codex-rate-limits.json"),
+            ),
             options,
             host: host.clone(),
             events,

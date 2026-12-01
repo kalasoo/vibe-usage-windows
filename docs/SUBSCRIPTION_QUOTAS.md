@@ -112,7 +112,7 @@ CLI 是独立版本的依赖：应用不再内置 CLI 快照，每次都通过 `
 - 接口或凭据失败使用「读取超时」「连接失败」「接口报错 502」（无数字时为「接口报错」）「返回数据无法识别」「未找到登录信息」「登录已失效」。CLI 还能区分读不到登录信息、登录信息已加密、登录续期失败、找不到程序、版本较旧、程序没有返回额度和读不了本机记录。
 - CLI 调用本身可能显示「缺少 Node.js」「读取超时」「配额 CLI 出错」「配额 CLI 输出无法识别」「配额 CLI 版本不兼容」「配额 CLI 没有返回结果」。Windows 凭据管理器读取失败沿用「无法读取 Windows 凭据管理器」。CLI 的 `failureReason` 只映射已知代码，`httpStatus` 只用于接口报错。
 
-来源 `source` 的取值：实时读取（Claude Code 探测、Codex 接口、CLI 的 `live`）/ 缓存（`~/.claude.json` 的 `cachedUsageUtilization`、CLI 的 `cache`）/ Claude 桌面端记录 / 本地日志（Codex 会话 JSONL、CLI 的 `local`）。
+来源 `source` 的取值：实时读取（Claude Code 探测、Codex 接口、CLI 的 `live`）/ 缓存（原生版的 Codex 额度快照 `codex-rate-limits.json`、`~/.claude.json` 的 `cachedUsageUtilization`、CLI 的 `cache`）/ Claude 桌面端记录 / 本地日志（Codex 会话 JSONL、CLI 的 `local`）。
 
 实时读取成功时来源行留空。CLI 的 `ok` 带 `failureReason` 时保留额度条，并显示「来源：缓存 / 本地日志 · <原因>」。旧 CLI 从缓存作答而没有具体代码时显示「实时读取失败」。可重试的失败卡显示具体原因或「暂时读不到额度」，下方说明尝试的来源（实时读取、本地日志或缓存）。Claude 桌面端记录保留「Claude 桌面额度记录 · 非本机独占用量」。
 

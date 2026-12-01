@@ -220,6 +220,19 @@ $ui = Elements $proc.Id
 $retry = Find $ui '^重试$'
 Add-Result 'Q14 Codex 在读、Cursor 读取失败：重试不可点' ([bool]$retry -and -not $retry.Enabled -and -not (Find $ui '^刷新额度$').Enabled) @()
 
+$proc = Start-Scene 'win-http-502'
+$ui = Elements $proc.Id
+$retry = Find $ui '^重试$'
+$before = New-LogLines
+if ($retry -and $retry.Enabled) {
+    $point = Center $retry
+    Click $point[0] $point[1]
+    Pump 800
+}
+$reads = @(New-LogLines | Where-Object { $_ -match 'quota refresh requested scope=' })
+Add-Result 'Q17 Codex 接口报错后点一次重试，只刷新 Codex 一次' ($retry.Enabled -and
+    -not (Any $before 'quota refresh requested') -and $reads.Count -eq 1 -and $reads[0] -match 'scope=Codex$') $reads
+
 # --- Sign-in start waiting for the proxy: refreshing with no providers named -----------------
 $proc = Start-Scene 'win-starting'
 $ui = Elements $proc.Id
