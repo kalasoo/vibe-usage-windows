@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -191,5 +192,11 @@ public sealed class InterfaceStyleTests : IDisposable
         Assert.Equal("Atlas", Assert.Single(filtered.Slices(ClassicDimension.Project)).Label);
         Assert.Equal("Codex CLI", Assert.Single(filtered.Slices(ClassicDimension.Tool)).Label);
         Assert.Equal("GPT", Assert.Single(filtered.Slices(ClassicDimension.Model)).Label);
+
+        // Classic keeps the modern filters in memory but never sends them.
+        app.SelectPeriod(new(Period.SevenDays));
+        var sent = lastSelection.GetProperty("filters");
+        Assert.True(sent.ValueKind is JsonValueKind.Null || sent.EnumerateObject().All(
+            p => p.Value.ValueKind != JsonValueKind.Array || p.Value.GetArrayLength() == 0), sent.ToString());
     }
 }
