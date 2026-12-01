@@ -135,14 +135,9 @@ fn cli_command(app: &Backend, args: &[&str]) -> Result<tokio::process::Command, 
     Ok(cmd)
 }
 
-/// Build a command for the typed quota bridge. Arguments are owned by the
-/// caller but copied into Command before this function returns.
-pub(super) fn quota_command(
-    app: &Backend,
-    args: &[String],
-) -> Result<tokio::process::Command, String> {
-    let borrowed = args.iter().map(String::as_str).collect::<Vec<_>>();
-    cli_command(app, &borrowed)
+/// Resolve the runtime and route before the quota bridge picks the products.
+pub(super) fn quota_command(app: &Backend) -> Result<tokio::process::Command, String> {
+    cli_command(app, &["quota", "fetch"])
 }
 
 /// The Cursor sign-in commands (`services::cursor_login`): same runtime,
@@ -360,7 +355,7 @@ const CURSOR_NOTICE: &str = "cursor: ";
 pub(crate) async fn run_cli_sync(app: &Backend) -> CliRun {
     // The app's own Cursor sign-in goes on stdin, renewed first when due --
     // before the command reads the proxy, as a renewal may take a minute.
-    let cursor = crate::services::cursor_login::for_cli(app).await;
+    let cursor = crate::services::cursor_login::for_cli(app, || true).await;
     let mut cmd = match cli_command(app, &["sync"]) {
         Ok(cmd) => cmd,
         Err(e) => {
@@ -431,7 +426,7 @@ pub(crate) async fn run_cli_sync(app: &Backend) -> CliRun {
         if stdout.contains(CURSOR_LOGIN_ENDED) || stderr.contains(CURSOR_LOGIN_ENDED) {
             let worker = app.clone();
             app.spawn(async move {
-                crate::services::cursor_login::after_rejection(&worker, &handover).await;
+                crate::services::cursor_login::after_rejection(&worker, &handover, || true).await;
             });
         } else if status.success() && !stderr.contains(CURSOR_NOTICE) {
             // Cursor answered without a word of trouble: the sign-in works.
