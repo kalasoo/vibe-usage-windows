@@ -139,7 +139,11 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 | `ModernRecentUsage`（近期消耗：大数字和小数字、曲线、悬停、读取中灰块、换周期变淡、「—」、「暂无数据」）、`ModernUsageFilters`（标题行胶囊、筛选菜单、自定义日期）、`ModernDetailsCards`（四张分布卡、72 刻度环、「其余 N 个」列表） | `Panel/RecentUsage.cs`、`Panel/UsageMenu.cs`、`Panel/DetailsCards.cs`：尺寸、字号和画法照抄；数字、曲线点、刻度和坐标、悬停内容、排名、份额、格式、筛选胶囊和模型家族全部取自展示库（`UsageDisplaySnapshot`、`RecentUsageChart`、`UsageFiguresKeeper` 等）。打开面板用 `panel_opened`、切换周期用 `select_period`，均传入当前周期和生效的工具、终端。后端分别缓存完整用量桶和服务端时长，时长以 `activity-updated` 事件交付。`change_filters` 只重读对应时长，切换模型在本地筛选。面板开着跨过午夜时重读所选周期。打开时先核对账号（`get_app_status`，本地），核对完之前卡片画加载块；换账号或服务器时清掉终端筛选。CI 场景 134、135 用 Mac 同编号和同一组样例数（`State/DemoUsage.cs`，时钟固定在今天 15:42） |
 | `AppState.panelWillOpen` | 每次真正打开时 `UsagePanelState.PanelDidOpen()`：回到概览、费用、收起；预热不算打开，也不触发读取 |
 | `MenuBarController`（菜单栏面板的开合） | `Shell/FlyoutController.cs`、`Shell/TrayIcon.cs`，行为照 Windows，见下 |
-| `SettingsView` + `SettingsTheme.modern`（700 宽、180 侧边栏五页、520 页面列；卡片、36 行、组标题、30×18 开关、24 胶囊按钮、区域胶囊、24 输入框、6 点状态、菜单） | `Settings/SettingsWindow*.cs`：数值照抄；页面规则（状态列短词、告警快照、表格顺序和拖放、同步行和十条记录、Cursor 一行的字和按钮、版本、链接）在 `Settings/SettingsRules.cs`，窗口自己的状态和动作在 `Settings/SettingsModel.cs`，都能在 macOS 上单测。读取跟着页面走：打开窗口、「数据同步」（同步记录 `get_sync_history`）和「关于」只读本机状态；「订阅配额」显示时发 `settings_shown`（后端让 CLI 看支不支持 Cursor 登录），进入「数据目录」时用本机 CLI 读隔离目录。读取失败会显示原因，下次进页再试。成功后切页或重开窗口都复用结果。增删目录成功后立即重读，重置配置成功后等下次进页再读。收集诊断、检查更新、打开链接都等点击。入口：面板「设置」和托盘「设置」回到上次的页（本次运行内记住），齿轮和「去设置」到订阅配额，Cursor 卡片的登录行到订阅配额，能力检测结束后滚到 Cursor 行并短暂高亮。未登录时，只有 CLI 确认支持才展开登录。CI 的 `settings` 作业把每个状态（`State/DemoSettings.cs`，和 Mac `SettingsRenderTests` 同名）和 Mac 离屏渲染并排；`chain` 作业在真后端上断言打开设置、同步记录和关于不发请求 |
+| `SettingsView` + `SettingsTheme.modern`（700 宽、180 侧边栏五页、520 页面列；卡片、36 行、组标题、30×18 开关、24 胶囊按钮、区域胶囊、24 输入框、6 点状态、菜单） | `Settings/SettingsWindow*.cs`：数值照抄；页面规则（状态列短词、告警快照、表格顺序和拖放、同步行和十条记录、Cursor 一行的字和按钮、版本、链接）在 `Settings/SettingsRules.cs`，窗口自己的状态和动作在 `Settings/SettingsModel.cs`，都能在 macOS 上单测。读取跟着页面走：默认打开「通用」，「数据同步」（同步记录 `get_sync_history`）和「关于」也只读本机状态；进入「订阅配额」时发 `settings_shown`（后端让 CLI 看支不支持 Cursor 登录），进入「数据目录」时用本机 CLI 读隔离目录。目录读取失败会显示原因，下次进页再试。成功后切页或重开窗口都复用结果。增删目录成功后立即重读，重置配置成功后等下次进页再读。收集诊断、检查更新、打开链接都等点击。CI 的 `settings` 作业把每个状态（`State/DemoSettings.cs`，和 Mac `SettingsRenderTests` 同名）和 Mac 离屏渲染并排；`chain` 作业在真后端上断言打开通用设置、同步记录和关于不发请求 |
+
+原生设置与 Mac 按 2026-12-01 的约定对齐。面板和托盘的「设置」在窗口关闭后从「通用」打开，窗口已经开着时只前置并保留当前页。配额齿轮、经典面板的灰色产品标签和配额卡入口直达「订阅配额」；「想换回经典」提示直达「通用」。Cursor 卡片的登录入口滚到 Cursor 行并短暂高亮，未登录时等 CLI 确认支持后展开登录。
+
+Windows CI 的托盘冒烟 M3b–M3d 等待实际的「设置」菜单项可点击，再用鼠标选择，验证「关于」前置且保留、关闭隐藏、重开回到「通用」。
 
 新版的筛选胶囊、菜单当前值和选项同 Mac `ModernUsageFilters` 一样从中间省略长名称，沿用经典面板保留尾部的布局。悬停可查看全名。
 
@@ -174,10 +178,9 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 2. 「通用」提供托盘悬停显示费用和 Token、开机自启动、界面样式。两种面板样式使用同一套设置页。
 3. 「数据目录」只有「隔离运行时目录」：后端没有 Mac 的「额外 Codex Home」设置（Tauri 版同样没有，缺口 G20），隔离目录能覆盖同样的需要。路径是完整的 Windows 路径，中间省略，悬停看全文。
 4. 「关于」的更新照 Windows 自己的更新流程（平台差异 5）：「检查更新…」的结果写在版本下面，查到新版多一个「安装更新」；外测版不自己更新，版本后写「· 外测」、没有按钮。「更新通道」分为稳定版和预览版。新装和旧设置升级默认稳定，切换只清掉旧提示。下载期间锁定通道，切回稳定后保留已装版本。「自动检查更新」默认开启，关闭后仍可手动查。链接是 vibe-usage、vibe-usage-windows 和 VibeCafé。诊断是原生版报告（「Vibe Usage 原生版诊断报告」），点一次收集一次，预览和剪贴板是同一份。
-5. 打开哪一页只在本次运行里记住（Mac 跨启动记住）；不另写界面状态文件。
-6. 「没检测到代理时」的菜单是 Windows 的弹出层（点外面、Esc 收起，↑ ↓ 回车选），长相照 Mac 新版菜单。确认「重置配置」和「退出 Cursor 登录」用 Windows 的对话框。
-7. 表格行除了拖动，还能在开关上按 Alt+↑ / Alt+↓ 调整顺序；侧边栏 ↑ ↓ 切页。
-8. App 图标（关于页和侧边栏底部）：Windows 的图标文件是透明底上的黑色图形，深色窗口上看不清，所以照 Mac 图标的样子垫一块浅色圆角底板（按 Apple 图标网格的比例），图形用 `Assets\AppIcon.ico` 本身。
+5. 「没检测到代理时」的菜单是 Windows 的弹出层（点外面、Esc 收起，↑ ↓ 回车选），长相照 Mac 新版菜单。确认「重置配置」和「退出 Cursor 登录」用 Windows 的对话框。
+6. 表格行除了拖动，还能在开关上按 Alt+↑ / Alt+↓ 调整顺序；侧边栏 ↑ ↓ 切页。
+7. App 图标（关于页和侧边栏底部）：Windows 的图标文件是透明底上的黑色图形，深色窗口上看不清，所以照 Mac 图标的样子垫一块浅色圆角底板（按 Apple 图标网格的比例），图形用 `Assets\AppIcon.ico` 本身。
 
 外壳自己不联网：工程用禁用接口清单（`BannedSymbols.txt`）挡住 HTTP、套接字、网页控件、远程图片和启动外部程序，打开网页交给后端的 `open_external`。
 

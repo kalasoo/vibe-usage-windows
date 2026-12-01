@@ -45,7 +45,7 @@ internal sealed class SettingsModel : IDisposable
     /// <summary>Something the window draws changed.</summary>
     public event Action? Changed;
 
-    /// <summary>The page on screen; the window reopens on it for the rest of the session (Mac keeps it across launches).</summary>
+    /// <summary>The page selected for the current opening.</summary>
     public SettingsPage Page { get; private set; } = SettingsPage.General;
 
     public bool Visible { get; private set; }
@@ -68,6 +68,7 @@ internal sealed class SettingsModel : IDisposable
     public string? QuotaError { get; private set; }
     public string? CursorError { get; private set; }
     private SettingsDestination.Quotas? pendingFocus;
+    private bool cursorCheckFinished;
     private int cursorRevision;
 
     // -- 数据同步 -----------------------------------------------------------------------------------
@@ -155,24 +156,30 @@ internal sealed class SettingsModel : IDisposable
     // -- window ---------------------------------------------------------------------------------
 
     /// <summary>
-    /// The window came up: the account line is read again (local), and the
-    /// entry point's page is shown with what it needs. The gear, 「去设置」
-    /// and the Cursor sign-in line land on 订阅配额; the rest keep the last page.
+    /// Opens the entry point's page. An ordinary request for a visible window
+    /// leaves its content alone and returns false so the caller can just activate it.
     /// </summary>
-    public void Shown(SettingsDestination destination)
+    public bool Shown(SettingsDestination destination)
     {
-        Visible = true;
-        if (destination is SettingsDestination.Quotas q)
+        if (Visible && destination is SettingsDestination.DefaultPage) return false;
+        var page = destination switch
         {
-            Page = SettingsPage.Quotas;
-            pendingFocus = q;
-        }
-        else if (destination is SettingsDestination.OnPage on) Page = on.Page;
+            SettingsDestination.Quotas => SettingsPage.Quotas,
+            SettingsDestination.OnPage on => on.Page,
+            _ => SettingsPage.General,
+        };
+        bool enteringPage = !Visible || Page != page;
+        Visible = true;
+        Page = page;
+        pendingFocus = destination as SettingsDestination.Quotas;
+        if (enteringPage) Flash = null;
         ShellLog.Write($"settings opened page={SettingsRules.Key(Page)}");
         Start();
         _ = app.ReloadStatusAsync();
-        Load(Page);
+        if (enteringPage) Load(Page);
+        else if (pendingFocus?.Focus != null) _ = LoadQuotasAsync(enteringPage: false);
         Changed?.Invoke();
+        return true;
     }
 
     /// <summary>
@@ -284,22 +291,22 @@ internal sealed class SettingsModel : IDisposable
 
     // -- 订阅配额 -----------------------------------------------------------------------------------
 
-    private async Task LoadQuotasAsync()
+    private async Task LoadQuotasAsync(bool enteringPage = true)
     {
         // Whether the CLI the app runs offers `login cursor` (the Cursor row's
         // sign-in appears once it does). The backend asks it in the background.
-        bool checkFailed = false;
-        try
+        if (enteringPage)
         {
-            await backend.SettingsShownAsync();
-        }
-        catch (Exception ex)
-        {
-            checkFailed = true;
-            Failed("settings_shown", ex);
+            cursorCheckFinished = false;
+            try { await backend.SettingsShownAsync(); }
+            catch (Exception ex)
+            {
+                cursorCheckFinished = true;
+                Failed("settings_shown", ex);
+            }
         }
         await Task.WhenAll(ReadProductsAsync(), ReadZCodeAsync(), ReadCursorAsync());
-        if (pendingFocus?.Focus != null) Set(() => ApplyFocus(checkFailed));
+        if (pendingFocus?.Focus != null) Set(ApplyFocus);
     }
 
     private async Task ReadProductsAsync()
@@ -352,12 +359,13 @@ internal sealed class SettingsModel : IDisposable
         Set(() =>
         {
             Cursor = login;
-            if (pendingFocus?.Focus == Provider.Cursor) ApplyFocus(checkFinished);
+            cursorCheckFinished |= checkFinished;
+            if (pendingFocus?.Focus == Provider.Cursor) ApplyFocus();
         });
     }
 
     /// <summary>Arriving from the panel: the row flashes, and opens when its configuration is what stands between the user and a card.</summary>
-    private void ApplyFocus(bool cursorCheckFinished)
+    private void ApplyFocus()
     {
         if (pendingFocus is not { Focus: { } provider } focus) return;
         if (provider == Provider.Cursor && focus.SignIn && !cursorCheckFinished && Cursor?.Supported == null && !SettingsRules.CursorConfigurable(Cursor))

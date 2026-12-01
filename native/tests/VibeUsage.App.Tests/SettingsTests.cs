@@ -263,7 +263,8 @@ public class SettingsModelTests
     public void OpeningSettingsAndViewingSyncRecordsAndAboutReadsOnlyLocalState()
     {
         var (_, settings, sent) = Start("sync");
-        settings.Shown(SettingsDestination.Last);
+        settings.Shown(SettingsDestination.Default);
+        Assert.Equal(SettingsPage.General, settings.Page);
         WaitFor(() => settings.LaunchAtLogin != null);
         settings.ShowPage(SettingsPage.Sync);
         WaitFor(() => settings.History.Length == 10);
@@ -276,14 +277,37 @@ public class SettingsModelTests
     }
 
     [Fact]
-    public void TheQuotaPageAsksTheCliAboutCursorAndReadsLocalState()
+    public void CursorSupportIsCheckedOnlyOnEnteringTheQuotaPage()
     {
         var (_, settings, sent) = Start("quotas");
-        settings.Shown(new SettingsDestination.OnPage(SettingsPage.Quotas));
+        settings.Shown(SettingsDestination.Default);
+        settings.ShowPage(SettingsPage.About);
+        settings.Shown(SettingsDestination.Default);
+        Assert.Equal(SettingsPage.About, settings.Page);
+        Assert.DoesNotContain("settings_shown", sent);
+
+        settings.Shown(new SettingsDestination.Quotas());
         WaitFor(() => settings.Products != null && settings.Cursor != null && settings.ZCodeStatus != null);
+        Assert.Equal(SettingsPage.Quotas, settings.Page);
+        var before = sent.ToArray();
+        settings.Shown(SettingsDestination.Default);
+        Assert.Equal(SettingsPage.Quotas, settings.Page);
+        Assert.Equal(before, sent.ToArray());
+        settings.Shown(new SettingsDestination.Quotas());
+        Assert.Single(sent, n => n == "settings_shown");
+
+        settings.Hidden();
+        settings.Shown(SettingsDestination.Default);
+        Assert.Equal(SettingsPage.General, settings.Page);
+        Assert.Single(sent, n => n == "settings_shown");
+
+        settings.ShowPage(SettingsPage.Quotas);
         var names = sent.ToArray();
-        Assert.Equal(1, names.Count(n => n == "settings_shown"));
+        Assert.Equal(2, names.Count(n => n == "settings_shown"));
         Assert.All(names.Where(n => n != "settings_shown"), n => Assert.Contains(n, Local));
+
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.General));
+        Assert.Equal(SettingsPage.General, settings.Page);
     }
 
     [Fact]
@@ -305,7 +329,7 @@ public class SettingsModelTests
         release.SetResult();
         WaitFor(() => settings.Roots != null);
         settings.Hidden();
-        settings.Shown(SettingsDestination.Last);
+        settings.Shown(new SettingsDestination.OnPage(SettingsPage.Directories));
         Assert.Equal(1, sent.Count(n => n == "get_extra_roots"));
 
         const string path = @"C:\fixture\grok";
@@ -323,7 +347,7 @@ public class SettingsModelTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void FailedDirectoryReadRetriesOnReopenAndReusesTheSuccessfulResult(bool afterEdit)
+    public void FailedDirectoryReadRetriesOnTheNextVisitAndReusesTheSuccessfulResult(bool afterEdit)
     {
         var (app, settings, sent) = Start("directories");
         var fake = (FakeBackend)app.Backend;
@@ -348,7 +372,9 @@ public class SettingsModelTests
         Assert.Equal(reads, sent.Count(n => n == "get_extra_roots"));
         failRead = false;
         settings.Hidden();
-        settings.Shown(SettingsDestination.Last);
+        settings.Shown(SettingsDestination.Default);
+        Assert.Equal(reads, sent.Count(n => n == "get_extra_roots"));
+        settings.ShowPage(SettingsPage.Directories);
         WaitFor(() => settings.Roots != null && settings.RootsError == null);
         Assert.Single(settings.RootsOf(RootSource.Codex));
         if (afterEdit) Assert.Contains(path, settings.RootsOf(RootSource.Grok));
@@ -409,18 +435,21 @@ public class SettingsModelTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    [InlineData(null)]
-    public void CursorArrivalWaitsForTheCapabilityResult(bool? supported)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(null, false)]
+    [InlineData(true, true)]
+    [InlineData(null, true)]
+    public void CursorArrivalWaitsForTheCapabilityResult(bool? supported, bool alreadyOnQuotas)
     {
-        var (app, settings, _) = Start("quotas");
+        var (app, settings, sent) = Start("quotas");
         var fake = (FakeBackend)app.Backend;
         var respond = fake.Respond!;
         using var unknown = JsonDocument.Parse("""{"state":"signedOut","supported":null}""");
         fake.Respond = (name, args) => name == "get_cursor_login"
             ? Task.FromResult(unknown.RootElement.Clone())
             : respond(name, args);
+        if (alreadyOnQuotas) settings.Shown(new SettingsDestination.Quotas());
         settings.Shown(new SettingsDestination.Quotas(Provider.Cursor, SignIn: true));
         WaitFor(() => settings.Cursor != null);
         Assert.Null(settings.Flash);
@@ -429,6 +458,7 @@ public class SettingsModelTests
         Assert.Equal(supported == true, settings.Expanded.Contains(Provider.Cursor));
         fake.Publish(new BackendEvent.CursorLoginUpdated(new CursorLogin("signedOut", true)));
         Assert.Equal(1, settings.FlashRequest);
+        Assert.Single(sent, n => n == "settings_shown");
     }
 
     [Fact]

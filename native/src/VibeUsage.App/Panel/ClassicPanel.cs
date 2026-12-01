@@ -222,7 +222,7 @@ internal sealed partial class PanelWindow
         var rank = Link("排行榜", "rank", "rank");
         web.IsEnabled = rank.IsEnabled = !string.IsNullOrEmpty(model.Status?.ApiUrl);
         var row = Split(title, Across(6, web, rank, ClassicButton("设置", "settings",
-            () => SettingsRequested?.Invoke(SettingsDestination.Last), fill: 0x292929)));
+            () => SettingsRequested?.Invoke(SettingsDestination.Default), fill: 0x292929)));
         row.Padding = new Thickness(16, 12, 16, 8);
         return row;
     }

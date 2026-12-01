@@ -201,8 +201,7 @@ internal sealed partial class SettingsWindow : Window
             AppWindow.Move(new PointInt32(work.X + Math.Max(0, (work.Width - size.Width) / 2), work.Y + Math.Max(0, (work.Height - size.Height) / 2)));
         }
         if (destination is SettingsDestination.Quotas { Focus: not null }) focusKey = null;
-        model.Shown(destination);
-        Render();
+        if (model.Shown(destination)) Render();
         Activate();
         bool fg = Win32.SetForegroundWindow(Hwnd);
         ShellLog.Write($"settings shown foreground={fg}");

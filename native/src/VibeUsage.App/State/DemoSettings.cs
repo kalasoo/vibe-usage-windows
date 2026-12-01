@@ -39,7 +39,7 @@ public sealed record DemoSettingsScene(string Id, string Title, string Page, dou
     public bool Copied { get; init; }
     /// <summary>A test build: 「导出诊断日志」 is on 关于 (the Mac renders from a Debug build, which has it).</summary>
     public bool TestBuild { get; init; }
-    /// <summary>Opened from the panel's Cursor sign-in line instead of the last page.</summary>
+    /// <summary>Opened from the panel's Cursor sign-in line and focused on the Cursor row.</summary>
     public bool FromCursorSignIn { get; init; }
 }
 
