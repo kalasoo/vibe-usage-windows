@@ -58,7 +58,7 @@
 | ZCode 两区域 Key | BigModel / Z.ai 分开存入 Windows Credential Manager；只向明确选择的区域请求注入 |
 | Cursor 单独登录（设置里 Cursor 一行：未登录 + 登录 / 等待（含邮箱确认提示）/ 邮箱 + 退出 / 已失效 + 重新登录（旁边次要的退出），不带说明文字；Vibe Usage 自己的钥匙串条目；每次启动 CLI 用 `--cursor-login-stdin` 递凭据；到期前 7 天 `login cursor --refresh`；卡片 `signIn` 两个空态点开设置。2026-11-25 维护者批准，macOS 由同期 PR 实现） | `services/cursor_login.rs`（登录、续期、被拒后续期一次、失效、退出、检查 CLI 支不支持）+ `services/credential_store.rs`（Credential Manager 读写，和 ZCode 共用；条目 `ai.vibecafe.vibe-usage.windows/cursor/login`，超过单条 2560 字节时分条）+ `lib/cursorLogin.ts`（文案与 macOS 逐字一致）+ `RateLimitCard.tsx`（`signIn` 空态，整张卡片打开设置的 Cursor 一行）。见 `docs/SUBSCRIPTION_QUOTAS.md`「Cursor 探测约束」 |
 | `RuntimeDetector` | `crates/core/runtime.rs`（Windows 路径 + 捆绑 node 兜底） |
-| `CodexRateLimitReader` | `crates/core/rate_limit/codex.rs` |
+| `CodexRateLimitReader` | 原生版的实时读取和日志回退共用同一个 Codex Home。回退从每个会话的文件尾以 256 KiB 分块查找最后一条额度记录，再按事件时间跨文件取最新值。缺少有效事件时间时取文件修改时间，与 Mac 一致。见 `crates/backend/src/services/codex_usage.rs`、`crates/core/src/rate_limit/codex.rs`。 |
 | Claude 模型周额度（macOS #118 的 `modelScopedMeters`） | Windows 的 Rust 层从 Claude Code 实时回复和缓存解析 Fable 等模型周额度。Windows 现有卡片与 macOS 经典卡片一致，只显示账号提供的通用窗口（`5h`、`7d`），只有 `7d` 时就显示一行。macOS 仅在新版面板显示 Fable，Windows 原生版照 Mac 新版显示（`native/src/VibeUsage.App/Panel/QuotaCard.cs`，#95）。 |
 | `ClaudeUsageProbe`（Claude Code stdio `get_usage` 探测）+ `ClaudeUsageCache` | `src-tauri/src/services/claude_usage.rs`（探测参数与请求体与 macOS 逐项一致，见 `docs/SUBSCRIPTION_QUOTAS.md`「Claude 探测约束」）+ `crates/core/claude_code.rs`（候选程序：与 `discoverBinaries` 一样查 PATH，npm 的 `claude.cmd` 解析到它调用的 `claude.exe` / `cli.js`，不经 cmd.exe；macOS 最后还会试 Claude Desktop 自带的 Claude Code，Windows 尚无此项）+ `crates/core/rate_limit/claude_desktop.rs`（Desktop 记录；macOS 也读桌面端的 `plan-usage-history.json`，Windows 另要处理多处安装位置：`%APPDATA%\Claude`、MSIX 包的 `Packages\Claude_<后缀>\LocalCache\Roaming\Claude` 和 2026-11 起的 `%LOCALAPPDATA%\Claude-Data\claude_<后缀>`，同一包后缀的新旧目录算一份安装，见 `docs/SUBSCRIPTION_QUOTAS.md`） |
 | 旧 `StatuslineHook` | `crates/core/statusline_hook.rs` 仅用于安全退休本应用可证明归属的旧 hook |
@@ -105,7 +105,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 | `%USERPROFILE%\.vibe-usage\config.json` | `apiKey` / `apiUrl` / `hostname`（camelCase，与 CLI 共享）。正式版默认地址为 `https://vibefriends.com`，开发版默认使用 `http://localhost:3000`。App 在内存中将旧生产地址映射到新站，自定义地址沿用原值。设备绑定、手动 Key 校验、面板用量、「详情」和「排行榜」都使用解析后的地址。绑定成功时，若服务端返回旧生产地址则保存新地址，未返回地址则保存本次绑定所用地址。 |
 | `%USERPROFILE%\.vibe-usage\state.json` | CLI 增量同步状态；「重置配置」时一并删除（修复 macOS/CLI 的 reset 不清 state 问题） |
 | `%USERPROFILE%\.vibe-usage\claude-rate-limits.json` | 旧版本 statusline 留下的抓取文件；当前版本不再读取（`crates/core/rate_limit/claude.rs` 的旧解析器已无调用方），也不安装 statusline |
-| `%USERPROFILE%\.codex\sessions\` | Codex 配额读取（只读） |
+| `%USERPROFILE%\.codex\sessions\` | Codex 配额日志（只读）。设置了非空 `CODEX_HOME` 时，原生版只读该目录的 `sessions`。Windows 实时读取器按传入的路径取值，Mac 还会展开路径开头的 `~`。 |
 | `%APPDATA%\ai.vibecafe.vibe-usage.windows\settings.json` | 应用设置（对应 macOS UserDefaults） |
 | `%APPDATA%\ai.vibecafe.vibe-usage.windows\window-size.json` | 主窗口上次的大小（逻辑像素，`{"width","height"}`），只由 App 读写；从未调整过就不建这个文件，内容损坏或尺寸不合理时忽略、用默认大小。「重置配置」不删除（只是界面状态） |
 | `%APPDATA%\ai.vibecafe.vibe-usage.windows\sync-history.json` | App 自己的最近 10 次同步摘要（只有类型化字段，见 `docs/DIAGNOSTICS.md`）；「重置配置」时删除 |
@@ -153,7 +153,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 3. Windows 10 和 Windows 11 的托盘面板都由 XAML 绘制 8 DIP 圆角，卡片外沿保留与 Mac 面板一致的细边（`#383A3D`）。
 4. 右键托盘图标是系统原生菜单：打开面板、立即同步、设置、退出。菜单贴着任务栏内侧，关掉后前台还给原来的窗口；用键盘（Win+B 后按菜单键或 Shift+F10）打开菜单再选「打开面板」时，面板拿到键盘，Esc 可收起。
 5. 设置窗口是普通 Windows 窗口（在任务栏和 Alt+Tab 里），关掉只是隐藏。
-6. 配额概览的「刷新额度」读全部已启用的订阅，详情的刷新和「重试」只读当前一家。与 Mac 一样，单家读取时只有该详情和概览的刷新图标转圈，原有数字继续显示。Windows 后端一次只受理一轮读取，切到别家仍需等这一轮结束才能点刷新或重试。开机等代理期间，已启用的每一家都显示「正在读取」。
+6. 配额概览的「刷新额度」读全部已启用的订阅，详情的刷新和「重试」只读当前一家。与 Mac 一样，已完成的卡片立即显示结果，仍在读取的卡片保留原有数字并转圈。Windows 一次只受理一轮，依次读 Codex、Claude、CLI。Codex 较慢时，Claude 的实时读取仍需等待。CLI 产品随同一次 CLI 回复一起显示。整轮结束后才能再次刷新或重试。开机等代理期间，已启用的每一家都显示「正在读取」。
 7. 双环内圈和圆钮外圈是渐变弧，XAML 没有锥形渐变，用约 2° 一段、按底下的表面预先混合好的不透明小段拼成，看不出接缝；圆钮选中时弧端的光晕用径向渐变代替模糊。
 8. 额度行可以用键盘聚焦（讲述人读作文本，例如「7d 剩余 79%，够用到重置，4天后重置」），聚焦时也挂出提示；Mac 只有悬停。圆钮和齿轮的提示是 Windows 自己的提示框。
 9. Claude 读的是桌面端记录时，来源说明下多一行「记录时间」（Windows 原有规则）；组织策略关掉 Claude Code 非必要流量时，Windows 照常显示桌面端记录、不写策略原因，因为 Windows 后端只在没有桌面端记录时报这个原因。

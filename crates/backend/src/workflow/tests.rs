@@ -34,6 +34,7 @@ struct Fake {
     calls: Mutex<Vec<Call>>,
     wall_ms: AtomicU64,
     hold_quotas: AtomicBool,
+    slow_quota: Mutex<Option<RateLimitProvider>>,
     finish_quotas: Notify,
     proxy: Notify,
     success: AtomicBool,
@@ -101,14 +102,30 @@ impl Network for Fake {
         _: &Backend,
         due: &[RateLimitProvider],
         _: ZCodeQuotaRegion,
-    ) -> Vec<ProviderRateLimit> {
+        publish: &mut (dyn FnMut(Vec<ProviderRateLimit>) + Send),
+    ) {
         self.record(Call::Quotas(due.to_vec()));
+        let mut pending: Vec<_> = due
+            .iter()
+            .map(|p| {
+                let mut row = ProviderRateLimit::empty(*p, RateLimitStatus::Ok);
+                row.five_hour = Some(vibe_core::RateLimitWindow {
+                    utilization: 23.0,
+                    resets_at: None,
+                    window_duration: None,
+                });
+                row
+            })
+            .collect();
         if self.hold_quotas.load(Ordering::SeqCst) {
+            if let Some(slow) = *self.slow_quota.lock().unwrap() {
+                let (waiting, ready) = pending.into_iter().partition(|s| s.provider == slow);
+                pending = waiting;
+                publish(ready);
+            }
             self.finish_quotas.notified().await;
         }
-        due.iter()
-            .map(|p| ProviderRateLimit::empty(*p, RateLimitStatus::Ok))
-            .collect()
+        publish(pending);
     }
     async fn sync(&self, _: &Backend) -> sync_engine::CliRun {
         self.record(Call::Sync);
@@ -666,6 +683,35 @@ async fn midnight_invalidates_today_and_rolling_day_inside_both_cache_intervals(
         assert!(calls.contains(&Call::Usage(q.clone())));
         assert!(calls.contains(&Call::Activity(q, Default::default())));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_claude_quota_is_visible_while_the_reader_still_owes_codex() {
+    use RateLimitProvider::{ClaudeCode, Codex};
+    let f = Fixture::new(false, false, vec![Codex, ClaudeCode]);
+    f.net.hold_quotas.store(true, Ordering::SeqCst);
+    *f.net.slow_quota.lock().unwrap() = Some(Codex);
+    settle().await;
+
+    let current = serde_json::to_value(commands::get_cached_rate_limits(f.app.clone())).unwrap();
+    assert_eq!(f.host.quota_events.lock().unwrap().last(), Some(&current));
+    assert_eq!(current["refreshing"], true);
+    assert_eq!(current["providers"], serde_json::json!(["codex"]));
+    assert!(current["snapshots"][0].get("fiveHour").is_none());
+    assert_eq!(current["snapshots"][1]["fiveHour"]["utilization"], 23.0);
+
+    // An early publication must not make the next panel open refresh Claude early.
+    f.advance(65).await;
+    f.net.hold_quotas.store(false, Ordering::SeqCst);
+    f.net.finish_quotas.notify_one();
+    settle().await;
+    let events = f.host.quota_events.lock().unwrap().clone();
+    let finished = events.last().unwrap();
+    assert_eq!(finished["refreshing"], false);
+    assert_eq!(finished["snapshots"][0]["fiveHour"]["utilization"], 23.0);
+    f.net.take();
+    commands::get_rate_limits(f.app.clone(), false).await;
+    assert!(f.net.take().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

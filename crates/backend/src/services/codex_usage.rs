@@ -59,19 +59,39 @@ struct AuthInfo {
     account_id: Option<String>,
 }
 
-pub async fn fetch(
+pub(super) async fn read(
     http: &Client,
     egress: crate::egress_check::Settings,
-) -> Result<ProviderRateLimit, FetchError> {
+) -> ProviderRateLimit {
     let home = codex_home();
-    let mut auth = load_auth(&home).ok_or(FetchError::NotLoggedIn)?;
-    let mut endpoint = usage_url_from_home(&home).ok_or(FetchError::BadResponse)?;
+    match fetch(http, egress, &home).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let fallback = tokio::task::spawn_blocking(move || {
+                vibe_core::rate_limit::codex::read_from_home(&home, now_epoch())
+            })
+            .await
+            .unwrap_or_else(|_| {
+                ProviderRateLimit::empty(RateLimitProvider::Codex, RateLimitStatus::NoData)
+            });
+            after_live_failure(error, fallback)
+        }
+    }
+}
+
+async fn fetch(
+    http: &Client,
+    egress: crate::egress_check::Settings,
+    home: &Path,
+) -> Result<ProviderRateLimit, FetchError> {
+    let mut auth = load_auth(home).ok_or(FetchError::NotLoggedIn)?;
+    let mut endpoint = usage_url_from_home(home).ok_or(FetchError::BadResponse)?;
     let mut response = send(http, &endpoint, &auth, egress).await?;
 
     if response.0 == StatusCode::UNAUTHORIZED {
-        if let Some(fresh) = load_auth(&home).filter(|fresh| fresh != &auth) {
+        if let Some(fresh) = load_auth(home).filter(|fresh| fresh != &auth) {
             auth = fresh;
-            endpoint = usage_url_from_home(&home).ok_or(FetchError::BadResponse)?;
+            endpoint = usage_url_from_home(home).ok_or(FetchError::BadResponse)?;
             response = send(http, &endpoint, &auth, egress).await?;
         }
     }
@@ -343,6 +363,55 @@ fn now_epoch() -> f64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn fallback_uses_only_the_configured_codex_home() {
+        const CHILD: &str = "VIBE_TEST_ISOLATED_CODEX_HOME";
+        if let Ok(expected) = std::env::var(CHILD) {
+            let http = Client::new();
+            let egress = crate::egress_check::Settings {
+                enabled: true,
+                require_proxy: true,
+            };
+            let quota = read(&http, egress).await;
+            assert_eq!(
+                quota.live_failure,
+                Some(RateLimitLiveFailure::CredentialsNotFound)
+            );
+            assert_eq!(
+                quota.five_hour.map(|w| w.utilization),
+                expected.parse().ok()
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        for (home, used) in [(dir.path().join(".codex"), 9), (work.clone(), 73)] {
+            let day = home.join("sessions/2026/07/03");
+            std::fs::create_dir_all(&day).unwrap();
+            let event = json!({"payload": {"type": "token_count", "rate_limits": {
+                "primary": {"window_minutes": 300, "used_percent": used}
+            }}});
+            std::fs::write(day.join("rollout-session.jsonl"), event.to_string()).unwrap();
+        }
+        // Set process-wide account paths only in this isolated test process.
+        for (account, expected) in [(work, "73"), (dir.path().join("unused"), "empty")] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, expected)
+                .env("HOME", dir.path())
+                .env("USERPROFILE", dir.path())
+                .env("CODEX_HOME", account)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
 
     #[test]
     fn top_level_config_only_and_safe_urls() {

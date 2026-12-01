@@ -56,7 +56,7 @@ using var quotas = await backend.WatchQuotasAsync(showQuotas);
 
 `get_rate_limits` 读所有已启用订阅，`force` 决定是否忽略缓存间隔。`refresh_quota` 接受一个 `provider`，强制读该订阅。已关闭的订阅只返回缓存。刷新期间再点任一范围会合并到当前读取。两个命令都返回全部已启用订阅的快照。
 
-`rate-limits-updated` 的开始、结束事件都带同一个 `scope`（`null` 表示全部，产品 ID 表示单家）和 `providers`（本轮实际读取的产品）。`refreshing` 区分开始与结束，`snapshots` 保留所有已启用订阅的数据。`get_cached_rate_limits` 返回当前状态，空闲时 `scope` 为 `null`、`providers` 为空。开机等待代理时 `refreshing` 为真、产品列表为空。
+`rate-limits-updated` 同一轮的 `scope` 相同（`null` 表示全部，产品 ID 表示单家），`snapshots` 包含所有已启用订阅。开始和进度事件的 `refreshing` 为真，`providers` 只列仍待读取结果的产品。结束事件的 `refreshing` 为假，`providers` 列出本轮实际读取的全部产品。`get_cached_rate_limits` 返回当前状态，空闲时 `scope` 为 `null`、`providers` 为空。开机等待代理时 `refreshing` 为真、产品列表为空。
 
 ## 无界面开发和验证
 

@@ -35,7 +35,8 @@ pub(crate) trait Network: Send + Sync {
         app: &Backend,
         due: &[RateLimitProvider],
         region: ZCodeQuotaRegion,
-    ) -> Vec<ProviderRateLimit>;
+        publish: &mut (dyn FnMut(Vec<ProviderRateLimit>) + Send),
+    );
     async fn sync(&self, app: &Backend) -> sync_engine::CliRun;
     async fn update(
         &self,
@@ -76,8 +77,9 @@ impl Network for Live {
         app: &Backend,
         due: &[RateLimitProvider],
         region: ZCodeQuotaRegion,
-    ) -> Vec<ProviderRateLimit> {
-        rate_limits::read_due(app, due, region).await
+        publish: &mut (dyn FnMut(Vec<ProviderRateLimit>) + Send),
+    ) {
+        rate_limits::read_due(app, due, region, publish).await
     }
     async fn sync(&self, app: &Backend) -> sync_engine::CliRun {
         sync_engine::run_cli_sync(app).await

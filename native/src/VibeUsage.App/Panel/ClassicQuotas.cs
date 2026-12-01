@@ -23,6 +23,7 @@ internal sealed partial class PanelWindow
     {
         var catalog = model.Products;
         var enabled = model.Settings?.SelectedQuotaProductIds ?? Array.Empty<B.Provider>();
+        var reading = QuotaRefresh.Reading(model.Quotas, enabled);
         var order = (model.Settings?.QuotaProductOrder ?? Array.Empty<B.Provider>()).Concat(catalog.Select(p => p.Provider))
             .Distinct().Where(p => catalog.Any(product => product.Provider == p)).OrderByDescending(enabled.Contains).ToArray();
         var active = model.Settings?.QuotaSelectedTabId;
@@ -47,7 +48,7 @@ internal sealed partial class PanelWindow
             var q = model.Quotas?.Snapshots.FirstOrDefault(s => s.Provider == p);
             var on = enabled.Contains(p);
             bool paused = q?.LiveFailure?.Code is "proxyNotDetected" or "proxyUnsupported" or "egressRegionUnsupported" or "egressUnconfirmed";
-            bool warning = on && !model.QuotasBusy && q != null && (q.Status.Kind != "ok" || paused);
+            bool warning = on && reading?.Contains(p) != true && q != null && (q.Status.Kind != "ok" || paused);
             var tip = product.DisplayName + (!on ? " · 未启用" : warning ? (paused ? " · 读取已暂停" : " · 数据异常") : "");
             var mark = new Grid { Width = 30, Height = 30, Opacity = on ? 1 : .45 };
             mark.Children.Add(Icons.Mark(DisplayMapping.Provider(p), 20, ClassicBrush(0xFFFFFF)));
@@ -80,7 +81,7 @@ internal sealed partial class PanelWindow
         foreach (var p in visible)
         {
             var q = model.Quotas?.Snapshots.FirstOrDefault(s => s.Provider == p) ?? new B.Quota(p, new("noData"));
-            var card = ClassicProvider(q, catalog.First(item => item.Provider == p).DisplayName);
+            var card = ClassicProvider(q, catalog.First(item => item.Provider == p).DisplayName, reading?.Contains(p) == true);
             card.Width = QuotaStep - 8;
             row.Children.Add(card);
         }
@@ -135,13 +136,13 @@ internal sealed partial class PanelWindow
             model.SaveClassicQuotaView(B.SettingChange.QuotaSelectedTabId(p));
     }
 
-    private FrameworkElement ClassicProvider(B.Quota raw, string name)
+    private FrameworkElement ClassicProvider(B.Quota raw, string name, bool reading)
     {
         var q = DisplayMapping.Quota(raw);
         var title = Across(6, Icons.Mark(q.Provider, 18, ClassicBrush(0xFFFFFF)), ClassicText(name, 13, 0xFFFFFF, true));
         if (q.ResetCreditsCount > 0) title.Children.Add(ClassicText($"重置券 ×{q.ResetCreditsCount}", 9, 0xF2B840));
         var badges = Across(3);
-        if (model.QuotasBusy) badges.Children.Add(Icons.Spinner(12));
+        if (reading) badges.Children.Add(Icons.Spinner(12));
         if (q.PlanLabel is { } plan)
         {
             var pill = ClassicBox(ClassicName(plan, 10, 0x8C8C8C), new Thickness(7, 2, 7, 2), 0x373737, 10, stroke: 0);
@@ -150,7 +151,7 @@ internal sealed partial class PanelWindow
             badges.Children.Add(pill);
         }
         var stack = Vertical(10, Split(title, badges));
-        bool signIn = q.Status == QuotaStatus.NoData && q.SignIn != null && !model.QuotasBusy;
+        bool signIn = q.Status == QuotaStatus.NoData && q.SignIn != null && !reading;
         if (q.Status == QuotaStatus.Ok)
         {
             var meters = ClassicQuota.Meters(q).ToArray();
@@ -166,7 +167,7 @@ internal sealed partial class PanelWindow
         }
         else
         {
-            string message = ClassicQuota.Status(q, name, model.QuotasBusy, model.Detected?.Contains(q.Provider) == true,
+            string message = ClassicQuota.Status(q, name, reading, model.Detected?.Contains(q.Provider) == true,
                 DisplayMapping.Region(model.Settings?.ZCodeQuotaRegion ?? B.ZCodeRegion.BigModel), raw.Status.Message);
             var text = ClassicText(message, 11, 0x808080);
             text.TextWrapping = TextWrapping.Wrap;
