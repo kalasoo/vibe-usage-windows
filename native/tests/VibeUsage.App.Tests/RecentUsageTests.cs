@@ -361,7 +361,7 @@ public class AppModelUsageTests
         return read(parser).GetAwaiter().GetResult();
     }
 
-    private static (AppModel Model, FakeBackend Backend) Start(Script script, Func<DateTimeOffset> clock, bool autostart = false)
+    private static (AppModel Model, FakeBackend Backend) Start(Script script, Func<DateTimeOffset> clock, bool autostart = false, bool classic = false)
     {
         ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
         SynchronizationContext.SetSynchronizationContext(new Inline());
@@ -384,7 +384,7 @@ public class AppModelUsageTests
                 _ => Task.FromResult(J("null")),
             };
         };
-        var model = new AppModel(backend, autostart) { Clock = clock };
+        var model = new AppModel(backend, autostart, new StylePreference(classic)) { Clock = clock };
         model.StartAsync().GetAwaiter().GetResult();
         return (model, backend);
 
@@ -395,8 +395,8 @@ public class AppModelUsageTests
         }
     }
 
-    private static System.Text.Json.JsonElement Status(string key, string server = "https://example.invalid") =>
-        J($$"""{"configured":true,"hostname":"h","apiUrl":"{{server}}","version":"0.8.0","isDev":false,"runtimeAvailable":true,"testDiagnosticsAvailable":false,"updatesAvailable":false,"apiKeyDisplay":"{{key}}"}""");
+    private static System.Text.Json.JsonElement Status(string key, string server = "https://example.invalid", bool configured = true) =>
+        J($$"""{"configured":{{(configured ? "true" : "false")}},"hostname":"h","apiUrl":"{{server}}","version":"0.8.0","isDev":false,"runtimeAvailable":true,"testDiagnosticsAvailable":false,"updatesAvailable":false,"apiKeyDisplay":"{{key}}"}""");
 
     private static Task<System.Text.Json.JsonElement> Opened(Script script, FakeBackend backend, string query, Func<DateTimeOffset> clock)
     {
@@ -434,6 +434,53 @@ public class AppModelUsageTests
     private static void WaitFor(Func<bool> done)
     {
         for (int i = 0; i < 200 && !done(); i++) Thread.Sleep(10);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task LinkingReadsTheCurrentSelectionWhileSyncIsStillRunning(bool relink, bool classic)
+    {
+        var now = Local(29, 15, 42);
+        var script = new Script { Status = Task.FromResult(Status("old", configured: relink)), DeferOpenResult = true };
+        var (model, backend) = Start(script, () => now, classic: classic);
+        using var close = model;
+        model.Panel.Range = new UsageRange(Period.SevenDays);
+        model.SetFilters(new UsageFilters(new[] { "codex" }, new[] { "gpt" }, new[] { "h" }));
+        model.PanelOpening();
+        var reads = new List<System.Text.Json.JsonElement>();
+        backend.Respond = (name, args) =>
+        {
+            if (name == "start_device_link") return Task.FromResult(J("""{"userCode":"SAMPLE"}"""));
+            if (name == "get_app_status") return Task.FromResult(Status(relink ? "old" : "new"));
+            if (name != "select_period") throw new InvalidOperationException(name);
+            reads.Add(args);
+            return Usage(now, 7);
+        };
+        await model.StartLinkAsync();
+        backend.Publish(new BackendEvent.SyncChanged(new SyncState("syncing")));
+        backend.Publish(new BackendEvent.DeviceLink(new DeviceLinkState("success")));
+        backend.Publish(new BackendEvent.DeviceLink(new DeviceLinkState("success")));
+
+        var request = Assert.Single(reads);
+        Assert.Equal(7, request.GetProperty("query").GetProperty("days").GetInt32());
+        Assert.Equal(classic, request.TryGetProperty("classic", out var style) && style.GetBoolean());
+        var filters = request.GetProperty("filters");
+        var sources = filters.GetProperty("sources").EnumerateArray();
+        if (classic) Assert.Empty(sources);
+        else Assert.Equal("codex", Assert.Single(sources).GetString());
+        var hosts = filters.GetProperty("hostnames").EnumerateArray();
+        if (relink && !classic) Assert.Equal("h", Assert.Single(hosts).GetString());
+        else Assert.Empty(hosts);
+        Assert.Equal("syncing", model.Sync.Status);
+        if (classic) Assert.Equal(7, model.ClassicFigures().Total.Cost);
+        else
+        {
+            Assert.Equal(FiguresState.Current, model.Figures(now).State);
+            Assert.Equal(7, model.Figures(now).Snapshot!.Total.Cost);
+        }
     }
 
     [Theory]

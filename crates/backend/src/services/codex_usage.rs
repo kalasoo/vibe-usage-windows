@@ -62,9 +62,10 @@ struct AuthInfo {
 pub(super) async fn read(
     http: &Client,
     egress: crate::egress_check::Settings,
+    pending: impl Fn() -> bool,
 ) -> ProviderRateLimit {
     let home = codex_home();
-    match fetch(http, egress, &home).await {
+    match fetch(http, egress, &home, pending).await {
         Ok(snapshot) => snapshot,
         Err(error) => {
             let fallback = tokio::task::spawn_blocking(move || {
@@ -83,25 +84,29 @@ async fn fetch(
     http: &Client,
     egress: crate::egress_check::Settings,
     home: &Path,
+    pending: impl Fn() -> bool,
 ) -> Result<ProviderRateLimit, FetchError> {
     let mut auth = load_auth(home).ok_or(FetchError::NotLoggedIn)?;
     let mut endpoint = usage_url_from_home(home).ok_or(FetchError::BadResponse)?;
-    let mut response = send(http, &endpoint, &auth, egress).await?;
+    let mut response = send(http, &endpoint, &auth, egress, &pending).await?;
 
-    if response.0 == StatusCode::UNAUTHORIZED {
+    if matches!(response, Some((StatusCode::UNAUTHORIZED, _))) {
         if let Some(fresh) = load_auth(home).filter(|fresh| fresh != &auth) {
             auth = fresh;
             endpoint = usage_url_from_home(home).ok_or(FetchError::BadResponse)?;
-            response = send(http, &endpoint, &auth, egress).await?;
+            response = send(http, &endpoint, &auth, egress, &pending).await?;
         }
     }
-    if response.0 == StatusCode::UNAUTHORIZED {
+    let Some((status, body)) = response else {
+        return Ok(ProviderRateLimit::empty(RateLimitProvider::Codex, RateLimitStatus::NoData));
+    };
+    if status == StatusCode::UNAUTHORIZED {
         return Err(FetchError::Unauthorized);
     }
-    if response.0 != StatusCode::OK {
-        return Err(FetchError::HttpStatus(response.0.as_u16()));
+    if status != StatusCode::OK {
+        return Err(FetchError::HttpStatus(status.as_u16()));
     }
-    parse_usage_response(&response.1, now_epoch()).ok_or(FetchError::BadResponse)
+    parse_usage_response(&body, now_epoch()).ok_or(FetchError::BadResponse)
 }
 
 /// What the Codex card shows after the live endpoint failed. Session JSONL
@@ -132,17 +137,20 @@ async fn send(
     endpoint: &Url,
     auth: &AuthInfo,
     egress: crate::egress_check::Settings,
-) -> Result<(StatusCode, Value), FetchError> {
+    pending: &impl Fn() -> bool,
+) -> Result<Option<(StatusCode, Value)>, FetchError> {
     for attempt in 0..MAX_ATTEMPTS {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(500 << (attempt - 1))).await;
         }
+        if !pending() { return Ok(None); }
         // Direct to OpenAI: confirm the egress before the token goes out. The
         // shared client reads the route again for every attempt (a proxy
         // client that quit between attempts leaves it direct), so this does too.
         crate::egress_check::check_codex(endpoint, egress)
             .await
             .map_err(FetchError::Paused)?;
+        if !pending() { return Ok(None); }
         let mut request = http
             .get(endpoint.clone())
             .bearer_auth(&auth.access_token)
@@ -165,7 +173,7 @@ async fn send(
                     .await
                     .map_err(|error| FetchError::transport(&error))?;
                 let value = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-                return Ok((status, value));
+                return Ok(Some((status, value)));
             }
             Err(_) if attempt + 1 < MAX_ATTEMPTS => continue,
             Err(error) => return Err(FetchError::transport(&error)),
@@ -373,7 +381,7 @@ mod tests {
                 enabled: true,
                 require_proxy: true,
             };
-            let quota = read(&http, egress).await;
+            let quota = read(&http, egress, || true).await;
             assert_eq!(
                 quota.live_failure,
                 Some(RateLimitLiveFailure::CredentialsNotFound)
