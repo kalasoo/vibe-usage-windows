@@ -114,6 +114,88 @@ public class DemoUsageTests
 public class AppModelUsageTests
 {
     [Theory]
+    [InlineData(Hero.Cost, RecentUsageMetric.Cost)]
+    [InlineData(Hero.Token, RecentUsageMetric.Token)]
+    [InlineData(Hero.ActiveTime, RecentUsageMetric.ActiveTime)]
+    public async Task RecentMetricSurvivesReopeningAndRestart(Hero hero, RecentUsageMetric metric)
+    {
+        ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
+        using var backend = DemoBackend.Create(new DemoScenario("134a"), new Inline());
+        using var model = new AppModel(backend);
+        await model.StartAsync();
+        Assert.Equal(Hero.Cost, model.Panel.Hero);
+        if (hero == Hero.Cost) await model.SetHeroAsync(Hero.Token);
+        await model.SetHeroAsync(hero);
+        model.ToggleDetails();
+        model.PanelOpening();
+        Assert.Equal(hero, model.Panel.Hero);
+        Assert.False(model.Panel.DetailsExpanded);
+        var saved = await backend.GetSettingsAsync();
+        Assert.Equal(metric, saved.RecentUsageMetric);
+
+        using var restartedBackend = new FakeBackend(new Inline());
+        restartedBackend.Publish(new BackendEvent.SettingsChanged(saved));
+        using var restarted = new AppModel(restartedBackend);
+        await restarted.StartAsync();
+        restarted.PanelOpening();
+        Assert.Equal(hero, restarted.Panel.Hero);
+    }
+
+    [Fact]
+    public async Task RapidMetricSelectionsSaveTheLastClick()
+    {
+        ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
+        using var backend = DemoBackend.Create(new DemoScenario("134a"), new Inline());
+        using var model = new AppModel(backend);
+        await model.StartAsync();
+        var respond = backend.Respond!;
+        var finishFirstSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Respond = async (name, args) =>
+        {
+            if (name == "update_setting" && args.GetProperty("change").GetProperty("recentUsageMetric").GetString() == "token")
+                await finishFirstSave.Task;
+            return await respond(name, args);
+        };
+        var first = model.SetHeroAsync(Hero.Token);
+        var last = model.SetHeroAsync(Hero.ActiveTime);
+        try
+        {
+            Assert.Equal(Hero.ActiveTime, model.Panel.Hero);
+            Assert.Equal(RecentUsageMetric.Cost, (await backend.GetSettingsAsync()).RecentUsageMetric);
+        }
+        finally
+        {
+            finishFirstSave.SetResult();
+        }
+        await Task.WhenAll(first, last).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(Hero.ActiveTime, model.Panel.Hero);
+        Assert.Equal(RecentUsageMetric.ActiveTime, (await backend.GetSettingsAsync()).RecentUsageMetric);
+    }
+
+    [Fact]
+    public async Task OpeningClassicKeepsItsOwnControlsAndPreservesTheModernMetric()
+    {
+        ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
+        using var backend = new FakeBackend(new Inline());
+        await backend.UpdateSettingAsync(SettingChange.RecentUsageMetric(RecentUsageMetric.ActiveTime));
+        await backend.UpdateSettingAsync(SettingChange.QuotaSelectedTabId(VibeUsage.Backend.Provider.Cursor));
+        using var model = new AppModel(backend, style: new StylePreference(classic: true));
+        await model.StartAsync();
+
+        model.ClassicFilters[ClassicDimension.Project].Add("project");
+        model.PanelOpening();
+        Assert.Equal(Period.RollingDay, model.Panel.Range.Period);
+        Assert.Equal("project", Assert.Single(model.ClassicFilters[ClassicDimension.Project]));
+        Assert.Equal(VibeUsage.Backend.Provider.Cursor, model.Settings!.QuotaSelectedTabId);
+        await model.SetHeroAsync(Hero.Token);
+        Assert.Equal(RecentUsageMetric.ActiveTime, (await backend.GetSettingsAsync()).RecentUsageMetric);
+
+        model.ChangeStyle(style => style.Select(InterfaceStyle.Modern));
+        model.PanelOpening();
+        Assert.Equal(Hero.ActiveTime, model.Panel.Hero);
+    }
+
+    [Theory]
     [InlineData("same")]
     [InlineData("account")]
     [InlineData("server")]

@@ -60,6 +60,7 @@ internal sealed record DestinationArgs(string Destination);
 [JsonSerializable(typeof(Provider?))]
 [JsonSerializable(typeof(EgressMode))]
 [JsonSerializable(typeof(UpdateChannel))]
+[JsonSerializable(typeof(RecentUsageMetric))]
 [JsonSerializable(typeof(Dictionary<string, JsonElement>))]
 [JsonSerializable(typeof(Provider[]))]
 [JsonSerializable(typeof(JsonElement))]
@@ -84,4 +85,5 @@ public sealed class SettingChange
     public static SettingChange AutoCheckUpdates(bool value) => new("autoCheckUpdates", Wire.Element(value));
     public static SettingChange QuotaProductOrder(Provider[] value) => new("quotaProductOrder", Wire.Element(value));
     public static SettingChange QuotaSelectedTabId(Provider? value) => new("quotaSelectedTabId", Wire.Element(value));
+    public static SettingChange RecentUsageMetric(RecentUsageMetric value) => new("recentUsageMetric", Wire.Element(value));
 }

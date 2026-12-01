@@ -5,7 +5,9 @@ use crate::services::{
     auto_launch, cursor_login, device_link, rate_limits, scheduler, sync_engine, test_diagnostics,
     updater, zcode_credentials,
 };
-use crate::state::{AppCtx, AppSettings, SyncState, UpdateChannel, UpdateInfo, UpdatePreferences};
+use crate::state::{
+    AppCtx, AppSettings, RecentUsageMetric, SyncState, UpdateChannel, UpdateInfo, UpdatePreferences,
+};
 use crate::Backend;
 use serde::Serialize;
 use serde_json::Value;
@@ -395,6 +397,7 @@ pub enum Setting {
     EgressMode(crate::EgressMode),
     QuotaProductOrder(Vec<RateLimitProvider>),
     QuotaSelectedTabId(Option<RateLimitProvider>),
+    RecentUsageMetric(RecentUsageMetric),
     UpdateChannel(UpdateChannel),
     AutoCheckUpdates(bool),
 }
@@ -422,6 +425,9 @@ pub fn update_setting(app: Backend, change: Setting) -> Result<SettingsSnapshot,
         })?,
         Setting::QuotaSelectedTabId(provider) => {
             ctx.update_settings(|s| s.quota_selected_tab_id = provider)?
+        }
+        Setting::RecentUsageMetric(metric) => {
+            ctx.update_settings(|s| s.recent_usage_metric = metric)?
         }
     };
     let snapshot = publish_settings(&app);

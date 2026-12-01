@@ -197,6 +197,7 @@ public class UsageDisplayRulesTests
         Assert.Equal(["1200万", "9999", "6550万", "1510万", "1亿", "2.1亿"], new long[] { 12000000, 9999, 65500000, 15100000, 99999999, 210000000 }
             .Select(n => RecentUsageNumber.Tokens(n, state.UsesChineseTokens)));
         state.PanelDidOpen();
+        state.Hero = Hero.Cost;
         state.ToggleHeroUnit();
         Assert.False(state.UsesCny);
     }
@@ -252,10 +253,10 @@ public class UsageDisplayRulesTests
     }
 
     [Fact]
-    public void openingResetsOnlyTheSubscriptionHeroAndExpansion()
+    public void openingPreservesTheSelectedHeroAndRange()
     {
         var s = new UsagePanelState { SelectedSubscription = Provider.Codex, Hero = Hero.ActiveTime, DetailsExpanded = true, Range = new(Period.SevenDays) };
         s.PanelDidOpen();
-        Assert.Equal((null, Hero.Cost, false, Period.SevenDays), (s.SelectedSubscription, s.Hero, s.DetailsExpanded, s.Range.Period));
+        Assert.Equal((null, Hero.ActiveTime, false, Period.SevenDays), (s.SelectedSubscription, s.Hero, s.DetailsExpanded, s.Range.Period));
     }
 }
