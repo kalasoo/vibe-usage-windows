@@ -35,6 +35,7 @@ pub struct AppSettings {
     pub selected_quota_product_ids: Vec<RateLimitProvider>,
     pub quota_product_order: Vec<RateLimitProvider>,
     pub quota_selected_tab_id: Option<RateLimitProvider>,
+    #[serde(deserialize_with = "stored_recent_usage_metric")]
     pub recent_usage_metric: RecentUsageMetric,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_successful_sync_at: Option<u64>,
@@ -61,6 +62,15 @@ impl Default for AppSettings {
             egress_mode: crate::egress_check::EgressMode::default(),
         }
     }
+}
+
+/// An unknown or null metric (written by a newer build) falls back to cost
+/// instead of invalidating every other setting.
+fn stored_recent_usage_metric<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RecentUsageMetric, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 impl AppSettings {
@@ -409,6 +419,17 @@ impl AppCtx {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn an_unknown_recent_usage_metric_keeps_the_other_settings() {
+        for metric in [r#""sparkles""#, "null"] {
+            let raw = format!(r#"{{"showTokensInTray":true,"egressMode":"pause","recentUsageMetric":{metric}}}"#);
+            let settings: AppSettings = serde_json::from_str(&raw).unwrap();
+            assert_eq!(settings.recent_usage_metric, RecentUsageMetric::Cost);
+            assert!(settings.show_tokens_in_tray);
+            assert_eq!(serde_json::to_value(settings.egress_mode).unwrap(), "pause");
+        }
+    }
 
     #[test]
     fn turning_claude_off_discards_the_in_flight_read_and_last_live_models() {
