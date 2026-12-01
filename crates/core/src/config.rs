@@ -189,8 +189,7 @@ impl ConfigManager {
     }
 }
 
-/// Atomic write: temp file + rename. On Windows `rename` fails if the target
-/// exists, so remove it first (delete-then-rename, same as ATM's config.rs).
+/// Write beside the destination, then replace it in one rename.
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
@@ -202,20 +201,24 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::process::id()
     ));
     fs::write(&tmp, data)?;
-    #[cfg(windows)]
-    {
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
+    fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn atomic_write_replaces_an_existing_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, br#"{"enabled":false}"#).unwrap();
+
+        atomic_write(&path, br#"{"enabled":true}"#).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), br#"{"enabled":true}"#);
+    }
 
     #[test]
     fn round_trips_camel_case_json() {

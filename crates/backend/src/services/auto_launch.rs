@@ -22,9 +22,13 @@ const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 
 fn manager() -> Result<auto_launch::AutoLaunch, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let path = exe.to_string_lossy();
+    // The Windows crate writes the supplied path verbatim before the arguments.
+    #[cfg(windows)]
+    let path = quoted_path(&path);
     AutoLaunchBuilder::new()
         .set_app_name(APP_NAME)
-        .set_app_path(&exe.to_string_lossy())
+        .set_app_path(&path)
         .set_args(&[AUTOSTART_ARG])
         .build()
         .map_err(|e| e.to_string())
@@ -110,28 +114,38 @@ fn move_legacy_registration(hkcu: &winreg::RegKey, exe: &str) -> std::io::Result
     txn.commit()
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
+fn quoted_path(exe: &str) -> String {
+    format!(r#""{exe}""#)
+}
+
+#[cfg(any(windows, test))]
 fn migrated_command(name: &str, current: &str, exe: &str) -> Option<String> {
     if !starts_this_build(current, exe) {
         return None;
     }
+    let updated = if current.trim_start().starts_with('"') {
+        with_autostart_arg(current)
+    } else {
+        Some(format!("{} {AUTOSTART_ARG}", quoted_path(exe)))
+    };
     if name == APP_NAME {
-        return with_autostart_arg(current);
+        return updated;
     }
     (cfg!(feature = "external-test-diagnostics") && name == RELEASE_NAME)
-        .then(|| with_autostart_arg(current).unwrap_or_else(|| current.to_owned()))
+        .then(|| updated.unwrap_or_else(|| current.to_owned()))
 }
 
 /// Whether the Run value starts `exe` (quoted or not; Windows paths ignore
 /// case).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
 fn starts_this_build(current: &str, exe: &str) -> bool {
     let command = current.trim();
     let program = if let Some(quoted) = command.strip_prefix('"') {
         let Some((path, _)) = quoted.split_once('"') else { return false };
         path
     } else {
-        // auto-launch writes an unquoted full path, optionally followed by our argument.
+        // Legacy registrations use an unquoted path, optionally followed by our argument.
         match command.rsplit_once(char::is_whitespace) {
             Some((path, AUTOSTART_ARG)) => path.trim_end(),
             _ => command,
@@ -141,10 +155,11 @@ fn starts_this_build(current: &str, exe: &str) -> bool {
 }
 
 /// The Run value with `--autostart` appended, or `None` when it already has
-/// it. The crate writes `<path> <args>`; an older value is `<path> `.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// it. For a quoted command, check the arguments after the closing quote.
+#[cfg(any(windows, test))]
 fn with_autostart_arg(current: &str) -> Option<String> {
-    if current.split_whitespace().any(|part| part == AUTOSTART_ARG) {
+    let (_, args) = current.trim_start().strip_prefix('"')?.split_once('"')?;
+    if args.split_whitespace().any(|part| part == AUTOSTART_ARG) {
         return None;
     }
     Some(format!("{} {}", current.trim_end(), AUTOSTART_ARG))
@@ -159,7 +174,13 @@ mod tests {
         let expected = if crate::services::updater::available() { "Vibe Usage" } else { "Vibe Usage Test" };
         assert_eq!(APP_NAME, expected);
         #[cfg(windows)]
-        assert_eq!(manager().unwrap().get_app_name(), expected);
+        {
+            let registration = manager().unwrap();
+            let exe = std::env::current_exe().unwrap();
+            assert_eq!(registration.get_app_name(), expected);
+            assert_eq!(registration.get_app_path(), format!(r#""{}""#, exe.display()));
+            assert_eq!(registration.get_args(), &[AUTOSTART_ARG]);
+        }
     }
 
     #[test]
@@ -175,11 +196,13 @@ mod tests {
     }
 
     #[test]
-    fn an_older_run_value_gains_the_argument_once() {
-        let old = r"C:\Users\a\AppData\Local\Vibe Usage\vibe-usage-app.exe ";
-        let new = with_autostart_arg(old).unwrap();
-        assert_eq!(new, r"C:\Users\a\AppData\Local\Vibe Usage\vibe-usage-app.exe --autostart");
-        assert_eq!(with_autostart_arg(&new), None);
+    fn old_run_values_are_quoted_and_gain_the_argument_once() {
+        let exe = r"C:\Users\a\AppData\Local\Vibe Usage\vibe-usage-app.exe";
+        let expected = format!(r#""{exe}" --autostart"#);
+        for old in [format!("{exe} "), format!("{exe} --autostart"), format!(r#""{exe}""#)] {
+            assert_eq!(migrated_command(APP_NAME, &old, exe), Some(expected.clone()));
+        }
+        assert_eq!(migrated_command(APP_NAME, &expected, exe), None);
     }
 
     #[test]

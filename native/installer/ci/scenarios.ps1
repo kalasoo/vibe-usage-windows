@@ -158,9 +158,9 @@ function Block-Outbound {
     Write-Host 'outbound blocked for both installations (app and node)'
 }
 
-# $RunForm: plain (what the backend writes), quoted, or bare (`<path> `, from
-# before the --autostart argument). $Approved: the Task Manager on/off entry.
-function Set-FakeUserData([string]$RunForm = 'plain', [string]$Exe = $RelExe, [string]$RunName = 'Vibe Usage', [string]$Approved = 'enabled') {
+# $RunForm: quoted (current), plain (legacy unquoted), or bare (legacy without
+# --autostart). $Approved: the Task Manager on/off entry.
+function Set-FakeUserData([string]$RunForm = 'quoted', [string]$Exe = $RelExe, [string]$RunName = 'Vibe Usage', [string]$Approved = 'enabled') {
     New-Item -ItemType Directory -Force -Path $Roaming, $LocalData, (Split-Path $CliConfig) | Out-Null
     [ordered]@{
         showCostInTray = $false; showTokensInTray = $true; codexRateLimitEnabled = $false; claudeRateLimitEnabled = $true
@@ -180,13 +180,11 @@ function Set-FakeUserData([string]$RunForm = 'plain', [string]$Exe = $RelExe, [s
     Write-Host "fake settings, CLI sign-in, two credentials, Run '$RunName' ($RunForm, $Approved in Task Manager) written"
 }
 
-# The real format the backend writes is unquoted `<path> --autostart`; older
-# entries may be quoted.
-function Set-RunValue([string]$Name, [string]$Exe, [string]$Form = 'plain') {
+function Set-RunValue([string]$Name, [string]$Exe, [string]$Form = 'quoted') {
     $value = switch ($Form) {
-        'quoted' { "`"$Exe`" --autostart" }
+        'plain'  { "$Exe --autostart" }
         'bare'   { "$Exe " }
-        default  { "$Exe --autostart" }
+        default  { "`"$Exe`" --autostart" }
     }
     Set-ItemProperty $RunKey -Name $Name -Value $value
 }
@@ -208,16 +206,18 @@ function Get-UserData {
     }
 }
 
-# -RunMayGainAutostart: the native backend adds --autostart to an older Run
-# value when it starts (and touches nothing else, not the Task Manager entry).
-function Assert-UserData($Before, [string]$Label, [switch]$RunRemoved, [switch]$RunMayGainAutostart) {
+# -RunMigrated: the backend rewrites the old Run value on startup. The Task
+# Manager entry should still match the snapshot.
+function Assert-UserData($Before, [string]$Label, [switch]$RunRemoved, [switch]$RunMigrated) {
     $after = Get-UserData
     foreach ($key in $Before.Keys) {
         $want = if ($RunRemoved -and $key -eq '开机自启 Run') { $null } else { $Before[$key] }
         $what = if ($RunRemoved -and $key -eq '开机自启 Run') { '已删除' } else { '保留' }
-        $ok = $after[$key] -eq $want
-        if ($RunMayGainAutostart -and $key -eq '开机自启 Run' -and $want) { $ok = $ok -or $after[$key] -eq "$($want.TrimEnd()) --autostart" }
-        Add-Result "$Label：$key $what（$($after[$key])）" $ok
+        if ($RunMigrated -and $key -eq '开机自启 Run') {
+            $want = "`"$RelExe`" --autostart"
+            $what = '已迁移'
+        }
+        Add-Result "$Label：$key $what（$($after[$key])）" ($after[$key] -eq $want)
     }
 }
 
@@ -548,6 +548,7 @@ switch ($Scenario) {
     'tauri-app-update' {
         # 0.7.6+ Tauri updaters: /P /UPDATE /R. Worst case: the app is still running.
         Install-Tauri '0.7.10'
+        # Real 0.7.10 users have the unquoted `<path> --autostart` Run value.
         Set-FakeUserData 'plain'
         $old = Start-AppAt $RelExe 'Tauri 0.7.10'
         # A node from this installation and a copy elsewhere (same file name):
@@ -568,7 +569,8 @@ switch ($Scenario) {
         Add-Result "/P /UPDATE /R：装完从同一路径重开原生 App（pid $($new.ProcessId)）" ((Any $r.Log 'start .*vibe-usage-app.exe') -and $new)
         Assert-Installed '/P /UPDATE /R' 'Vibe Usage' $Version
         Assert-Shortcuts '/P /UPDATE /R（快捷方式沿用 Tauri 版的两个）' 'Vibe Usage' $true $true
-        Assert-UserData $before '/P /UPDATE /R'
+        if ($new) { Wait-AppLine $ShellLog "\[$($new.ProcessId)\] backend: native interface" | Out-Null }
+        Assert-UserData $before '/P /UPDATE /R（旧 Run 值加上引号）' -RunMigrated
         Start-Sleep -Seconds 3
         $log = Invoke-Uninstall 'Vibe Usage'
         Add-Result '卸载：先结束了运行中的原生 App' ((Any $log 'stop: app 1') -and -not (Get-ProcsAt $RelExe).Count)
@@ -620,8 +622,9 @@ switch ($Scenario) {
         Add-Result "0.7.2 不带参数：退出码 0，被接管（$($r.Seconds) 秒）" ($r.Code -eq 0 -and (Any $r.Log 'takeover 1'))
         Add-Result "0.7.2：旧的 cli\ 目录（$cliFiles 个文件）已删除" ((Any $r.Log 'removed the 0.7.2 CLI folder') -and -not (Test-Path (Join-Path $Rel 'cli')))
         Assert-Installed '0.7.2 升级' 'Vibe Usage' $Version
-        Start-Sleep -Seconds 5
-        Assert-UserData $before '0.7.2 升级（不带参数的旧 Run 值；任务管理器里禁用的仍禁用）' -RunMayGainAutostart
+        $new = Wait-ProcAt $RelExe 20
+        if ($new) { Wait-AppLine $ShellLog "\[$($new.ProcessId)\] backend: native interface" | Out-Null }
+        Assert-UserData $before '0.7.2 升级（旧 Run 值加引号和参数，任务管理器保持禁用）' -RunMigrated
         Stop-ProcsAt $RelExe
         Set-RunValue 'Vibe Usage' $RelExe 'bare'
         Add-Result '卸载前：App 已停，读回的 Run 值只有旧程序路径和末尾空格' (-not (Get-ProcsAt $RelExe).Count -and (Get-RunValue 'Vibe Usage') -ceq "$RelExe ")
@@ -638,14 +641,14 @@ switch ($Scenario) {
         Start-Sleep -Seconds 2
         Add-Result '首次安装 /S：没有自动启动 App' (-not (Get-ProcsAt $RelExe).Count)
         $id = Start-AppAt $RelExe '首次安装后'
-        Set-FakeUserData 'plain'
+        Set-FakeUserData
         $log = Invoke-UninstallWizard 'Vibe Usage' -DeleteData
         Assert-Uninstalled '向导卸载（勾选删除设置和本地数据）' 'Vibe Usage' $log
         Add-Result '向导卸载：先结束了运行中的 App' (Any $log 'stop: app 1')
         Add-Result '向导卸载：勾选后删除了漫游和本地数据目录' ((Any $log "deleted the app's settings") -and -not (Test-Path $Roaming) -and -not (Test-Path $LocalData))
         Add-Result '向导卸载：和 CLI 共用的登录、凭据管理器条目不动' ((Test-Path $CliConfig) -and [VuInst]::CredRead($CredTargets[0]) -eq 'fake-bigmodel-key-installer-ci')
         Add-Result '向导卸载：指向本安装的开机自启项已删除' (-not (Get-RunValue 'Vibe Usage'))
-        Set-FakeUserData 'plain'
+        Set-FakeUserData
         $r = Invoke-Setup $Setup '/S /NS /R'
         Add-Result '/S /NS /R：退出码 0，不建快捷方式，装完启动 App' ($r.Code -eq 0 -and (Wait-ProcAt $RelExe 20))
         Assert-Shortcuts '/S /NS' 'Vibe Usage' $false $false
@@ -655,7 +658,7 @@ switch ($Scenario) {
     }
     'repair' {
         $r = Invoke-Setup $Setup '/S'
-        Set-FakeUserData 'plain'
+        Set-FakeUserData
         Remove-Item (Join-Path $Desktop 'Vibe Usage.lnk') -ErrorAction SilentlyContinue
         Remove-Item (Join-Path $Rel 'vibe_ffi.dll') -Force
         'not ours' | Set-Content (Join-Path $Rel 'user-file.txt')
@@ -679,7 +682,7 @@ switch ($Scenario) {
     }
     'native-upgrade-downgrade' {
         $r = Invoke-Setup $Setup '/S'
-        Set-FakeUserData 'plain'
+        Set-FakeUserData
         $before = Get-UserData
         $id = Start-AppAt $RelExe "原生 $Version"
         $r = Invoke-Setup $NextSetup '/P /UPDATE /R'
@@ -699,7 +702,7 @@ switch ($Scenario) {
     }
     'file-in-use' {
         $r = Invoke-Setup $Setup '/S'
-        Set-FakeUserData 'plain'
+        Set-FakeUserData
         $before = Get-UserData
         $fingerprint = Get-InstallFingerprint 'Vibe Usage'
         # Another process (not ours, so not ended) holds the backend DLL open
@@ -745,7 +748,7 @@ switch ($Scenario) {
     }
     'interrupted' {
         Install-Tauri '0.7.10'
-        Set-FakeUserData 'plain'
+        Set-FakeUserData
         $old = Start-AppAt $RelExe 'Tauri 0.7.10'
         $before = Get-UserData
         $r = Invoke-Setup $ExitAfterUnpack '/P /UPDATE /R'
@@ -893,14 +896,14 @@ switch ($Scenario) {
         Assert-Installed '正式版' 'Vibe Usage' $Version
         Assert-Installed '外测版' 'Vibe Usage Test' $Version
         Assert-Shortcuts '外测版' 'Vibe Usage Test' $true $true
-        Set-FakeUserData 'plain'
-        Set-RunValue 'Vibe Usage Test' $TstExe 'bare'
+        Set-FakeUserData
+        Set-RunValue 'Vibe Usage Test' $TstExe 'plain'
         $before = Get-UserData
         $relPid = Start-AppAt $RelExe '正式版'
         $tstPid = Start-AppAt $TstExe '外测版'
         $ready = Wait-AppLine $TestShellLog "\[$tstPid\] backend: native"
-        Add-Result '外测版启动：只给本身份的旧自启登记补参数' (
-            (Get-RunValue 'Vibe Usage Test') -eq "$TstExe --autostart" -and (Get-RunValue 'Vibe Usage') -eq $before['开机自启 Run'] -and
+        Add-Result '外测版启动：只给本身份的旧自启路径加引号' (
+            (Get-RunValue 'Vibe Usage Test') -eq "`"$TstExe`" --autostart" -and (Get-RunValue 'Vibe Usage') -eq $before['开机自启 Run'] -and
             (Get-UserData)['任务管理器启用项'] -eq $before['任务管理器启用项'])
         Add-Result '外测版首次启动：独立漫游设置和本地外壳日志' (
             (Test-Path "$Roaming.external-test\settings.json") -and $ready -match 'backend: native interface' -and
@@ -933,7 +936,7 @@ switch ($Scenario) {
         $approval = Get-ItemProperty $ApprovedKey
         $moved = $approval.'Vibe Usage Test'
         Add-Result '旧外测自启登记改名，原样保留任务管理器的禁用记录' (
-            $ready -and (Get-RunValue 'Vibe Usage Test') -eq "$TstExe --autostart" -and
+            $ready -and (Get-RunValue 'Vibe Usage Test') -eq "`"$TstExe`" --autostart" -and
             -not (Get-RunValue 'Vibe Usage') -and $null -eq $approval.'Vibe Usage' -and
             $moved -and [Convert]::ToHexString($moved) -eq [Convert]::ToHexString($DisabledApproval))
         # Restore the legacy name to exercise both uninstallers' path checks.
@@ -945,7 +948,7 @@ switch ($Scenario) {
         $log = Invoke-Uninstall 'Vibe Usage'
         Assert-Uninstalled '卸载正式版' 'Vibe Usage' $log
         Add-Result '卸载正式版：外测版进程、文件、登记都不受影响' ((Get-Process -Id $tstPid -ErrorAction SilentlyContinue) -and (Get-InstallFingerprint 'Vibe Usage Test') -eq $tstFp)
-        Add-Result '卸载正式版：同名但指向外测版的开机自启项保留' ((Get-RunValue 'Vibe Usage') -eq "$TstExe --autostart")
+        Add-Result '卸载正式版：同名但指向外测版的开机自启项保留' ((Get-RunValue 'Vibe Usage') -eq "`"$TstExe`" --autostart")
         try {
             [VuInst]::HangTray((Find-Window 'VibeUsage.Test.Native.TrayHost'), $tstPid)
             $log = Invoke-Uninstall 'Vibe Usage Test'
