@@ -43,18 +43,19 @@ internal sealed partial class PanelWindow
     {
         var chips = model.Panel.Chips(model.Enabled, model.UsageNames);
         // With many conditions the quick periods not in effect step aside (the time submenu still has them).
-        var full = Conditions(chips, allPeriods: true);
+        var full = Conditions(chips);
         full.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double room = Theme.PanelWidth - 2 * Theme.CardInset - 2 * Theme.CardPadding - 64 - 26 + 7;
-        var conditions = full.DesiredSize.Width <= room ? full : Conditions(chips, allPeriods: false);
+        var conditions = full.DesiredSize.Width <= room ? full : Conditions(chips, room);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 0, -7, 0) };
         row.Children.Add(conditions);
         row.Children.Add(FilterButton());
         return row;
     }
 
-    private StackPanel Conditions(FilterChips chips, bool allPeriods)
+    private StackPanel Conditions(FilterChips chips, double? room = null)
     {
+        bool allPeriods = room == null;
         var range = model.Panel.Range;
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         var periods = UsageRange.QuickPeriods.Where(p => allPeriods || p == range).ToArray();
@@ -68,12 +69,18 @@ internal sealed partial class PanelWindow
             row.Children.Add(new Rectangle { Width = 1, Height = 12, Fill = Theme.Solid(Theme.TextC(0.16)), Margin = new Thickness(4, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center });
         if (range.Period == Period.Custom)
             row.Children.Add(Chip(range.ChipLabel, mono: true, on: true, "chip-custom", () => OpenMenu("time")));
+        double chipWidth = 140;
+        if (room is { } available && chips.Chips.Count > 0)
+        {
+            row.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            chipWidth = Math.Min(chipWidth, (available - row.DesiredSize.Width) / chips.Chips.Count - row.Spacing);
+        }
         foreach (var chip in chips.Chips)
         {
             string sub = chip.Dimension switch { Dimension.Terminal => "terminal", Dimension.Tool => "tool", _ => "model" };
-            var b = Chip(chip.Title, mono: false, on: true, "chip-" + sub, () => OpenMenu(sub));
+            var b = Chip(chip.Title, mono: false, on: true, "chip-" + sub, () => OpenMenu(sub), filter: true);
             ToolTipService.SetToolTip(b, chip.Title);
-            if (!allPeriods) b.MaxWidth = 140;
+            if (!allPeriods) b.MaxWidth = chipWidth;
             row.Children.Add(b);
         }
         return row;
@@ -97,15 +104,34 @@ internal sealed partial class PanelWindow
     }
 
     /// <summary>A title-row chip: 20 DIP, 8 DIP padding; lit at 10 % with the primary colour, otherwise secondary and brightening under the pointer.</summary>
-    private Button Chip(string title, bool mono, bool on, string key, Action action)
+    private Button Chip(string title, bool mono, bool on, string key, Action action, bool filter = false)
     {
-        var text = Theme.T(title, 11, mono ? Face.Mono : Face.Text, on ? Wt.Medium : Wt.Regular, on ? Theme.Text : Theme.Secondary);
-        text.TextTrimming = TextTrimming.CharacterEllipsis;
+        var face = mono ? Face.Mono : Face.Text;
+        var weight = on ? Wt.Medium : Wt.Regular;
+        var brush = on ? Theme.Text : Theme.Secondary;
+        double baseline = Theme.BaselineIn(20, (11, face));
         var inside = new Grid { Height = 20 };
-        inside.Children.Add(Theme.AtBaseline(text, Theme.BaselineIn(20, (11, mono ? Face.Mono : Face.Text))));
+        Action<bool>? hover = null;
+        if (filter)
+            inside.Children.Add(FilterName(title, 11, face, weight, brush, baseline));
+        else
+        {
+            var text = Theme.T(title, 11, face, weight, brush);
+            text.TextTrimming = TextTrimming.CharacterEllipsis;
+            inside.Children.Add(Theme.AtBaseline(text, baseline));
+            if (!on) hover = Lights(Theme.Secondary, b => text.Foreground = b);
+        }
         var capsule = new Border { Height = 20, CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 0, 8, 0), Child = inside, Background = on ? Theme.Chip : Theme.Transparent };
-        return Bare(capsule, key, title, action, on ? null : Lights(Theme.Secondary, b => text.Foreground = b));
+        return Bare(capsule, key, title, action, hover);
     }
+
+    private static FrameworkElement FilterName(string title, double size, Face face, Wt weight, Brush brush, double baseline) =>
+        NameWithTail(title, part =>
+        {
+            var text = Theme.T(part, size, face, weight, brush);
+            text.TextTrimming = TextTrimming.CharacterEllipsis;
+            return Theme.AtBaseline(text, baseline);
+        });
 
     private Button FilterButton()
     {
@@ -254,10 +280,9 @@ internal sealed partial class PanelWindow
         double baseline = Theme.BaselineIn(MenuRow, (11, Face.Text), (13, mono ? Face.Mono : Face.Text));
         var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         line.Children.Add(Theme.AtBaseline(Theme.T(MenuTitle(sub), 11, Face.Text, Wt.Regular, Theme.Secondary), baseline));
-        var v = Theme.T(value, 13, mono ? Face.Mono : Face.Text, set ? Wt.Medium : Wt.Regular, set ? Theme.Text : Theme.Strong);
-        v.TextTrimming = TextTrimming.CharacterEllipsis;
+        var v = FilterName(value, 13, mono ? Face.Mono : Face.Text, set ? Wt.Medium : Wt.Regular, set ? Theme.Text : Theme.Strong, baseline);
         v.MaxWidth = MenuWidth - 2 * MenuPadding - 16 - 30 - 16;
-        line.Children.Add(Theme.AtBaseline(v, baseline));
+        line.Children.Add(v);
         g.Children.Add(line);
         if (!isLocked)
         {
@@ -273,6 +298,7 @@ internal sealed partial class PanelWindow
             RenderMenu();
         });
         b.IsEnabled = !isLocked;
+        if (sub != "time" && set) ToolTipService.SetToolTip(g, value);
         return b;
     }
 
@@ -480,7 +506,10 @@ internal sealed partial class PanelWindow
             var g = group;
             bool expanded = expandedFamilies.Contains(group.Key);
             var row = new Grid();
-            row.Children.Add(LampRow(group.Label, group.Selection(filters), false, 8, "lamp-family-" + group.Key, () => SetFilters(g.Toggle(filters))));
+            var choice = LampRow(group.Label, group.Selection(filters), false, 8, "lamp-family-" + group.Key,
+                () => SetFilters(g.Toggle(filters)), trailing: 26);
+            ToolTipService.SetToolTip(choice, group.Label);
+            row.Children.Add(choice);
             var chevron = expanded ? Icons.Chevron(false, Theme.Secondary, 6.4) : QuotaIcons.ChevronRight(Theme.Secondary);
             var box = new Grid { Width = 26, Height = MenuRow, Background = Theme.Transparent };
             chevron.HorizontalAlignment = HorizontalAlignment.Center;
@@ -506,15 +535,17 @@ internal sealed partial class PanelWindow
     }
 
     /// <summary>A choice with its lamp: lit when chosen, a short bar when part of a family is chosen (134k).</summary>
-    private Button LampRow(string title, FamilySelection state, bool mono, double indent, string key, Action action)
+    private Button LampRow(string title, FamilySelection state, bool mono, double indent, string key, Action action, double trailing = 0)
     {
-        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        line.Children.Add(MenuLamp(state));
-        var text = Theme.T(title, 13, mono ? Face.Mono : Face.Text, state == FamilySelection.Off ? Wt.Regular : Wt.Medium,
-            state == FamilySelection.Off ? Theme.Strong : Theme.Text);
-        text.TextTrimming = TextTrimming.CharacterEllipsis;
-        text.MaxWidth = 140;
-        line.Children.Add(Sized(Theme.AtBaseline(text, Theme.BaselineIn(MenuRow, (13, mono ? Face.Mono : Face.Text))), MenuRow));
+        var face = mono ? Face.Mono : Face.Text;
+        var label = FilterName(title, 13, face, state == FamilySelection.Off ? Wt.Regular : Wt.Medium,
+            state == FamilySelection.Off ? Theme.Strong : Theme.Text, Theme.BaselineIn(MenuRow, (13, face)));
+        label.Margin = new Thickness(0, 0, trailing, 0);
+        var line = Split(MenuLamp(state), label);
+        line.Height = MenuRow;
+        line.ColumnDefinitions[0].Width = GridLength.Auto;
+        line.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+        line.ColumnSpacing = 8;
         var b = MenuRowButton(line, MenuRow, indent, false, key, title, action);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(b, state switch { FamilySelection.On => "已选", FamilySelection.Mixed => "部分已选", _ => "" });
         return b;

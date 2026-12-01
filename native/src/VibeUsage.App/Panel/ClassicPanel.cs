@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -89,10 +90,21 @@ internal sealed partial class PanelWindow
     private static FrameworkElement ClassicName(string value, double size, uint color)
     {
         if (value.Length <= 6) return ClassicText(value, size, color);
-        var label = Split(ClassicText(value[..^6], size, color), ClassicText(value[^6..], size, color));
+        var label = NameWithTail(value, part => ClassicText(part, size, color));
+        ToolTipService.SetToolTip(label, value);
+        return label;
+    }
+
+    private static FrameworkElement NameWithTail(string value, Func<string, FrameworkElement> part)
+    {
+        const int tailLength = 6;
+        if (value.Length <= tailLength) return part(value);
+        var elements = StringInfo.ParseCombiningCharacters(value);
+        if (elements.Length <= tailLength) return part(value);
+        int tailStart = elements[^tailLength];
+        var label = Split(part(value[..tailStart]), part(value[tailStart..]));
         label.ColumnSpacing = 0;
         label.HorizontalAlignment = HorizontalAlignment.Left;
-        ToolTipService.SetToolTip(label, value);
         return label;
     }
 

@@ -213,7 +213,7 @@ internal sealed partial class AppModel
     public ActivityState Activity() => Activity(Panel.Range);
 
     private ActivityReadKey ActivityKey(UsageRange range) =>
-        new(KeyFor(range, Now), Panel.EffectiveFilters(Enabled));
+        new(KeyFor(range, Now), Classic ? new() : Panel.EffectiveFilters(Enabled));
 
     private ActivityState Activity(UsageRange range)
     {

@@ -35,6 +35,13 @@ function Find($List, [string]$Pattern) { return $List | Where-Object { $_.Name -
 function FindButton($List, [string]$Pattern) { return $List | Where-Object { $_.Type -eq 'Button' -and $_.Name -match $Pattern } | Select-Object -First 1 }
 function Center($E) { return @([int]($E.X + $E.W / 2), [int]($E.Y + $E.H / 2)) }
 function Tap($E) { if ($E) { $c = Center $E; Click $c[0] $c[1]; Pump 700 } }
+function Has-LabelTail($List, $Button, [string]$Tail) {
+    return [bool]($Button -and ($List | Where-Object {
+        $_.Type -eq 'Text' -and $_.Name -eq $Tail -and
+        $_.X -ge $Button.X -and ($_.X + $_.W) -le ($Button.X + $Button.W) -and
+        $_.Y -ge $Button.Y -and ($_.Y + $_.H) -le ($Button.Y + $Button.H)
+    }))
+}
 function Shot([string]$Name) {
     $n = Read-Numbers $rectFile
     if ($n) { Save-Window $n[0] @([int]$n[1], [int]$n[2], [int]$n[3], [int]$n[4]) (Join-Path $shots "$Name.png") | Out-Null }
@@ -164,6 +171,24 @@ $ui = Elements $proc.Id
 $tool = Find $ui '^工具 Codex$'
 Add-Result 'U14 点进 Codex：工具一行锁在 Codex，点不了' ([bool]$tool -and -not $tool.Enabled) @()
 Shot 'locked-tool'
+
+# The text in all three surfaces keeps the end of a long terminal name.
+$proc = Start-Scene '134-long-terminal'
+$hostName = 'build-server-shanghai-02.internal'
+$hostPattern = [regex]::Escape($hostName)
+$ui = Elements $proc.Id
+$option = FindButton $ui "^$hostPattern$"
+$optionTail = Has-LabelTail $ui $option 'ternal'
+Tap $option
+$ui = Elements $proc.Id
+$valueTail = Has-LabelTail $ui (FindButton $ui "^终端 $hostPattern$") 'ternal'
+Shot 'long-terminal-menu'
+Key 0x1B
+Pump 700
+$ui = Elements $proc.Id
+$chipTail = Has-LabelTail $ui (FindButton $ui "^$hostPattern$") 'ternal'
+Shot 'long-terminal-chip'
+Add-Result 'U16 终端长名称：菜单选项、当前值和胶囊都保留尾部' ($optionTail -and $valueTail -and $chipTail) @("option=$optionTail value=$valueTail chip=$chipTail")
 
 Stop-App
 $all = if (Test-Path $log) { @(Get-Content $log -Encoding utf8) } else { @() }

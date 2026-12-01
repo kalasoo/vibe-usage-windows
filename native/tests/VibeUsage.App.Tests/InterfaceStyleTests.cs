@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using VibeUsage.App.Shell;
@@ -147,8 +148,48 @@ public sealed class InterfaceStyleTests : IDisposable
         Assert.Equal(332500, filtered.Total.TotalTokens);
         Assert.Equal(2400, filtered.ActiveSeconds);
         Assert.Equal("Atlas", Assert.Single(filtered.Slices(ClassicDimension.Project)).Label);
-        app.ChangeStyle(s => s.Select(InterfaceStyle.Modern));
+    }
+
+    [Fact]
+    public async Task SwitchingStylesSharesUsageFiltersAndRestoresTheClassicProject()
+    {
+        ShellLog.UseDirectory(Path.Combine(Path.GetTempPath(), "vu-app-tests"));
+        using var backend = DemoBackend.Create(new DemoScenario("classic"), new Inline());
+        var respond = backend.Respond!;
+        JsonElement lastSelection = default;
+        backend.Respond = (name, args) =>
+        {
+            if (name == "select_period") lastSelection = args;
+            return respond(name, args);
+        };
+        File.WriteAllText(Path.Combine(root, "interface-style.txt"), "Invite");
+        using var app = new AppModel(backend, style: Launch());
+        await app.StartAsync();
+        app.SelectPeriod(new(Period.SevenDays));
+        app.ClassicFilters[ClassicDimension.Project].Add("Atlas");
+        app.ClassicFilters[ClassicDimension.Tool].Add("claude-code");
+        app.ClassicFilters[ClassicDimension.Terminal].Add("Laptop");
+        app.ClassicFilters[ClassicDimension.Model].Add("Sonnet");
+
+        app.ChangeStyle(s => s.TryModern());
         Assert.Equal(Period.Today, app.Panel.Range.Period);
-        Assert.False(app.ClassicFilters.Active);
+        Assert.Equal("claude-code", Assert.Single(app.Panel.Filters.Sources));
+        Assert.Equal("Laptop", Assert.Single(app.Panel.Filters.Hostnames));
+        Assert.Equal("Sonnet", Assert.Single(app.Panel.Filters.Models));
+        var activity = lastSelection.GetProperty("filters");
+        Assert.Equal("claude-code", Assert.Single(activity.GetProperty("sources").EnumerateArray()).GetString());
+        Assert.Equal("Laptop", Assert.Single(activity.GetProperty("hostnames").EnumerateArray()).GetString());
+
+        app.SelectPeriod(new(Period.SevenDays));
+        app.SetFilters(new(new[] { "codex" }, new[] { "GPT" }));
+        Assert.Equal(319500, app.Figures(app.Now).Snapshot!.Total.TotalTokens);
+
+        app.ChangeStyle(s => s.Select(InterfaceStyle.Classic));
+        Assert.Equal(Period.RollingDay, app.Panel.Range.Period);
+        var filtered = app.ClassicFigures();
+        Assert.Equal(65500, filtered.Total.TotalTokens);
+        Assert.Equal("Atlas", Assert.Single(filtered.Slices(ClassicDimension.Project)).Label);
+        Assert.Equal("Codex CLI", Assert.Single(filtered.Slices(ClassicDimension.Tool)).Label);
+        Assert.Equal("GPT", Assert.Single(filtered.Slices(ClassicDimension.Model)).Label);
     }
 }
