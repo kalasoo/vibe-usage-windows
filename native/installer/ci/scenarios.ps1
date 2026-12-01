@@ -548,7 +548,8 @@ switch ($Scenario) {
     'tauri-app-update' {
         # 0.7.6+ Tauri updaters: /P /UPDATE /R. Worst case: the app is still running.
         Install-Tauri '0.7.10'
-        Set-FakeUserData
+        # Real 0.7.10 users have the unquoted `<path> --autostart` Run value.
+        Set-FakeUserData 'plain'
         $old = Start-AppAt $RelExe 'Tauri 0.7.10'
         # A node from this installation and a copy elsewhere (same file name):
         # only the first may be ended.
@@ -568,7 +569,8 @@ switch ($Scenario) {
         Add-Result "/P /UPDATE /R：装完从同一路径重开原生 App（pid $($new.ProcessId)）" ((Any $r.Log 'start .*vibe-usage-app.exe') -and $new)
         Assert-Installed '/P /UPDATE /R' 'Vibe Usage' $Version
         Assert-Shortcuts '/P /UPDATE /R（快捷方式沿用 Tauri 版的两个）' 'Vibe Usage' $true $true
-        Assert-UserData $before '/P /UPDATE /R'
+        if ($new) { Wait-AppLine $ShellLog "\[$($new.ProcessId)\] backend: native interface" | Out-Null }
+        Assert-UserData $before '/P /UPDATE /R（旧 Run 值加上引号）' -RunMigrated
         Start-Sleep -Seconds 3
         $log = Invoke-Uninstall 'Vibe Usage'
         Add-Result '卸载：先结束了运行中的原生 App' ((Any $log 'stop: app 1') -and -not (Get-ProcsAt $RelExe).Count)
