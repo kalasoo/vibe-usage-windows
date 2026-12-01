@@ -151,6 +151,27 @@ public class DemoSceneTests
         public override void Post(SendOrPostCallback callback, object? state) => callback(state);
     }
 
+    [Fact]
+    public async Task ClaudeShowsItsNewNumberWhileCodexIsStillReading()
+    {
+        ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
+        var backend = DemoBackend.Create(DemoScenario.Subscriptions, new Inline());
+        using var model = new AppModel(backend);
+        await model.StartAsync();
+        B.Quota[] rows = [new(B.Provider.Codex, new("noData")),
+            new(B.Provider.ClaudeCode, new("ok"), FiveHour: new(23, WindowDuration: 18000))];
+        backend.Publish(new BackendEvent.QuotasChanged(new(rows, true, [B.Provider.Codex])));
+
+        QuotaPanelDisplay Display() => model.QuotaDisplay(DemoUsage.FixedNow(TimeZoneInfo.Local));
+        model.Select(D.Provider.ClaudeCode);
+        Assert.Equal(77d, Display().Detail!.ButtonRemaining);
+        Assert.False(Display().IsRefreshing);
+        model.Select(D.Provider.Codex);
+        Assert.True(Display().IsRefreshing);
+        Assert.True(Display().Detail!.ShowsSkeleton);
+        Assert.True(model.QuotasBusy);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -1,9 +1,7 @@
 //! Codex quota reader — port of Services/CodexRateLimitReader.swift.
 //!
-//! Walks `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` newest-first, scans
-//! each file end-to-start, returns the first `token_count` event carrying a
-//! non-null `rate_limits` object. Windows are mapped by `window_minutes`
-//! (300 → 5h, 10080 → 7d), never by slot name.
+//! The native reader compares the last quota event in each rollout. The frozen
+//! Tauri entry point retains its filename order and default sessions directory.
 
 use super::{
     now_epoch, ProviderRateLimit, RateLimitProvider, RateLimitSource, RateLimitStatus,
@@ -11,7 +9,11 @@ use super::{
 };
 use serde_json::Value;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+const CHUNK_BYTES: usize = 256 * 1024;
 
 pub fn default_sessions_dir() -> PathBuf {
     dirs::home_dir()
@@ -25,11 +27,50 @@ pub fn read() -> ProviderRateLimit {
 }
 
 pub fn read_from(sessions_dir: &Path, now: f64) -> ProviderRateLimit {
-    if !sessions_dir.exists() {
-        return ProviderRateLimit::empty(RateLimitProvider::Codex, RateLimitStatus::NoData);
-    }
+    let snapshot = rollout_files(sessions_dir).find_map(|path| scan_file(&path, now));
+    quota(snapshot)
+}
 
-    if let Some(snapshot) = scan_for_latest(sessions_dir, now) {
+/// Read only the account directory used by the live request.
+pub fn read_from_home(home: &Path, now: f64) -> ProviderRateLimit {
+    let mut files: Vec<_> = rollout_files(&home.join("sessions"))
+        .map(|path| {
+            let modified = path.metadata().and_then(|m| m.modified()).ok();
+            (modified, path)
+        })
+        .collect();
+    // Missing mtimes must be scanned before the mtime cutoff can apply.
+    files.sort_by_key(|(modified, _)| modified.map(std::cmp::Reverse));
+    let mut latest: Option<Snapshot> = None;
+    for (modified, path) in files {
+        let modified = modified
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64());
+        let best = latest.as_ref().and_then(|s| s.recorded_at);
+        if modified
+            .zip(best)
+            .is_some_and(|(mtime, event)| mtime <= event)
+        {
+            break;
+        }
+        if let Some(mut snapshot) = scan_file(&path, now) {
+            snapshot.recorded_at = snapshot.recorded_at.or(modified);
+            if latest.is_none() || snapshot.recorded_at > best {
+                latest = Some(snapshot);
+            }
+        }
+    }
+    let recorded_at = latest.as_ref().and_then(|s| s.recorded_at);
+    let mut result = quota(latest);
+    if result.status == RateLimitStatus::Ok {
+        result.data_as_of = recorded_at;
+    }
+    result.fetched_at = Some(now);
+    result
+}
+
+fn quota(snapshot: Option<Snapshot>) -> ProviderRateLimit {
+    if let Some(snapshot) = snapshot {
         // `parse_window` already discarded expired slots. If BOTH slots were
         // dropped there's no live data — collapse to noData rather than render
         // confidently-wrong percentages.
@@ -61,37 +102,34 @@ pub fn read_from(sessions_dir: &Path, now: f64) -> ProviderRateLimit {
 }
 
 struct Snapshot {
+    recorded_at: Option<f64>,
     five_hour: Option<RateLimitWindow>,
     seven_day: Option<RateLimitWindow>,
     plan_label: Option<String>,
 }
 
 /// Year → month → day dirs newest-first; rollout files newest-first by name.
-fn scan_for_latest(sessions_dir: &Path, now: f64) -> Option<Snapshot> {
-    for year in sorted_subdirs_desc(sessions_dir) {
-        for month in sorted_subdirs_desc(&year) {
-            for day in sorted_subdirs_desc(&month) {
-                let mut files: Vec<PathBuf> = fs::read_dir(&day)
-                    .ok()?
-                    .filter_map(|e| e.ok())
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.extension().is_some_and(|e| e == "jsonl")
-                            && p.file_name()
-                                .and_then(|n| n.to_str())
-                                .is_some_and(|n| n.starts_with("rollout-"))
-                    })
-                    .collect();
-                files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-                for file in files {
-                    if let Some(snapshot) = scan_file(&file, now) {
-                        return Some(snapshot);
-                    }
-                }
-            }
-        }
-    }
-    None
+fn rollout_files(sessions_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    sorted_subdirs_desc(sessions_dir)
+        .into_iter()
+        .flat_map(|year| sorted_subdirs_desc(&year))
+        .flat_map(|month| sorted_subdirs_desc(&month))
+        .flat_map(|day| {
+            let mut files: Vec<PathBuf> = fs::read_dir(day)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|e| e == "jsonl")
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("rollout-"))
+                })
+                .collect();
+            files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+            files
+        })
 }
 
 fn sorted_subdirs_desc(dir: &Path) -> Vec<PathBuf> {
@@ -109,42 +147,71 @@ fn sorted_subdirs_desc(dir: &Path) -> Vec<PathBuf> {
 
 /// Latest `rate_limits` block in one rollout file (lines scanned in reverse).
 fn scan_file(file: &Path, now: f64) -> Option<Snapshot> {
-    let raw = fs::read_to_string(file).ok()?;
-    for line in raw.lines().rev() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(obj) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let payload = obj.get("payload")?;
-        if payload.get("type").and_then(Value::as_str) != Some("token_count") {
-            continue;
-        }
-        let Some(rate_limits) = payload.get("rate_limits").filter(|v| !v.is_null()) else {
-            continue;
-        };
-
-        // primary/secondary have no fixed semantics — window_minutes decides.
-        let mut snapshot = Snapshot {
-            five_hour: None,
-            seven_day: None,
-            plan_label: format_plan_label(rate_limits.get("plan_type").and_then(Value::as_str)),
-        };
-        for slot in ["primary", "secondary"] {
-            let Some((window, minutes)) = parse_window(rate_limits.get(slot), now) else {
-                continue;
-            };
-            match minutes {
-                300 => snapshot.five_hour = Some(window),
-                10080 => snapshot.seven_day = Some(window),
-                _ => {}
+    let mut file = fs::File::open(file).ok()?;
+    let mut end = file.seek(SeekFrom::End(0)).ok()?;
+    let mut chunk = vec![0; CHUNK_BYTES];
+    // Accumulate a split line backwards so even a multi-chunk line is copied linearly.
+    let mut reversed_suffix = Vec::new();
+    while end > 0 {
+        let count = end.min(CHUNK_BYTES as u64) as usize;
+        end -= count as u64;
+        file.seek(SeekFrom::Start(end)).ok()?;
+        file.read_exact(&mut chunk[..count]).ok()?;
+        let mut lines = chunk[..count].rsplit(|&b| b == b'\n').peekable();
+        while let Some(fragment) = lines.next() {
+            if end > 0 && lines.peek().is_none() {
+                reversed_suffix.extend(fragment.iter().rev());
+                break;
             }
+            let line = if reversed_suffix.is_empty() {
+                fragment
+            } else {
+                reversed_suffix.extend(fragment.iter().rev());
+                reversed_suffix.reverse();
+                &reversed_suffix
+            };
+            if let Some(snapshot) = parse_event(line, now) {
+                return Some(snapshot);
+            }
+            reversed_suffix.clear();
         }
-        return Some(snapshot);
     }
     None
+}
+
+fn parse_event(line: &[u8], now: f64) -> Option<Snapshot> {
+    let key = b"\"rate_limits\"";
+    if !line.windows(key.len()).any(|part| part == key) {
+        return None;
+    }
+    let obj: Value = serde_json::from_slice(line).ok()?;
+    let payload = obj.get("payload")?;
+    if payload.get("type")?.as_str()? != "token_count" {
+        return None;
+    }
+    let rate_limits = payload.get("rate_limits")?.as_object()?;
+
+    // primary/secondary have no fixed semantics — window_minutes decides.
+    let mut snapshot = Snapshot {
+        recorded_at: obj
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(super::claude::parse_iso8601_epoch),
+        five_hour: None,
+        seven_day: None,
+        plan_label: format_plan_label(rate_limits.get("plan_type").and_then(Value::as_str)),
+    };
+    for slot in ["primary", "secondary"] {
+        let Some((window, minutes)) = parse_window(rate_limits.get(slot), now) else {
+            continue;
+        };
+        match minutes {
+            300 => snapshot.five_hour = Some(window),
+            10080 => snapshot.seven_day = Some(window),
+            _ => {}
+        }
+    }
+    Some(snapshot)
 }
 
 /// Codex emits plan_type lowercase ("free", "plus", "pro", "prolite",
@@ -380,5 +447,45 @@ mod tests {
         );
         let r = read_from(dir.path(), NOW);
         assert_eq!(r.seven_day.unwrap().utilization, 42.0);
+    }
+
+    #[test]
+    fn native_fallback_compares_quota_events_across_sessions_and_chunk_boundaries() {
+        let home = tempdir().unwrap();
+        let sessions = home.path().join("sessions/2026/07");
+        let main = sessions.join("02");
+        let child = sessions.join("03");
+        let event = |timestamp: &str, used: u8| {
+            serde_json::json!({"timestamp": timestamp, "payload": {"type": "token_count",
+                "rate_limits": {"primary": {"used_percent": used, "window_minutes": 300}}
+            }})
+            .to_string()
+        };
+        let latest = event("2026-07-03T12:00:00.500+08:00", 85);
+        // Place a chunk boundary inside the main event and leave a multi-chunk
+        // tool output after it. The file ends without a newline.
+        let tail = "x".repeat(2 * CHUNK_BYTES - latest.len() / 2);
+        write_rollout(&main, "rollout-main.jsonl", &[&latest, &tail]);
+        // The child has the later start and mtime, but an older quota event.
+        write_rollout(
+            &child,
+            "rollout-child.jsonl",
+            &[&event("2026-07-03T04:00:00.200Z", 81)],
+        );
+        for (dir, file, seconds) in [
+            (&main, "rollout-main.jsonl", 1_800_000_000),
+            (&child, "rollout-child.jsonl", 1_800_000_100),
+        ] {
+            fs::File::options()
+                .write(true)
+                .open(dir.join(file))
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        }
+        let quota = read_from_home(home.path(), NOW);
+        assert_eq!(quota.five_hour.unwrap().utilization, 85.0);
+        assert_eq!(quota.source, Some(RateLimitSource::LocalLog));
+        assert_eq!(quota.data_as_of, Some(1_783_051_200.5));
     }
 }

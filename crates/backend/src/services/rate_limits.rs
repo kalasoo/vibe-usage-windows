@@ -5,7 +5,6 @@ use crate::services::{claude_usage, codex_usage, quota_cli, test_diagnostics};
 use crate::Backend;
 use serde::Serialize;
 use std::time::Duration;
-use vibe_core::rate_limit::codex;
 use vibe_core::statusline_hook::StatuslineHook;
 use vibe_core::{ProviderRateLimit, RateLimitLiveFailure, RateLimitProvider, RateLimitStatus};
 
@@ -152,16 +151,39 @@ async fn read_selected(
     }
     let _ = app.emit("rate-limits-updated", cached_rate_limits(app));
     if !due.is_empty() {
-        let snapshots = app.0.network.quotas(app, &due, region).await;
-        let mut cache = ctx.rate_limits.lock().unwrap();
-        for snapshot in snapshots {
-            cache.store(snapshot, generation);
-        }
+        app.0
+            .network
+            .quotas(app, &due, region, &mut |snapshots| {
+                let mut cache = ctx.rate_limits.lock().unwrap();
+                // The final group is published by the completion event. A busy
+                // event with no providers is reserved for the startup proxy wait.
+                let partial = snapshots.len() < cache.refreshing_providers.len();
+                for snapshot in snapshots {
+                    if partial {
+                        cache
+                            .refreshing_providers
+                            .retain(|p| *p != snapshot.provider);
+                    }
+                    cache.store(snapshot, generation);
+                }
+                drop(cache);
+                if partial {
+                    let _ = app.emit("rate-limits-updated", cached_rate_limits(app));
+                }
+            })
+            .await;
     }
 
     let result = cached_rate_limits(app).snapshots;
     {
         let mut cache = ctx.rate_limits.lock().unwrap();
+        // Keep the existing refresh intervals measured from the end of the round.
+        let finished = tokio::time::Instant::now();
+        for provider in &due {
+            if let Some((_, at)) = cache.snapshots.get_mut(provider) {
+                *at = finished;
+            }
+        }
         cache.refreshing = false;
         cache.refresh_scope = None;
         cache.refreshing_providers.clear();
@@ -188,25 +210,12 @@ pub(crate) async fn read_due(
     app: &Backend,
     due: &[RateLimitProvider],
     region: vibe_core::quota_product::ZCodeQuotaRegion,
-) -> Vec<ProviderRateLimit> {
+    publish: &mut (dyn FnMut(Vec<ProviderRateLimit>) + Send),
+) {
     // Read egress settings immediately before each provider's request.
     let egress = || app.ctx().settings.lock().unwrap().egress();
-    let mut result = Vec::new();
     if due.contains(&RateLimitProvider::Codex) {
-        let http = app.ctx().http.clone();
-        let live = codex_usage::fetch(&http, egress()).await;
-        let snapshot = match live {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                let fallback = tokio::task::spawn_blocking(codex::read)
-                    .await
-                    .unwrap_or_else(|_| {
-                        ProviderRateLimit::empty(RateLimitProvider::Codex, RateLimitStatus::NoData)
-                    });
-                codex_usage::after_live_failure(error, fallback)
-            }
-        };
-        result.push(snapshot);
+        publish(vec![codex_usage::read(&app.ctx().http, egress()).await]);
     }
 
     if due.contains(&RateLimitProvider::ClaudeCode) {
@@ -221,7 +230,7 @@ pub(crate) async fn read_due(
                 claude_usage::after_live_failure(failure, cached)
             }
         };
-        result.push(snapshot);
+        publish(vec![snapshot]);
     }
 
     let cli_providers = due
@@ -231,9 +240,7 @@ pub(crate) async fn read_due(
         .collect::<Vec<_>>();
     if !cli_providers.is_empty() {
         match quota_cli::fetch(app, &cli_providers, region).await {
-            Ok(snapshots) => {
-                result.extend(snapshots);
-            }
+            Ok(snapshots) => publish(snapshots),
             Err(error) => {
                 log::debug!("CLI quota unavailable: {error}");
                 test_diagnostics::record_failure(
@@ -241,14 +248,15 @@ pub(crate) async fn read_due(
                     cli_providers.clone(),
                     error.diagnostic_code(),
                 );
-                for provider in cli_providers {
-                    result.push(error.snapshot(provider));
-                }
+                publish(
+                    cli_providers
+                        .into_iter()
+                        .map(|p| error.snapshot(p))
+                        .collect(),
+                );
             }
         }
     }
-
-    result
 }
 
 #[derive(Serialize)]
