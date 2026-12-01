@@ -33,7 +33,7 @@ public sealed record FilterChips(IReadOnlyList<FilterChip> Chips, string? Locked
 public sealed class UsagePanelState
 {
     public Provider? SelectedSubscription { get; set; }
-    public Hero Hero { get; set; }
+    public Hero Hero { get; set; } = Hero.Cost;
     public bool DetailsExpanded { get; set; }
     public bool FilterMenuOpen { get; set; }
     public int Presentation { get; private set; }
@@ -51,7 +51,6 @@ public sealed class UsagePanelState
     public void PanelDidOpen()
     {
         SelectedSubscription = null;
-        Hero = Hero.Cost;
         DetailsExpanded = false;
         FilterMenuOpen = false;
         Presentation++;

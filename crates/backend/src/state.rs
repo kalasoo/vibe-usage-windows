@@ -13,6 +13,15 @@ use vibe_core::{ProviderRateLimit, RateLimitProvider};
 
 pub const IS_DEV: bool = cfg!(debug_assertions);
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecentUsageMetric {
+    #[default]
+    Cost,
+    Token,
+    ActiveTime,
+}
+
 /// Persisted app settings — counterpart of the macOS UserDefaults keys
 /// (showCostInMenuBar / showTokensInMenuBar / codexRateLimitEnabled /
 /// claudeRateLimitEnabled).
@@ -28,6 +37,8 @@ pub struct AppSettings {
     pub quota_selected_tab_id: Option<RateLimitProvider>,
     #[serde(deserialize_with = "stored_quota_display_mode")]
     pub quota_display_mode: QuotaDisplayMode,
+    #[serde(deserialize_with = "stored_recent_usage_metric")]
+    pub recent_usage_metric: RecentUsageMetric,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_successful_sync_at: Option<u64>,
     pub quota_selection_initialized: bool,
@@ -47,6 +58,7 @@ impl Default for AppSettings {
             quota_product_order: Vec::new(),
             quota_selected_tab_id: None,
             quota_display_mode: QuotaDisplayMode::Used,
+            recent_usage_metric: RecentUsageMetric::default(),
             last_successful_sync_at: None,
             quota_selection_initialized: false,
             z_code_quota_region: ZCodeQuotaRegion::default(),
@@ -66,6 +78,15 @@ pub enum QuotaDisplayMode {
 fn stored_quota_display_mode<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<QuotaDisplayMode, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// An unknown or null metric (written by a newer build) falls back to cost
+/// instead of invalidating every other setting.
+fn stored_recent_usage_metric<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<RecentUsageMetric, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
@@ -418,6 +439,23 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn an_unknown_recent_usage_metric_keeps_the_other_settings() {
+        for metric in [serde_json::json!("sparkles"), serde_json::Value::Null] {
+            let settings: AppSettings = serde_json::from_value(serde_json::json!({
+                "showTokensInTray": true,
+                "egressMode": "pause",
+                "quotaDisplayMode": "remaining",
+                "recentUsageMetric": metric
+            }))
+            .unwrap();
+            assert_eq!(settings.recent_usage_metric, RecentUsageMetric::Cost);
+            assert_eq!(settings.quota_display_mode, QuotaDisplayMode::Remaining);
+            assert!(settings.show_tokens_in_tray);
+            assert_eq!(serde_json::to_value(settings.egress_mode).unwrap(), "pause");
+        }
+    }
+
+    #[test]
     fn turning_claude_off_discards_the_in_flight_read_and_last_live_models() {
         use vibe_core::rate_limit::claude_models::AccountScope;
         use vibe_core::{RateLimitSource, RateLimitStatus};
@@ -541,10 +579,13 @@ mod tests {
             serde_json::Value::Null,
         ] {
             let settings: AppSettings = serde_json::from_value(serde_json::json!({
-                "quotaDisplayMode": invalid, "showTokensInTray": true
+                "quotaDisplayMode": invalid,
+                "recentUsageMetric": "token",
+                "showTokensInTray": true
             }))
             .unwrap();
             assert_eq!(settings.quota_display_mode, QuotaDisplayMode::Used);
+            assert_eq!(settings.recent_usage_metric, RecentUsageMetric::Token);
             assert!(settings.show_tokens_in_tray);
         }
     }

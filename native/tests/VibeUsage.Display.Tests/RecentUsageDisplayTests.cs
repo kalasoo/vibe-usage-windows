@@ -13,7 +13,7 @@ public class RecentUsageDisplayTests
         Assert.Equal(Provider.Cursor, quota.Detail!.Provider);
         Assert.Equal("cursor", Assert.Single(state.EffectiveFilters([Provider.Codex, Provider.Cursor]).Sources));
         state.PanelDidOpen();
-        Assert.Equal(Hero.Cost, state.Hero);
+        Assert.Equal(Hero.Token, state.Hero);
         Assert.True(state.UsesChineseTokens);
         Assert.Empty(state.EffectiveFilters([Provider.Codex, Provider.Cursor]).Sources);
     }

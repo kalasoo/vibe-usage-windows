@@ -56,6 +56,7 @@ internal sealed class DemoData
     private readonly DemoSettingsScene? settingsScene;
     private bool linked;
     private bool showCost = true, showTokens;
+    private string recentUsageMetric = "cost";
     private string updateChannel = "stable";
     private string quotaDisplayMode;
     private bool autoCheckUpdates = true, hasUpdate;
@@ -340,6 +341,7 @@ internal sealed class DemoData
                     order = list.EnumerateArray().Select(e => e.GetString() ?? "").Where(e => e.Length > 0).ToArray();
                 if (change.TryGetProperty("quotaSelectedTabId", out var tab)) selectedTab = tab.GetString();
                 if (change.TryGetProperty("quotaDisplayMode", out var display)) quotaDisplayMode = display.GetString()!;
+                if (change.TryGetProperty("recentUsageMetric", out var metric)) recentUsageMetric = metric.GetString()!;
                 if (change.TryGetProperty("showCostInTray", out var cost)) showCost = cost.GetBoolean();
                 if (change.TryGetProperty("showTokensInTray", out var tokens)) showTokens = tokens.GetBoolean();
                 if (change.TryGetProperty("egressMode", out var mode)) egress = mode.GetString() ?? "auto";
@@ -412,6 +414,7 @@ internal sealed class DemoData
                 ["quotaProductOrder"] = Strings(order),
                 ["quotaSelectedTabId"] = selectedTab,
                 ["quotaDisplayMode"] = quotaDisplayMode,
+                ["recentUsageMetric"] = recentUsageMetric,
                 ["quotaSelectionInitialized"] = true,
                 ["zCodeQuotaRegion"] = region,
                 ["egressMode"] = egress,

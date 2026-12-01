@@ -208,7 +208,7 @@ internal sealed partial class PanelWindow
             }
             var metric = (Hero)row;
             double rowTop = top;
-            var b = Bare(line, "usage-row-" + row, $"{RecentUsageFigures.RowLabel(row)} {value ?? "加载中"}", () => model.SetHero(metric), on =>
+            var b = Bare(line, "usage-row-" + row, $"{RecentUsageFigures.RowLabel(row)} {value ?? "加载中"}", () => _ = model.SetHeroAsync(metric), on =>
             {
                 title.Foreground = on && interactive ? Theme.Text : Theme.Secondary;
                 if (row != RecentRow.ActiveTime || !interactive || activityHovered == on) return;

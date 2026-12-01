@@ -200,7 +200,7 @@ public static class DemoScenes
         new("132c", "概览：5 个订阅，其余收成一行") { Subscriptions = ["claudeCode", "codex", "cursor", "kimi-code", "grok"], Quotas = DemoQuotas.FiveCalm },
         new("132d", "概览：8 个订阅") { Subscriptions = Eight },
         new("132e", "概览：用完了、要登录、读不到、不走订阅") { Subscriptions = ["codex", "claudeCode", "cursor", "kimi-code"], Quotas = DemoQuotas.Special },
-        new("132c-agy", "概览：5 个订阅，Antigravity 名字最长、两个 100%") { Subscriptions = ["claudeCode", "codex", "antigravity", "cursor", "grok"], Quotas = DemoQuotas.AgyCrowded, QuotaDisplayMode = "remaining" },
+        new("132c-agy", "概览：5 个订阅，Antigravity 名字最长、两个 100%") { Subscriptions = ["claudeCode", "codex", "antigravity", "cursor", "grok"], Quotas = DemoQuotas.AgyCrowded },
         new("132f", "还没有订阅") { Subscriptions = [] },
         new("132g", "只有一个订阅：没有概览那一排") { Subscriptions = ["claudeCode"] },
         new("132h", "Fable 快用完：概览里多一个红色的 Fable") { Quotas = DemoQuotas.FableAlert },

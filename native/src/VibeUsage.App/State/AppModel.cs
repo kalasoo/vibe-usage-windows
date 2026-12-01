@@ -98,6 +98,8 @@ internal sealed partial class AppModel : IDisposable
             e => e is BackendEvent.SettingsChanged s ? (true, s.Value) : (false, null),
             s => Set(() =>
             {
+                if (Settings == null && s != null)
+                    Panel.Hero = DisplayMapping.Hero(s.RecentUsageMetric);
                 if (Settings != null && s != null && Settings.UpdateChannel != s.UpdateChannel)
                 {
                     updateChannelRevision++;
@@ -199,7 +201,7 @@ internal sealed partial class AppModel : IDisposable
     // -- actions -----------------------------------------------------------------------------
 
     /// <summary>
-    /// A real open of the panel: back to 概览, cost and collapsed (Mac
+    /// A real open of the panel: back to 概览 and collapsed (Mac
     /// <c>panelWillOpen</c>), then tell the backend, which reads the selected
     /// period (kept for the session, 今天 at first).
     /// </summary>
