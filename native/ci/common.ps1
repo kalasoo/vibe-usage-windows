@@ -13,12 +13,19 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class VuNative {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct MENUBARINFO {
+        public uint Size;
+        public RECT Rect;
+        public IntPtr Menu, Popup;
+        public uint FocusFlags;
+    }
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool GetMenuBarInfo(IntPtr hWnd, int objectId, int item, ref MENUBARINFO info);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
     [DllImport("user32.dll")] public static extern int GetWindowRgnBox(IntPtr hWnd, out RECT rect);
@@ -50,6 +57,13 @@ public static class VuNative {
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageTimeoutW")]
     public static extern IntPtr SendMessageTimeoutString(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
     public static int[] Rect(IntPtr h) { RECT r; return GetWindowRect(h, out r) ? new[] { r.Left, r.Top, r.Right, r.Bottom } : null; }
+    public static int[] PopupMenuItemRect(IntPtr hWnd, int item) {
+        var info = new MENUBARINFO { Size = (uint)Marshal.SizeOf(typeof(MENUBARINFO)) };
+        const int OBJID_CLIENT = -4; // The popup menu associated with this window.
+        if (!GetMenuBarInfo(hWnd, OBJID_CLIENT, item, ref info)) return null;
+        var r = info.Rect;
+        return r.Right > r.Left && r.Bottom > r.Top ? new[] { r.Left, r.Top, r.Right, r.Bottom } : null;
+    }
     public static int[] ClientRectOnScreen(IntPtr h) {
         var origin = new POINT();
         if (!GetClientRect(h, out var r) || !ClientToScreen(h, ref origin)) return null;

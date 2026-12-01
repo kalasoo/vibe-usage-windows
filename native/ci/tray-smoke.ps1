@@ -122,6 +122,45 @@ function Focus-Form {
 }
 function Close-Panel { Click $fx $fy; Pump 1000; New-LogLines | Out-Null }
 
+function Select-TraySettings([string]$Step) {
+    Write-Host "${Step}: right-click tray at ($ix,$iy), foreground=$([VuNative]::GetForegroundWindow())"
+    Click $ix $iy -Right
+    $end = [DateTime]::UtcNow.AddSeconds(5)
+    $item = $null
+    $hit = ''
+    do {
+        $popup = Find-Window '#32768'
+        if ($popup -ne [IntPtr]::Zero -and ([VuNative]::VisibleWindows($proc.Id) -contains $popup.ToInt64())) {
+            # GetMenuBarInfo counts from 1 and includes the separator after Open Panel.
+            $item = [VuNative]::PopupMenuItemRect($popup, 4)
+            if ($item) {
+                $x = [int](($item[0] + $item[2]) / 2)
+                $y = [int](($item[1] + $item[3]) / 2)
+                if ([VuNative]::RootAt($x, $y) -eq $popup) {
+                    Write-Host "${Step}: click Settings at ($x,$y), popup=$popup, item rect=$($item -join ',')"
+                    Click $x $y
+                    Wait-SettingsLog 'settings shown foreground=|menu: .*command=[0124]$'
+                    return
+                }
+                $hit = [VuNative]::HitAt($x, $y)
+            }
+        }
+        Pump 100
+    } while ([DateTime]::UtcNow -lt $end)
+    Write-Host "${Step}: Settings menu item did not become clickable, popup=$popup, item rect=$($item -join ','), last hit=$hit, foreground=$([VuNative]::GetForegroundWindow())"
+    New-LogLines
+}
+
+function Wait-SettingsLog([string]$Pattern) {
+    $end = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+        $lines = New-LogLines
+        $lines
+        if (Any $lines $Pattern) { return }
+        Pump 100
+    } while ([DateTime]::UtcNow -lt $end)
+}
+
 # --- Tray icon add, with two simulated failures -------------------------------------------
 # New icons go to the 「^」 overflow; Explorer reads the promotion state when it starts.
 Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
@@ -431,20 +470,38 @@ $about = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoo
 Pump 500
 $l = New-LogLines
 Add-Result 'M3a 切到关于' ($about -eq 'selected' -and (Any $l 'settings page about')) $l
-Click $ix $iy -Right; Pump 1000; Key 0x28; Key 0x28; Key 0x28; Key 0x0D; Pump 2000
-$l = New-LogLines
-$copy = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $proc.Id -WindowName 'Vibe Usage 设置' -Name '复制诊断信息' -ReadButtonPrefix
-Add-Result 'M3b 关于开着时再点「设置」：窗口前置并留在关于' ((Any $l 'settings shown foreground=True') -and $copy -eq '复制诊断信息') $l
-Key 0x73 @(0x12)
-Pump 800
-Check 'M3c 关闭关于所在的设置窗口' (New-LogLines) 'settings hidden'
-Click $ix $iy -Right; Pump 1000; Key 0x28; Key 0x28; Key 0x28; Key 0x0D; Pump 2000
-$l = New-LogLines
-Add-Result 'M3d 关掉关于后重开「设置」：显示通用' ((Any $l 'settings opened page=general') -and
-    (Any $l 'settings shown foreground=True')) $l
-Key 0x73 @(0x12)
-Pump 800
-New-LogLines | Out-Null
+$settingsHwnd = [VuNative]::FindWindowW([NullString]::Value, 'Vibe Usage 设置')
+$l = @(Select-TraySettings 'M3b')
+$selected = Any $l 'menu: .*command=3$'
+$front = $settingsHwnd -ne [IntPtr]::Zero -and [VuNative]::GetForegroundWindow() -eq $settingsHwnd
+$copy = if ($selected -and $front) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $proc.Id -WindowName 'Vibe Usage 设置' -Name '复制诊断信息' -ReadButtonPrefix
+} else { 'not checked' }
+Add-Result 'M3b 关于开着时再点「设置」：窗口前置并留在关于' (
+    $selected -and $front -and (Any $l 'settings shown foreground=True') -and $copy -eq '复制诊断信息'
+) ($l + "menu selected=$selected, settings hwnd=$settingsHwnd, settings foreground=$front, About button=$copy")
+
+# Alt+F4 must go to the About window, never to a menu that failed to close.
+$l = @(
+    if ($copy -eq '复制诊断信息' -and [VuNative]::GetForegroundWindow() -eq $settingsHwnd) {
+        Key 0x73 @(0x12)
+        Wait-SettingsLog 'settings hidden'
+    } else { 'Alt+F4 skipped: About was not confirmed in the foreground' }
+)
+$visible = [VuNative]::IsWindowVisible($settingsHwnd)
+$closed = (Any $l 'settings hidden') -and -not $visible
+Add-Result 'M3c 关闭关于所在的设置窗口' $closed ($l + "settings visible=$visible, foreground=$([VuNative]::GetForegroundWindow())")
+
+$l = @(if ($closed) { Select-TraySettings 'M3d' } else { 'Reopen skipped: Settings was not confirmed closed' })
+$selected = Any $l 'menu: .*command=3$'
+$front = $settingsHwnd -ne [IntPtr]::Zero -and [VuNative]::GetForegroundWindow() -eq $settingsHwnd
+Add-Result 'M3d 关掉关于后重开「设置」：显示通用' (
+    $selected -and $front -and (Any $l 'settings opened page=general') -and (Any $l 'settings shown foreground=True')
+) ($l + "menu selected=$selected, settings foreground=$front")
+if ($front) {
+    Key 0x73 @(0x12)
+    Wait-SettingsLog 'settings hidden' | Out-Null
+}
 
 # K: keyboard open. Win+B moves focus into the notification area, but which icon gets it
 # varies, so the test plays Explorer's part: it passes the foreground right on and posts
