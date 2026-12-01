@@ -56,7 +56,7 @@ internal sealed partial class PanelWindow
                 Background = ClassicBrush(0xF2B840), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top });
             var tab = Bare(ClassicBox(mark, new Thickness(0), p == active ? 0x1C1C1Cu : 0x0A0A0Au, 7,
                 p == active ? 0x444444u : 0x0A0A0Au), "classic-tab-" + p, tip, () => {
-                if (!on) { SettingsRequested?.Invoke(SettingsDestination.Last); return; }
+                if (!on) { SettingsRequested?.Invoke(new SettingsDestination.Quotas(p)); return; }
                 quotaStrip?.ChangeView(Array.IndexOf(visible, p) * QuotaStep, null, null, true);
                 PersistLeadingTab(p);
             }, tooltip: tip);

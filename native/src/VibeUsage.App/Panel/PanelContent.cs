@@ -201,7 +201,7 @@ internal sealed partial class PanelWindow
         links.Children.Add(WebLink("排行榜", "rank", "rank", baseline));
         var settings = Theme.T("设置", 13, Face.Text, Wt.Regular, Theme.Secondary);
         links.Children.Add(Bare(Sized(Theme.AtBaseline(settings, baseline), 20), "settings", "设置",
-            () => SettingsRequested?.Invoke(Settings.SettingsDestination.Last), Lights(Theme.Secondary, b => settings.Foreground = b)));
+            () => SettingsRequested?.Invoke(Settings.SettingsDestination.Default), Lights(Theme.Secondary, b => settings.Foreground = b)));
         var cancel = Icons.Fluent(Icons.Cancel, 12, Theme.Secondary);
         var dismiss = Bare(cancel, "dismiss", "收起面板", DismissFromHeader,
             Lights(Theme.Secondary, b => cancel.Foreground = b), "收起");

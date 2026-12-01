@@ -18,18 +18,17 @@ public enum SettingsPage { General, Quotas, Sync, Directories, About }
 
 /// <summary>
 /// Where an entry point wants the window to land (Mac <c>SettingsDestination</c>).
-/// The panel's 「设置」 and the tray menu keep the last page; the gear and
-/// 「去设置」 land on 订阅配额; the Cursor card's sign-in line lands on
-/// 订阅配额 with the Cursor row flashing and open on its sign-in.
+/// The panel's 「设置」 and the tray menu default to General on a fresh open.
+/// Quota entry points can also focus a product or open the Cursor sign-in.
 /// </summary>
 public abstract record SettingsDestination
 {
-    public sealed record LastPage : SettingsDestination;
+    public sealed record DefaultPage : SettingsDestination;
     public sealed record Quotas(Provider? Focus = null, bool SignIn = false) : SettingsDestination;
-    /// <summary>A given page (the CI scenes start the window on one).</summary>
+    /// <summary>A specific page, including General for the switch-back prompt.</summary>
     public sealed record OnPage(SettingsPage Page) : SettingsDestination;
 
-    public static readonly SettingsDestination Last = new LastPage();
+    public static readonly SettingsDestination Default = new DefaultPage();
 }
 
 public enum StatusKind { Ok, Warning, Error, None }

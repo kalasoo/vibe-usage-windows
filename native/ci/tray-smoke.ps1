@@ -364,7 +364,8 @@ Add-Result '收起后点托盘图标重新显示同一面板' ((Any (New-LogLine
 Click ($settingsButton[0] + $settingsButton[2] / 2) ($settingsButton[1] + $settingsButton[3] / 2)
 Pump 2000
 $l = New-LogLines
-Add-Result 'P 点面板「设置」：面板收起，设置窗口到最前面' ((Any $l 'hide reason=open-settings') -and (Any $l 'settings shown foreground=True')) $l
+Add-Result 'P 点面板「设置」：面板收起，通用设置到最前面' ((Any $l 'hide reason=open-settings') -and
+    (Any $l 'settings opened page=general') -and (Any $l 'settings shown foreground=True')) $l
 Save-Screen (Join-Path $OutDir "$Tag-8-settings.png")
 Key 0x73 @(0x12)
 Pump 1000
@@ -415,7 +416,9 @@ Check "M2k' 键盘菜单打开后按 Esc：面板收起" (New-LogLines) 'hide re
 Close-Panel
 
 Click $ix $iy -Right; Pump 1000; Key 0x28; Key 0x28; Key 0x28; Key 0x0D; Pump 2000
-Check 'M3 菜单「设置」：设置窗口到最前面' (New-LogLines) 'settings shown foreground=True'
+$l = New-LogLines
+Add-Result 'M3 菜单「设置」：通用设置到最前面' ((Any $l 'settings opened page=general') -and
+    (Any $l 'settings shown foreground=True')) $l
 # M3': settings stays open, the panel is opened from the tray, then the settings window is clicked.
 # The tray open never activated the panel, so only the foreground hook can notice.
 Click $ix $iy
@@ -424,6 +427,21 @@ New-LogLines | Out-Null
 Click ([int]($work.Left + $work.Width / 2)) ([int]($work.Top + $work.Height / 2))
 Pump 1200
 Check "M3' 设置窗口开着时从托盘点开面板，再点设置窗口：面板收起" (New-LogLines) 'hide reason=foreground-changed fg=WinUIDesktopWin32WindowClass'
+$about = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $proc.Id -WindowName 'Vibe Usage 设置' -Name '关于'
+Pump 500
+$l = New-LogLines
+Add-Result 'M3a 切到关于' ($about -eq 'selected' -and (Any $l 'settings page about')) $l
+Click $ix $iy -Right; Pump 1000; Key 0x28; Key 0x28; Key 0x28; Key 0x0D; Pump 2000
+$l = New-LogLines
+$copy = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/uia-invoke.ps1" -ProcessId $proc.Id -WindowName 'Vibe Usage 设置' -Name '复制诊断信息' -ReadButtonPrefix
+Add-Result 'M3b 关于开着时再点「设置」：窗口前置并留在关于' ((Any $l 'settings shown foreground=True') -and $copy -eq '复制诊断信息') $l
+Key 0x73 @(0x12)
+Pump 800
+Check 'M3c 关闭关于所在的设置窗口' (New-LogLines) 'settings hidden'
+Click $ix $iy -Right; Pump 1000; Key 0x28; Key 0x28; Key 0x28; Key 0x0D; Pump 2000
+$l = New-LogLines
+Add-Result 'M3d 关掉关于后重开「设置」：显示通用' ((Any $l 'settings opened page=general') -and
+    (Any $l 'settings shown foreground=True')) $l
 Key 0x73 @(0x12)
 Pump 800
 New-LogLines | Out-Null
@@ -580,10 +598,19 @@ try {
     if (-not $ic) { throw "Timed out waiting for tray icon coordinates in $iconFile" }
     Click $ic[0] $ic[1]
     Pump 1500
-    $reopened = Read-ClassicButtons (Join-Path $OutDir "$Tag-classic-filter-reopened.txt")
+    $reopenedElements = Join-Path $OutDir "$Tag-classic-filter-reopened.txt"
+    $reopened = Read-ClassicButtons $reopenedElements
     if ($reopened -notcontains '终端 全部') { throw 'Terminal filter missing after reopening the panel' }
     if ($reopened -contains 'Laptop') { throw 'Terminal options still open after reopening the panel' }
     Add-Result $classicStep $true
+
+    $classicStep = '经典灰色 ZCode 标签：直达订阅配额'
+    $gray = Get-ButtonRect $reopenedElements 'ZCode · 未启用'
+    New-LogLines | Out-Null
+    Click ($gray[0] + $gray[2] / 2) ($gray[1] + $gray[3] / 2)
+    Pump 1500
+    $l = New-LogLines
+    Add-Result $classicStep ((Any $l 'settings opened page=quotas') -and (Any $l 'settings shown foreground=True')) $l
 } catch {
     Add-Result $classicStep $false (@($_.Exception.Message, $_.InvocationInfo.PositionMessage, $_.ScriptStackTrace) + @(New-LogLines))
 }

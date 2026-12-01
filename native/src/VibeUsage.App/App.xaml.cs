@@ -140,7 +140,7 @@ public partial class ShellApp : Application
                 model.TriggerSync();
                 break;
             case 3:
-                OpenSettings(SettingsDestination.Last);
+                OpenSettings(SettingsDestination.Default);
                 break;
             case 4:
                 Quit();
