@@ -132,7 +132,7 @@ internal sealed partial class PanelWindow
         cards.Spacing = model.IsConfigured ? 14 : 16;
         headerHost.Children.Add(Vertical(0, ClassicHeader(), ClassicDivider()));
         footerHost.Children.Add(Vertical(0, ClassicDivider(), ClassicFooter()));
-        if (model.Style.Invite) cards.Children.Add(StyleBanner(true));
+        if (StylePreference.InviteBannerEnabled && model.Style.Invite) cards.Children.Add(StyleBanner(true));
         if (model.IsConfigured && model.ClassicError is { } error)
         {
             var alert = ClassicText("用量刷新失败，当前显示可能是旧数据：" + error, 11, 0xFF6B6B);
