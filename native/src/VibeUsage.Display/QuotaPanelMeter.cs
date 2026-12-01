@@ -63,7 +63,10 @@ public sealed class QuotaPanelMeter
         if (Tone == PaceTone.Red || Prediction != null) CommentLag = lag;
     }
 
-    public int LitTicks(int count) => (int)Math.Floor((Remaining ?? 0) / 100 * count + 0.5);
+    public double? Percent(QuotaDisplayMode mode) => mode == QuotaDisplayMode.Used ? UsedPercent : Remaining;
+    public double? ExpectedPercent(QuotaDisplayMode mode) => mode == QuotaDisplayMode.Used ? 100 - ExpectedRemaining : ExpectedRemaining;
+    public int LitTicks(int count, QuotaDisplayMode mode = QuotaDisplayMode.Used) =>
+        (int)Math.Floor((Percent(mode) ?? 0) / 100 * count + 0.5);
 
     internal static QuotaPanelMeter[] Rows(QuotaSnapshot s, DateTimeOffset now)
     {

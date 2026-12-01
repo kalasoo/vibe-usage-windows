@@ -85,7 +85,7 @@ public class WindowsDisplayTests
         var s = new QuotaSnapshot(Provider.Codex) { FiveHour = new(99) };
         Assert.Equal((PaceTone.Red, ButtonRing.NeutralArc), (Card(s).Tone, Card(s).ButtonRing));
         Assert.Equal(ButtonRing.NeutralArc, Card(s with { FiveHour = Window(45, 168, 60) }).ButtonRing);
-        Assert.Equal(ButtonRing.RedStartPoint, Card(s with { FiveHour = new(100) }).ButtonRing);
+        Assert.Equal(ButtonRing.NeutralArc | ButtonRing.RedStartPoint, Card(s with { FiveHour = new(100) }).ButtonRing);
         Assert.Equal(ButtonRing.Empty, Card(s with { FiveHour = new(100, Now) }).ButtonRing);
         var half = Card(s with { FiveHour = new(50) }).Outer!;
         Assert.Equal(31, half.LitTicks(QuotaFormat.OverviewTicks));

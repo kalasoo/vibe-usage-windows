@@ -8,6 +8,7 @@
     "selectedQuotaProductIds": [],
     "quotaProductOrder": [],
     "quotaSelectedTabId": null,
+    "quotaDisplayMode": "used",
     "quotaSelectionInitialized": false,
     "zCodeQuotaRegion": "bigModel",
     "egressMode": "auto",

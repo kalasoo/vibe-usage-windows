@@ -84,4 +84,5 @@ public sealed class SettingChange
     public static SettingChange AutoCheckUpdates(bool value) => new("autoCheckUpdates", Wire.Element(value));
     public static SettingChange QuotaProductOrder(Provider[] value) => new("quotaProductOrder", Wire.Element(value));
     public static SettingChange QuotaSelectedTabId(Provider? value) => new("quotaSelectedTabId", Wire.Element(value));
+    public static SettingChange QuotaDisplayMode(QuotaDisplayMode value) => new("quotaDisplayMode", Wire.Element(value));
 }

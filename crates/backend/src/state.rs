@@ -26,6 +26,8 @@ pub struct AppSettings {
     pub selected_quota_product_ids: Vec<RateLimitProvider>,
     pub quota_product_order: Vec<RateLimitProvider>,
     pub quota_selected_tab_id: Option<RateLimitProvider>,
+    #[serde(deserialize_with = "stored_quota_display_mode")]
+    pub quota_display_mode: QuotaDisplayMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_successful_sync_at: Option<u64>,
     pub quota_selection_initialized: bool,
@@ -44,12 +46,28 @@ impl Default for AppSettings {
             selected_quota_product_ids: Vec::new(),
             quota_product_order: Vec::new(),
             quota_selected_tab_id: None,
+            quota_display_mode: QuotaDisplayMode::Used,
             last_successful_sync_at: None,
             quota_selection_initialized: false,
             z_code_quota_region: ZCodeQuotaRegion::default(),
             egress_mode: crate::egress_check::EgressMode::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuotaDisplayMode {
+    #[default]
+    Used,
+    Remaining,
+}
+
+fn stored_quota_display_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<QuotaDisplayMode, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 impl AppSettings {
@@ -508,10 +526,27 @@ mod tests {
         let ctx = AppCtx::new(directory.path().to_path_buf());
         let settings = ctx.settings.lock().unwrap().clone();
         assert!(settings.quota_selection_initialized);
+        assert_eq!(settings.quota_display_mode, QuotaDisplayMode::Used);
         assert_eq!(
             settings.selected_quota_product_ids,
             vec![RateLimitProvider::ClaudeCode]
         );
+    }
+
+    #[test]
+    fn unknown_quota_display_mode_preserves_other_preferences() {
+        for invalid in [
+            serde_json::json!("future"),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            let settings: AppSettings = serde_json::from_value(serde_json::json!({
+                "quotaDisplayMode": invalid, "showTokensInTray": true
+            }))
+            .unwrap();
+            assert_eq!(settings.quota_display_mode, QuotaDisplayMode::Used);
+            assert!(settings.show_tokens_in_tray);
+        }
     }
 
     #[test]

@@ -57,6 +57,7 @@ internal sealed class DemoData
     private bool linked;
     private bool showCost = true, showTokens;
     private string updateChannel = "stable";
+    private string quotaDisplayMode;
     private bool autoCheckUpdates = true, hasUpdate;
     private string region = "bigModel", egress = "auto";
     private bool bigModelKey, zAiKey;
@@ -82,6 +83,7 @@ internal sealed class DemoData
     public DemoData(DemoScenario scenario, DateTimeOffset now, DemoSettingsScene? settings = null)
     {
         scene = DemoScenes.For(scenario);
+        quotaDisplayMode = scene.QuotaDisplayMode;
         hasUpdate = scene.Id == "136b";
         if (scenario.Id == "classic")
         {
@@ -337,6 +339,7 @@ internal sealed class DemoData
                 if (change.TryGetProperty("quotaProductOrder", out var list))
                     order = list.EnumerateArray().Select(e => e.GetString() ?? "").Where(e => e.Length > 0).ToArray();
                 if (change.TryGetProperty("quotaSelectedTabId", out var tab)) selectedTab = tab.GetString();
+                if (change.TryGetProperty("quotaDisplayMode", out var display)) quotaDisplayMode = display.GetString()!;
                 if (change.TryGetProperty("showCostInTray", out var cost)) showCost = cost.GetBoolean();
                 if (change.TryGetProperty("showTokensInTray", out var tokens)) showTokens = tokens.GetBoolean();
                 if (change.TryGetProperty("egressMode", out var mode)) egress = mode.GetString() ?? "auto";
@@ -408,6 +411,7 @@ internal sealed class DemoData
                 ["selectedQuotaProductIds"] = Strings(selected),
                 ["quotaProductOrder"] = Strings(order),
                 ["quotaSelectedTabId"] = selectedTab,
+                ["quotaDisplayMode"] = quotaDisplayMode,
                 ["quotaSelectionInitialized"] = true,
                 ["zCodeQuotaRegion"] = region,
                 ["egressMode"] = egress,

@@ -52,6 +52,12 @@ public enum UpdateChannel
     [JsonStringEnumMemberName("preview")] Preview
 }
 
+public enum QuotaDisplayMode
+{
+    [JsonStringEnumMemberName("used")] Used,
+    [JsonStringEnumMemberName("remaining")] Remaining
+}
+
 public sealed record AppStatus(bool Configured, string? Hostname, string ApiUrl, string Version,
     bool IsDev, bool RuntimeAvailable, bool TestDiagnosticsAvailable, bool UpdatesAvailable,
     string? ApiKeyDisplay = null);
@@ -59,7 +65,8 @@ public sealed record AppSettings(bool ShowCostInTray, bool ShowTokensInTray, boo
     bool ClaudeRateLimitEnabled, Provider[] SelectedQuotaProductIds, Provider[] QuotaProductOrder,
     Provider? QuotaSelectedTabId, bool QuotaSelectionInitialized, ZCodeRegion ZCodeQuotaRegion,
     EgressMode EgressMode, ulong? LastSuccessfulSyncAt = null,
-    UpdateChannel UpdateChannel = UpdateChannel.Stable, bool AutoCheckUpdates = true);
+    UpdateChannel UpdateChannel = UpdateChannel.Stable, bool AutoCheckUpdates = true,
+    QuotaDisplayMode QuotaDisplayMode = QuotaDisplayMode.Used);
 public sealed record DeviceCode(string UserCode);
 public sealed record DeviceLinkState(string Status, string? Message = null);
 public sealed record CursorLogin(string State, bool? Supported, string? Email = null, string? Error = null);

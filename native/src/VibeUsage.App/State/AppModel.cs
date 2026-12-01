@@ -181,13 +181,16 @@ internal sealed partial class AppModel : IDisposable
         }
     }
 
+    public Display.QuotaDisplayMode QuotaMode => Settings?.QuotaDisplayMode == VibeUsage.Backend.QuotaDisplayMode.Remaining
+        ? Display.QuotaDisplayMode.Remaining : Display.QuotaDisplayMode.Used;
+
     public QuotaPanelDisplay QuotaDisplay(DateTimeOffset now)
     {
         var snapshots = Quotas?.Snapshots.Select(DisplayMapping.Quota).ToArray() ?? [];
         var refreshing = QuotaRefresh.Reading(Quotas, Enabled.Select(DisplayMapping.Backend).ToArray())?
             .Select(DisplayMapping.Provider).ToHashSet();
         var region = Settings is { } s ? DisplayMapping.Region(s.ZCodeQuotaRegion) : VibeUsage.Display.ZCodeRegion.BigModel;
-        return new QuotaPanelDisplay(snapshots, Enabled, Panel.SelectedSubscription, now, refreshing, Detected, region);
+        return new QuotaPanelDisplay(snapshots, Enabled, Panel.SelectedSubscription, now, refreshing, Detected, region, QuotaMode);
     }
 
     public DateTimeOffset? LastSuccessfulSync =>

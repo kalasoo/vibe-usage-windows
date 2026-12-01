@@ -187,11 +187,13 @@ internal sealed partial class PanelWindow
             () => SettingsRequested?.Invoke(new SettingsDestination.Quotas(B.Provider.Cursor, SignIn: true))) : face;
     }
 
-    private static string ClassicPercent(double n) => n < .05 ? "0%" : (n < 1 ? n.ToString("F1") : Math.Round(n, MidpointRounding.AwayFromZero).ToString("0")) + "%";
+    private static string ElapsedPercent(double n) => n < .05 ? "0%" : (n < 1 ? n.ToString("F1") : Math.Round(n, MidpointRounding.AwayFromZero).ToString("0")) + "%";
 
     private Grid ClassicMeter(QuotaMeter meter)
     {
         var w = meter.Window;
+        var mode = model.QuotaMode;
+        var quotaText = ClassicQuota.PercentText(w.Utilization, mode);
         uint color = w.Utilization < 70 ? 0xD9D9D9u : w.Utilization < 90 ? 0xF59E0Bu : 0xF04545u;
         Border Bar(double pct, double height, uint fill)
         {
@@ -201,7 +203,7 @@ internal sealed partial class PanelWindow
             track.SizeChanged += (_, _) => inner.Width = track.ActualWidth * Math.Clamp(pct, 0, 100) / 100;
             return track;
         }
-        var bars = Vertical(2, Bar(w.Utilization, 6, color));
+        var bars = Vertical(2, Bar(mode.Percent(w.Utilization), 6, color));
         bars.VerticalAlignment = VerticalAlignment.Center;
         var left = (w.ResetsAt - model.Now)?.TotalSeconds;
         var remaining = left > 0 ? ClassicUsage.Duration(left.Value) : "已重置";
@@ -209,10 +211,10 @@ internal sealed partial class PanelWindow
         if (left.HasValue && w.WindowSeconds is > 0 and double seconds)
         {
             double elapsed = Math.Clamp(100 * (1 - Math.Max(0, left.Value) / seconds), 0, 100);
-            bars.Children.Add(Bar(elapsed, 3, 0x7A7A7A));
-            time = $"时间  已过去 {ClassicPercent(elapsed)} · 剩余 {remaining}";
+            bars.Children.Add(Bar(mode.Percent(elapsed), 3, 0x7A7A7A));
+            time = $"时间  已过去 {ElapsedPercent(elapsed)} · 剩余 {remaining}";
         }
-        var row = Split(bars, ClassicMono(ClassicPercent(w.Utilization), 12, color, 500));
+        var row = Split(bars, ClassicMono(quotaText, 12, color, 500));
         var label = ClassicMono(meter.Label, 11, 0x999999, 500);
         label.Width = 40;
         row.ColumnDefinitions.Insert(0, new ColumnDefinition { Width = GridLength.Auto });
@@ -221,8 +223,9 @@ internal sealed partial class PanelWindow
         row.Children.Add(label);
         row.Height = 16;
         string heading = meter.Label switch { "5h" => "5 小时窗口", "7d" => "7 天窗口", "Month" => "月度窗口", _ => meter.Label };
-        var lines = new List<string> { heading, "Token 用量  已使用 " + ClassicPercent(w.Utilization), time };
-        lines.AddRange(meter.Breakdown.Select(p => p.Label + "  " + ClassicPercent(p.Utilization)));
+        string quotaLabel = mode == QuotaDisplayMode.Used ? "已使用" : "剩余";
+        var lines = new List<string> { heading, $"Token 用量  {quotaLabel} {quotaText}", time };
+        lines.AddRange(meter.Breakdown.Select(p => p.Label + "  " + ClassicQuota.BreakdownText(p.Utilization, mode)));
         ToolTipService.SetToolTip(row, string.Join("\n", lines));
         return row;
     }

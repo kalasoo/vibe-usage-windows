@@ -189,7 +189,7 @@ internal sealed partial class PanelWindow
             var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
             foreach (var chip in row.OverviewChips)
             {
-                var tb = Chip(chip.Label, chip.Remaining, chip.Tone);
+                var tb = Chip(chip.Label, chip.Percent, row.Mode, chip.Tone);
                 var holder = new Grid { VerticalAlignment = VerticalAlignment.Top };
                 if (chip.IsColumn) holder.Width = 50;
                 holder.Children.Add(Theme.AtBaseline(tb, baseline, HorizontalAlignment.Right));
@@ -212,7 +212,7 @@ internal sealed partial class PanelWindow
         }
         else
         {
-            g.Children.Add(Theme.At(Gauges.OverviewBar(Gauge.Of(row.Outer), Gauge.Of(row.Inner), barWidth), 0, lower));
+            g.Children.Add(Theme.At(Gauges.OverviewBar(Gauge.Of(row.Outer, row.Mode), Gauge.Of(row.Inner, row.Mode), barWidth), 0, lower));
         }
 
         if (!skeleton && !nonSubscription && row.Comment is { } comment)
@@ -274,10 +274,10 @@ internal sealed partial class PanelWindow
     }
 
     /// <summary>「5h 12%」: label 11, number 13 medium, the percent sign dimmer unless the number is coloured (Mac ModernMeterChip).</summary>
-    private static TextBlock Chip(string label, double remaining, PaceTone tone) => Theme.Block(
+    private static TextBlock Chip(string label, double percent, QuotaDisplayMode mode, PaceTone tone) => Theme.Block(
         Theme.R(label, 11, Face.Mono, Wt.Regular, Theme.Secondary),
         Theme.Gap(4),
-        Theme.R(QuotaFormat.Percent(remaining), 13, Face.Mono, Wt.Medium, Toned(tone, Theme.Text), -0.26),
+        Theme.R(QuotaFormat.Percent(percent, mode), 13, Face.Mono, Wt.Medium, Toned(tone, Theme.Text), -0.26),
         Theme.R("%", 13, Face.Mono, Wt.Regular, tone == PaceTone.Neutral ? Theme.Tertiary : Toned(tone, Theme.Text)));
 
     /// <summary>「超额 17%」 with the number in the number face; other comments as they are (Mac ModernCommentText).</summary>
@@ -334,7 +334,7 @@ internal sealed partial class PanelWindow
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(-7, 0, 0, 0),
         };
-        ring.Children.Add(Gauges.Ring(Gauge.Of(d.Outer), Gauge.Of(d.Inner), d.Outer == null && d.Inner == null));
+        ring.Children.Add(Gauges.Ring(Gauge.Of(d.Outer, d.Mode), Gauge.Of(d.Inner, d.Mode), d.Outer == null && d.Inner == null));
         ring.Children.Add(RingCenter(d));
         g.Children.Add(ring);
 
@@ -362,16 +362,16 @@ internal sealed partial class PanelWindow
             spinner.VerticalAlignment = VerticalAlignment.Center;
             g.Children.Add(spinner);
         }
-        else if (d.RingCenter is { Remaining: double remaining } center)
+        else if (d.RingCenter is { } center && center.Percent(d.Mode) is double percent)
         {
             // 60 DIP (number 44, gap 2, caption 14) centred, 1 DIP low: the caption hangs under the number.
             double top = (Gauges.RingSize - 60) / 2 + 1;
             var number = Theme.Block(
-                Theme.R(QuotaFormat.Percent(remaining), 44, Face.Mono, Wt.Light, Toned(center.Tone, Theme.Text), -2.64),
+                Theme.R(QuotaFormat.Percent(percent, d.Mode), 44, Face.Mono, Wt.Light, Toned(center.Tone, Theme.Text), -2.64),
                 Theme.Gap(2),
                 Theme.R("%", 22, Face.Mono, Wt.Light, Theme.Secondary));
             g.Children.Add(Theme.AtBaseline(number, top + BigBaseline, HorizontalAlignment.Center));
-            var caption = Theme.Block(Theme.R(center.Label, 11, Face.Mono), Theme.Gap(4), Theme.R("剩余", 11, Face.Text, Wt.Regular, null, 1.1));
+            var caption = Theme.Block(Theme.R(center.Label, 11, Face.Mono), Theme.Gap(4), Theme.R(d.Mode.Title(), 11, Face.Text, Wt.Regular, null, 1.1));
             caption.Foreground = Theme.Secondary;
             g.Children.Add(Theme.AtBaseline(caption, top + 46 + Theme.BaselineIn(14, (11, Face.Mono), (11, Face.Text)), HorizontalAlignment.Center));
         }
@@ -423,16 +423,16 @@ internal sealed partial class PanelWindow
         var shown = quotaExpanded ? d.Rows : d.CompactRows;
         double widest = shown.Count == 0 ? 0 : shown.Max(m => Theme.ApproximateWidth(m.Label, 11));
         double labelWidth = Math.Max(28, Math.Ceiling(widest + 7));
-        foreach (var m in shown) column.Children.Add(AllowanceRow(m, d.Provider, labelWidth));
+        foreach (var m in shown) column.Children.Add(AllowanceRow(m, d.Provider, d.Mode, labelWidth));
         if (d.FoldedCount > 0) column.Children.Add(FoldButton(d));
         if (d.SourceNote is { } note) column.Children.Add(SourceNote(note, d.RecordTimeText(TimeZoneInfo.Local, System.Globalization.CultureInfo.GetCultureInfo("zh-CN"))));
     }
 
     /// <summary>
-    /// One allowance: label, remaining, the forecast, the reset. Hovering (or
+    /// One allowance: label, selected percentage, forecast and reset. Hovering (or
     /// the keyboard on it) lights the row and hangs its tooltip under it.
     /// </summary>
-    private FrameworkElement AllowanceRow(QuotaPanelMeter m, Provider provider, double labelWidth)
+    private FrameworkElement AllowanceRow(QuotaPanelMeter m, Provider provider, QuotaDisplayMode mode, double labelWidth)
     {
         const double width = Theme.RightColumnWidth;
         var g = new Grid { Height = 32, Width = width, Background = Theme.Transparent };
@@ -444,10 +444,11 @@ internal sealed partial class PanelWindow
         g.Children.Add(Theme.AtBaseline(label, baseline));
 
         string spoken;
-        if (m.Remaining is double remaining)
+        if (m.Percent(mode) is double percent)
         {
+            string text = QuotaFormat.Percent(percent, mode);
             var number = Theme.Block(
-                Theme.R(QuotaFormat.Percent(remaining), 13, Face.Mono, Wt.Medium, Theme.Text, -0.26),
+                Theme.R(text, 13, Face.Mono, Wt.Medium, Theme.Text, -0.26),
                 Theme.R("%", 13, Face.Mono, Wt.Regular, Theme.Tertiary));
             g.Children.Add(Theme.At(Theme.AtBaseline(number, baseline), labelWidth, 0));
 
@@ -472,7 +473,7 @@ internal sealed partial class PanelWindow
             prediction.TextTrimming = TextTrimming.CharacterEllipsis;
             prediction.MaxWidth = Math.Max(0, width - labelWidth - 52 - 8 - resetWidth);
             g.Children.Add(Theme.At(Theme.AtBaseline(prediction, baseline), labelWidth + 52, 0));
-            spoken = $"{m.Label} 剩余 {QuotaFormat.Percent(remaining)}%" + (forecast.Length > 0 ? "，" + forecast : "")
+            spoken = $"{m.Label} {mode.Title()} {text}%" + (forecast.Length > 0 ? "，" + forecast : "")
                 + (reset != null ? "，" + (reset.Contains(':') ? reset + " 重置" : reset + "重置") : "");
         }
         else
@@ -766,7 +767,7 @@ internal sealed partial class PanelWindow
             bool selected = quota.Detail?.Provider == s.Provider;
             var provider = s.Provider;
             var holder = new Grid { Width = Gauges.ButtonSize, Height = Gauges.ButtonSize, Background = Theme.Transparent };
-            holder.Children.Add(Gauges.RoundButtonFace(provider, s.ButtonRemaining, selected, s.ShowsWhiteDot, false));
+            holder.Children.Add(Gauges.RoundButtonFace(s, selected, false));
             var b = Bare(holder, "sub-" + provider, s.ButtonHelp, () =>
             {
                 if (drag?.Active == true) return;
@@ -774,7 +775,7 @@ internal sealed partial class PanelWindow
             }, on =>
             {
                 holder.Children.Clear();
-                holder.Children.Add(Gauges.RoundButtonFace(provider, s.ButtonRemaining, selected, s.ShowsWhiteDot, on));
+                holder.Children.Add(Gauges.RoundButtonFace(s, selected, on));
             }, s.ButtonHelp);
             if (selected) AutomationProperties.SetItemStatus(b, "已选中");
             b.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => DragPressed(provider, b, e)), true);
@@ -807,7 +808,7 @@ internal sealed partial class PanelWindow
         {
             if (Math.Abs(p.X - d.Start.X) < 4 && Math.Abs(p.Y - d.Start.Y) < 4) return;
             d.Active = true;
-            var ghost = Gauges.RoundButtonFace(s.Provider, s.ButtonRemaining, false, s.ShowsWhiteDot, false);
+            var ghost = Gauges.RoundButtonFace(s, false, false);
             ghost.Opacity = 0.8;
             d.Ghost = ghost;
             HideTooltip();

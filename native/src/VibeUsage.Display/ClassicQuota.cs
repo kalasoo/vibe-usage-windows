@@ -2,6 +2,19 @@ namespace VibeUsage.Display;
 
 public static class ClassicQuota
 {
+    public static string PercentText(double used, QuotaDisplayMode mode)
+    {
+        double value = mode.Percent(used);
+        if (value <= 0) return "0%";
+        if (value < 0.05) return mode == QuotaDisplayMode.Remaining ? "<0.1%" : "0%";
+        if (value < 1) return value.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + "%";
+        if (mode == QuotaDisplayMode.Used && value is >= 99.5 and < 100) return ">99%";
+        return $"{QuotaFormat.Round(value)}%";
+    }
+
+    public static string BreakdownText(double used, QuotaDisplayMode mode) =>
+        (mode == QuotaDisplayMode.Remaining ? "已使用 " : "") + PercentText(used, QuotaDisplayMode.Used);
+
     public static IEnumerable<QuotaMeter> Meters(QuotaSnapshot s)
     {
         if (s.Meters.Count > 0)

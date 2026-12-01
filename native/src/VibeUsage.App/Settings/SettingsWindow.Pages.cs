@@ -52,6 +52,10 @@ internal sealed partial class SettingsWindow
         appearance.Children.Add(Row(true, Label("界面样式"), new UIElement[] {
             Segmented("界面样式", styles, model.App.Style.Style, next => model.App.ChangeStyle(s => s.Select(next)))
         }));
+        var modes = new[] { (QuotaDisplayMode.Used, "已用"), (QuotaDisplayMode.Remaining, "剩余") };
+        appearance.Children.Add(Row(false, Label("订阅额度显示"), new UIElement[] {
+            Segmented("订阅额度显示", modes, s?.QuotaDisplayMode ?? QuotaDisplayMode.Used, model.SetQuotaDisplayMode, s != null)
+        }));
         page.Children.Add(Spaced(Card(appearance), 8));
     }
 
