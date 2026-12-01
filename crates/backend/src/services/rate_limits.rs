@@ -2,6 +2,7 @@
 //! place; Kimi/ZCode/Grok use the versioned vendored-CLI contract.
 
 use crate::services::{claude_usage, codex_usage, quota_cli, test_diagnostics};
+use crate::state::{AppSettings, RateLimitCache};
 use crate::Backend;
 use serde::Serialize;
 use std::time::Duration;
@@ -31,9 +32,7 @@ pub fn statusline_hook(app: &Backend) -> StatuslineHook {
     StatuslineHook::new(crate::services::sync_engine::node_for_statusline(app))
 }
 
-fn selected_providers(app: &Backend) -> Vec<RateLimitProvider> {
-    let ctx = app.ctx();
-    let settings = ctx.settings.lock().unwrap();
+fn selected_providers(settings: &AppSettings) -> Vec<RateLimitProvider> {
     if settings.quota_selection_initialized {
         return settings.selected_quota_product_ids.clone();
     }
@@ -50,9 +49,7 @@ fn selected_providers(app: &Backend) -> Vec<RateLimitProvider> {
     .collect()
 }
 
-fn needs_refresh(app: &Backend, provider: RateLimitProvider, force: bool) -> bool {
-    let ctx = app.ctx();
-    let cache = ctx.rate_limits.lock().unwrap();
+fn needs_refresh(cache: &RateLimitCache, provider: RateLimitProvider, force: bool) -> bool {
     // A read the egress check paused is tried again at the next refresh (the
     // check keeps its own one-minute answer, so nothing extra goes out while
     // the route stays direct).
@@ -62,6 +59,15 @@ fn needs_refresh(app: &Backend, provider: RateLimitProvider, force: bool) -> boo
             .get(&provider)
             .map(|(snapshot, at)| at.elapsed() > max_age(provider) || recheck_egress(snapshot))
             .unwrap_or(true)
+}
+
+// A switch turned off removes the product from this round even if it is
+// turned back on before the reader reaches it.
+pub(super) fn pending(app: &Backend, provider: RateLimitProvider) -> bool {
+    let ctx = app.ctx();
+    let settings = ctx.settings.lock().unwrap();
+    selected_providers(&settings).contains(&provider)
+        && ctx.rate_limits.lock().unwrap().refreshing_providers.contains(&provider)
 }
 
 // A read the egress check paused is read again at the next refresh, whatever
@@ -126,54 +132,49 @@ async fn read_selected(
 ) -> Vec<ProviderRateLimit> {
     let ctx = app.ctx();
     // Lock order is settings -> cache, also used by credential mutation commands.
-    let (region, generation) = {
+    let (region, generation, due) = {
         let settings = ctx.settings.lock().unwrap();
-        let cache = ctx.rate_limits.lock().unwrap();
-        (settings.z_code_quota_region, cache.generation())
-    };
-    let mut selected = selected_providers(app);
-    if let Some(provider) = scope {
-        selected.retain(|p| *p == provider);
-        if selected.is_empty() {
+        let mut selected = selected_providers(&settings);
+        selected.retain(|p| scope.is_none_or(|one| one == *p));
+        if scope.is_some() && selected.is_empty() {
+            drop(settings);
             return cached_rate_limits(app).snapshots;
         }
-    }
-    test_diagnostics::record_refresh_started(app.options(), selected.clone());
-    let due: Vec<_> = selected
-        .into_iter()
-        .filter(|p| needs_refresh(app, *p, force))
-        .collect();
-    {
+        test_diagnostics::record_refresh_started(app.options(), selected.clone());
         let mut cache = ctx.rate_limits.lock().unwrap();
+        let due: Vec<_> = selected.into_iter()
+            .filter(|p| needs_refresh(&cache, *p, force))
+            .collect();
         cache.refreshing = true;
         cache.refresh_scope = scope;
         cache.refreshing_providers = due.clone();
-    }
+        (settings.z_code_quota_region, cache.generation(), due)
+    };
     let _ = app.emit("rate-limits-updated", cached_rate_limits(app));
+    use RateLimitProvider::{ClaudeCode, Codex};
     let mut fresh_codex = false;
-    if !due.is_empty() {
-        app.0
-            .network
-            .quotas(app, &due, region, &mut |snapshots| {
-                let mut cache = ctx.rate_limits.lock().unwrap();
-                // The final group is published by the completion event. A busy
-                // event with no providers is reserved for the startup proxy wait.
-                let partial = snapshots.len() < cache.refreshing_providers.len();
-                fresh_codex |= snapshots.iter().any(|s| s.provider == RateLimitProvider::Codex);
-                for snapshot in snapshots {
-                    if partial {
-                        cache
-                            .refreshing_providers
-                            .retain(|p| *p != snapshot.provider);
-                    }
-                    cache.store(snapshot, generation);
-                }
-                drop(cache);
-                if partial {
-                    let _ = app.emit("rate-limits-updated", display_rate_limits(app, fresh_codex));
-                }
-            })
-            .await;
+    let cli: Vec<_> = due.iter().copied().filter(|p| quota_cli::uses_cli(*p)).collect();
+    for group in [&[Codex][..], &[ClaudeCode], cli.as_slice()] {
+        let requested: Vec<_> = group.iter().copied().filter(|p| pending(app, *p)).collect();
+        if requested.is_empty() {
+            continue;
+        }
+        ctx.rate_limits.lock().unwrap().active_group.clone_from(&requested);
+        let snapshots = app.0.network.quotas(app, &requested, region).await;
+        let mut cache = ctx.rate_limits.lock().unwrap();
+        for row in snapshots {
+            if cache.refreshing_providers.contains(&row.provider) {
+                fresh_codex |= row.provider == Codex;
+                cache.store(row, generation);
+            }
+        }
+        // The completion event publishes the last group.
+        cache.refreshing_providers.retain(|p| !requested.contains(p));
+        let partial = !cache.refreshing_providers.is_empty();
+        drop(cache);
+        if partial {
+            let _ = app.emit("rate-limits-updated", display_rate_limits(app, fresh_codex));
+        }
     }
 
     let result = display_rate_limits(app, fresh_codex).snapshots;
@@ -189,6 +190,7 @@ async fn read_selected(
         cache.refreshing = false;
         cache.refresh_scope = None;
         cache.refreshing_providers.clear();
+        cache.active_group.clear();
         if force && scope.is_none() {
             cache.completed_forced_reads += 1;
         }
@@ -208,20 +210,21 @@ async fn read_selected(
     result
 }
 
-pub(crate) async fn read_due(
+pub(crate) async fn read_group(
     app: &Backend,
     due: &[RateLimitProvider],
     region: vibe_core::quota_product::ZCodeQuotaRegion,
-    publish: &mut (dyn FnMut(Vec<ProviderRateLimit>) + Send),
-) {
+) -> Vec<ProviderRateLimit> {
     // Read egress settings immediately before each provider's request.
     let egress = || app.ctx().settings.lock().unwrap().egress();
-    if due.contains(&RateLimitProvider::Codex) {
-        publish(vec![codex_usage::read(&app.ctx().http, egress(), &app.0.codex_cache).await]);
+    if due == [RateLimitProvider::Codex] {
+        let pending = || pending(app, RateLimitProvider::Codex);
+        return vec![codex_usage::read(&app.ctx().http, egress(), &app.0.codex_cache, pending).await];
     }
 
-    if due.contains(&RateLimitProvider::ClaudeCode) {
-        let snapshot = match claude_usage::fetch(egress()).await {
+    if due == [RateLimitProvider::ClaudeCode] {
+        let pending = || pending(app, RateLimitProvider::ClaudeCode);
+        let snapshot = match claude_usage::fetch(egress(), pending).await {
             Ok(snapshot) => snapshot,
             Err(failure) => {
                 log::debug!("Claude live quota unavailable: {failure:?}");
@@ -232,38 +235,22 @@ pub(crate) async fn read_due(
                 claude_usage::after_live_failure(failure, cached)
             }
         };
-        publish(vec![snapshot]);
+        return vec![snapshot];
     }
 
-    let cli_providers = due
-        .iter()
-        .copied()
-        .filter(|provider| quota_cli::uses_cli(*provider))
-        .collect::<Vec<_>>();
-    if !cli_providers.is_empty() {
-        match quota_cli::fetch(app, &cli_providers, region).await {
-            Ok(snapshots) => publish(snapshots),
-            Err(error) => {
-                log::debug!("CLI quota unavailable: {error}");
-                test_diagnostics::record_failure(
-                    app.options(),
-                    cli_providers.clone(),
-                    error.diagnostic_code(),
-                );
-                publish(
-                    cli_providers
-                        .into_iter()
-                        .map(|p| error.snapshot(p))
-                        .collect(),
-                );
-            }
+    match quota_cli::fetch(app, due, region).await {
+        Ok(snapshots) => snapshots,
+        Err(error) => {
+            log::debug!("CLI quota unavailable: {error}");
+            test_diagnostics::record_failure(app.options(), due.to_vec(), error.diagnostic_code());
+            due.iter().map(|p| error.snapshot(*p)).collect()
         }
     }
 }
 
 #[derive(Serialize)]
 pub struct CachedRateLimits {
-    snapshots: Vec<ProviderRateLimit>,
+    pub(crate) snapshots: Vec<ProviderRateLimit>,
     refreshing: bool,
     providers: Vec<RateLimitProvider>,
     // null = all selected subscriptions; otherwise the requested provider.
@@ -277,7 +264,7 @@ pub fn cached_rate_limits(app: &Backend) -> CachedRateLimits {
 
 fn display_rate_limits(app: &Backend, fresh_codex: bool) -> CachedRateLimits {
     let ctx = app.ctx();
-    let selected = selected_providers(app);
+    let selected = selected_providers(&ctx.settings.lock().unwrap());
     let cache = ctx.rate_limits.lock().unwrap();
     let snapshots = selected
         .into_iter()
@@ -300,22 +287,31 @@ fn display_rate_limits(app: &Backend, fresh_codex: bool) -> CachedRateLimits {
     CachedRateLimits {
         snapshots,
         refreshing: cache.refreshing || !ctx.launch_network_ready(),
-        providers: cache.refreshing_providers.clone(),
+        // Busy with no providers means the startup proxy wait to the host.
+        // If the user closed the last outstanding card, only its dispatched
+        // group is finishing; the other enabled cards must not start spinning.
+        providers: if cache.refreshing_providers.is_empty() {
+            cache.active_group.clone()
+        } else {
+            cache.refreshing_providers.clone()
+        },
         scope: cache.refresh_scope,
     }
 }
 
-/// A settings command's answer (product selection, ZCode region or key):
-/// a fresh forced read, or — while a login launch still waits for the user's
-/// proxy — the cards as they are right away, so the settings window is not
-/// held for up to two minutes. Queue a read behind the gate so the new
-/// selection or credential is picked up even if the panel is hidden.
-pub async fn after_settings_change(app: &Backend) -> Vec<ProviderRateLimit> {
+/// A newly enabled card or changed credential is read even if the panel is
+/// hidden. While startup waits for a proxy, return the current cards at once.
+pub async fn after_settings_change(
+    app: &Backend,
+    scope: Option<RateLimitProvider>,
+) -> Vec<ProviderRateLimit> {
     if !app.ctx().launch_network_ready() {
-        app.refresh_quotas_after_change(None);
+        app.refresh_quotas_after_change(scope);
         return cached_rate_limits(app).snapshots;
     }
-    read_after_change(app, true, None).await
+    // Turning a card off dropped its snapshot. A concurrent read after it
+    // was enabled can satisfy it; a credential/region change stays forced.
+    read_after_change(app, scope.is_none(), scope).await
 }
 
 #[cfg(test)]

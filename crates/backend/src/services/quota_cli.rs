@@ -1,7 +1,7 @@
 //! Typed, JSON-only bridge to the vendored CLI subscription quota contract.
 
 use crate::services::cursor_login::{self, AfterRejection, Handover};
-use crate::services::{sync_engine, test_diagnostics, zcode_credentials};
+use crate::services::{rate_limits, sync_engine, test_diagnostics, zcode_credentials};
 use chrono::DateTime;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -217,14 +217,15 @@ async fn after_cursor_rejection(
     handover: Handover,
     rejected: ProviderRateLimit,
 ) -> ProviderRateLimit {
-    match cursor_login::after_rejection(app, &handover).await {
+    let pending = || rate_limits::pending(app, RateLimitProvider::Cursor);
+    match cursor_login::after_rejection(app, &handover, pending).await {
         AfterRejection::Renewed(next) => {
             match run(app, &[RateLimitProvider::Cursor], None, region, CursorInput::Given(&next)).await {
                 Ok((mut again, _)) => {
-                    let snapshot = again.remove(0);
+                    let Some(snapshot) = again.pop() else { return rejected; };
                     if snapshot.sign_in == Some(RateLimitSignIn::Expired) {
                         // Rejected right after renewal: ended.
-                        cursor_login::after_rejection(app, &next).await;
+                        cursor_login::after_rejection(app, &next, pending).await;
                     } else if cursor_accepted(&snapshot) {
                         cursor_login::read_ok(app, &next);
                     }
@@ -275,35 +276,38 @@ async fn run(
 ) -> Result<(Vec<ProviderRateLimit>, Option<Handover>), FetchError> {
     // Renewed first when due, before the command reads the proxy: a renewal
     // may take a minute.
+    let cursor_pending = || rate_limits::pending(app, RateLimitProvider::Cursor);
     let cursor = match cursor {
         CursorInput::None => None,
-        CursorInput::Pick => cursor_login::for_cli(app).await,
+        CursorInput::Pick => cursor_login::for_cli(app, cursor_pending).await,
         CursorInput::Given(handover) => Some(handover.clone()),
     };
-    let mut args = vec!["quota".to_string(), "fetch".to_string()];
-    for provider in providers {
-        args.push("--product".into());
-        args.push(
-            cli_id(*provider)
-                .expect("filtered CLI provider")
-                .to_string(),
-        );
+    let mut command = sync_engine::quota_command(app).map_err(|_| FetchError::RuntimeUnavailable)?;
+    // The renewal and PAC lookup can both take time. Check the sign-in and
+    // selection after them, before handing any products or secrets to the CLI.
+    let cursor = if providers.contains(&RateLimitProvider::Cursor) && cursor_pending() {
+        cursor_login::recheck(cursor)
+    } else {
+        None
+    };
+    let providers: Vec<_> = providers.iter().copied()
+        .filter(|p| rate_limits::pending(app, *p))
+        .collect();
+    if providers.is_empty() {
+        return Ok((Vec::new(), None));
     }
-    args.push("--json".into());
-
-    let mut command =
-        sync_engine::quota_command(app, &args).map_err(|_| FetchError::RuntimeUnavailable)?;
+    for provider in &providers {
+        command.arg("--product").arg(cli_id(*provider).expect("filtered CLI provider"));
+    }
+    command.arg("--json");
     command
         .env_remove("BIGMODEL_API_KEY")
         .env_remove("Z_AI_API_KEY")
         .stdin(Stdio::null());
-    if let Some(key) = zcode_key {
+    if let Some(key) = zcode_key.filter(|_| providers.contains(&RateLimitProvider::ZCode)) {
         command.env(region.environment_key(), key);
     }
-    // Checked again right before the start: reading the proxy, PAC included,
-    // can take seconds, and a sign-out meanwhile must hold. Only a product
-    // list with Cursor carries it.
-    let cursor = if providers.contains(&RateLimitProvider::Cursor) { cursor_login::recheck(cursor) } else { None };
+    let cursor = cursor.filter(|_| providers.contains(&RateLimitProvider::Cursor));
     if cursor.is_some() {
         command.arg("--cursor-login-stdin");
     }
@@ -318,7 +322,7 @@ async fn run(
     if !output.status.success() {
         return Err(FetchError::ProcessFailure);
     }
-    Ok((decode(&output.stdout, providers)?, cursor))
+    Ok((decode(&output.stdout, &providers)?, cursor))
 }
 
 fn isolate_credential_failure(

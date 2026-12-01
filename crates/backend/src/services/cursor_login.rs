@@ -440,10 +440,11 @@ impl Handover {
 /// The sign-in to hand over, renewed first when it is within a week of its
 /// end (one renewal at a time; after a temporary failure not again for 6
 /// hours, and the current one is used while it lasts).
-pub async fn for_cli(app: &Backend) -> Option<Handover> {
+pub async fn for_cli(app: &Backend, pending: impl Fn() -> bool) -> Option<Handover> {
     let ctx = app.ctx();
     let login = &ctx.cursor_login;
     let _renewal = login.renewal.lock().await;
+    if !pending() { return None; }
     let generation = login.generation();
     let map = match load_stored(&SystemVault) {
         Stored::SignedIn(map) => map,
@@ -452,7 +453,8 @@ pub async fn for_cli(app: &Backend) -> Option<Handover> {
     if !due(&map, now_secs()) || login.held() {
         return Some(Handover::live(map));
     }
-    match refresh(app, &map, generation).await {
+    match refresh(app, &map, generation, pending).await {
+        Refresh::Cancelled => None,
         Refresh::Renewed(next) => match login.write(&SystemVault, Some(generation), Some(&next)) {
             // Not saved: this run still uses it; the old one keeps working.
             Write::Done | Write::Failed => {
@@ -511,13 +513,18 @@ pub enum AfterRejection {
 
 /// Cursor rejected `passed` (or it lapsed): renew once and read again; a
 /// renewal Cursor refuses, or a renewed sign-in rejected again, ends it.
-pub async fn after_rejection(app: &Backend, passed: &Handover) -> AfterRejection {
+pub async fn after_rejection(
+    app: &Backend,
+    passed: &Handover,
+    pending: impl Fn() -> bool,
+) -> AfterRejection {
     let Some(rejected) = passed.credential.as_ref() else {
         return AfterRejection::Ended;
     };
     let ctx = app.ctx();
     let login = &ctx.cursor_login;
     let _renewal = login.renewal.lock().await;
+    if !pending() { return AfterRejection::Gone; }
     let generation = login.generation();
     let map = match load_stored(&SystemVault) {
         Stored::SignedIn(map) => map,
@@ -534,7 +541,8 @@ pub async fn after_rejection(app: &Backend, passed: &Handover) -> AfterRejection
     if login.held() {
         return AfterRejection::Retry;
     }
-    match refresh(app, &map, generation).await {
+    match refresh(app, &map, generation, pending).await {
+        Refresh::Cancelled => AfterRejection::Gone,
         Refresh::Renewed(next) => match login.write(&SystemVault, Some(generation), Some(&next)) {
             Write::Done | Write::Failed => {
                 login.mark_fresh(&next);
@@ -575,6 +583,7 @@ fn end(app: &Backend, generation: u64, map: &Map<String, Value>) {
 
 #[derive(Debug, PartialEq)]
 enum Refresh {
+    Cancelled,
     Renewed(Map<String, Value>),
     Ended,
     Retry,
@@ -583,7 +592,12 @@ enum Refresh {
 /// Renews `credential`, kept as of `generation`. Nothing starts when the user
 /// signed in or out while the command was prepared (reading the proxy, PAC
 /// included, can take seconds); the caller then answers from what is kept.
-async fn refresh(app: &Backend, credential: &Map<String, Value>, generation: u64) -> Refresh {
+async fn refresh(
+    app: &Backend,
+    credential: &Map<String, Value>,
+    generation: u64,
+    pending: impl Fn() -> bool,
+) -> Refresh {
     let Ok(input) = serde_json::to_vec(credential) else { return Refresh::Retry };
     let Ok(mut command) = sync_engine::cursor_login_command(
         app,
@@ -594,6 +608,7 @@ async fn refresh(app: &Backend, credential: &Map<String, Value>, generation: u64
     if app.ctx().cursor_login.generation() != generation {
         return Refresh::Retry;
     }
+    if !pending() { return Refresh::Cancelled; }
     // Never kept: the renewed sign-in comes back on stdout.
     command.stderr(Stdio::null());
     match tokio::time::timeout(REFRESH_TIMEOUT, crate::process_lifecycle::output_with_input(&mut command, &input)).await {

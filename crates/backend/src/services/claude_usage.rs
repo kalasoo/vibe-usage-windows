@@ -229,6 +229,7 @@ fn discover_candidates(environment: &DiscoveryEnvironment) -> Vec<ClaudeLaunch> 
 /// and the next refresh looks again (`egress_check::ClaudeRoute::SocksUnusable`).
 pub async fn fetch(
     egress: crate::egress_check::Settings,
+    pending: impl Fn() -> bool,
 ) -> Result<ProviderRateLimit, RateLimitLiveFailure> {
     let at = (now_epoch() * 1000.0) as u64;
     let environment = DiscoveryEnvironment::live();
@@ -298,6 +299,9 @@ pub async fn fetch(
     }
     let mut last_error = RateLimitLiveFailure::ClaudeNoResponse;
     for candidate in candidates.into_iter().take(MAX_CANDIDATES) {
+        if !pending() {
+            return Ok(ProviderRateLimit::empty(RateLimitProvider::ClaudeCode, RateLimitStatus::NoData));
+        }
         let mut attempt = ProbeAttempt {
             origin: candidate.origin,
             via: candidate.via,

@@ -182,14 +182,25 @@ pub async fn set_quota_product_selected(
     {
         let ctx = app.ctx();
         let mut settings = ctx.settings.lock().unwrap();
+        if settings.quota_selection_initialized
+            && settings.selected_quota_product_ids.contains(&provider) == selected
+        {
+            drop(settings);
+            return Ok(rate_limits::cached_rate_limits(&app).snapshots);
+        }
         let next = quota_product::update_selection(
             &settings.selected_quota_product_ids,
             provider,
             selected,
         );
         settings.set_quota_selection(next);
-        if provider == RateLimitProvider::ClaudeCode && !selected {
-            ctx.rate_limits.lock().unwrap().invalidate_claude();
+        if !selected {
+            let mut cache = ctx.rate_limits.lock().unwrap();
+            cache.refreshing_providers.retain(|p| *p != provider);
+            cache.snapshots.remove(&provider);
+            if provider == RateLimitProvider::ClaudeCode {
+                cache.invalidate_claude();
+            }
         }
         drop(settings);
         ctx.save_settings();
@@ -200,7 +211,12 @@ pub async fn set_quota_product_selected(
         );
         publish_settings(&app);
     }
-    Ok(rate_limits::after_settings_change(&app).await)
+    if !selected {
+        let cached = rate_limits::cached_rate_limits(&app);
+        let _ = app.emit("rate-limits-updated", &cached);
+        return Ok(cached.snapshots);
+    }
+    Ok(rate_limits::after_settings_change(&app, Some(provider)).await)
 }
 
 pub fn get_zcode_credential_status() -> Result<zcode_credentials::ZCodeCredentialStatus, String> {
@@ -243,7 +259,7 @@ pub async fn set_zcode_quota_region(
         }
         publish_settings(&app);
     }
-    Ok(rate_limits::after_settings_change(&app).await)
+    Ok(rate_limits::after_settings_change(&app, None).await)
 }
 
 pub async fn set_zcode_api_key(
@@ -285,7 +301,7 @@ pub async fn set_zcode_api_key(
         }
         publish_settings(&app);
     }
-    Ok(rate_limits::after_settings_change(&app).await)
+    Ok(rate_limits::after_settings_change(&app, None).await)
 }
 
 // -- Cursor sign-in (`services::cursor_login`) ------------------------------------

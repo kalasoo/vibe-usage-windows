@@ -59,7 +59,7 @@
 | Cursor 单独登录（设置里 Cursor 一行：未登录 + 登录 / 等待（含邮箱确认提示）/ 邮箱 + 退出 / 已失效 + 重新登录（旁边次要的退出），不带说明文字；Vibe Usage 自己的钥匙串条目；每次启动 CLI 用 `--cursor-login-stdin` 递凭据；到期前 7 天 `login cursor --refresh`；卡片 `signIn` 两个空态点开设置。2026-11-25 维护者批准，macOS 由同期 PR 实现） | `services/cursor_login.rs`（登录、续期、被拒后续期一次、失效、退出、检查 CLI 支不支持）+ `services/credential_store.rs`（Credential Manager 读写，和 ZCode 共用；条目 `ai.vibecafe.vibe-usage.windows/cursor/login`，超过单条 2560 字节时分条）+ `lib/cursorLogin.ts`（文案与 macOS 逐字一致）+ `RateLimitCard.tsx`（`signIn` 空态，整张卡片打开设置的 Cursor 一行）。见 `docs/SUBSCRIPTION_QUOTAS.md`「Cursor 探测约束」 |
 | `RuntimeDetector` | `crates/core/runtime.rs`（Windows 路径 + 捆绑 node 兜底） |
 | `CodexRateLimitReader` | 原生版的实时读取和日志回退共用同一个 Codex Home。回退从每个会话的文件尾以 256 KiB 分块查找最后一条额度记录，再按事件时间跨文件取最新值。缺少有效事件时间时取文件修改时间，与 Mac 一致。见 `crates/backend/src/services/codex_usage.rs`、`crates/core/src/rate_limit/codex.rs`。 |
-| `CodexUsageAPI` / `RateLimitCoordinator`（Codex 实时额度） | 原生版从第一个 TOML 表头前读取 `chatgpt_base_url`，支持行尾注释。Windows 也支持单引号；配置地址无效时停止本次实时读取，仍读会话日志。与 Mac 一样，按账号 ID 和完整额度接口地址的 SHA-256 摘要复用快照，冷启动可先显示缓存。每个窗口保留到重置，整份快照最多保留 7 天。实时读取暂时失败时，显示较新的有效日志或匹配快照，并注明来源和失败原因；都没有数字时显示「重试」，点击只刷新 Codex 一轮。 |
+| `CodexUsageAPI` / `RateLimitCoordinator`（Codex 实时额度） | 原生版从第一个 TOML 表头前读取 `chatgpt_base_url`，支持行尾注释。Windows 也支持单引号；配置地址无效时停止本次实时读取，仍读会话日志。与 Mac 一样，按账号 ID 和完整额度接口地址的 SHA-256 摘要复用快照，冷启动可先显示缓存。关闭卡片会丢弃本轮尚未返回的额度，保留上次保存的快照。没有账号 ID 时，实时数字只在本轮逐组发布及结束时显示。每个窗口保留到重置，整份快照最多保留 7 天。实时读取暂时失败时，显示较新的有效日志或匹配快照，并注明来源和失败原因；都没有数字时显示「重试」，点击只刷新 Codex 一轮。 |
 | Claude 模型周额度（macOS #118 的 `modelScopedMeters`） | Windows 的 Rust 层从 Claude Code 实时回复和缓存解析 Fable 等模型周额度。Windows 现有卡片与 macOS 经典卡片一致，只显示账号提供的通用窗口（`5h`、`7d`），只有 `7d` 时就显示一行。macOS 仅在新版面板显示 Fable，Windows 原生版照 Mac 新版显示（`native/src/VibeUsage.App/Panel/QuotaCard.cs`，#95）。 |
 | `ClaudeUsageProbe`（Claude Code stdio `get_usage` 探测）+ `ClaudeUsageCache` | `src-tauri/src/services/claude_usage.rs`（探测参数与请求体与 macOS 逐项一致，见 `docs/SUBSCRIPTION_QUOTAS.md`「Claude 探测约束」）+ `crates/core/claude_code.rs`（候选程序：与 `discoverBinaries` 一样查 PATH，npm 的 `claude.cmd` 解析到它调用的 `claude.exe` / `cli.js`，不经 cmd.exe；macOS 最后还会试 Claude Desktop 自带的 Claude Code，Windows 尚无此项）+ `crates/core/rate_limit/claude_desktop.rs`（Desktop 记录；macOS 也读桌面端的 `plan-usage-history.json`，Windows 另要处理多处安装位置：`%APPDATA%\Claude`、MSIX 包的 `Packages\Claude_<后缀>\LocalCache\Roaming\Claude` 和 2026-11 起的 `%LOCALAPPDATA%\Claude-Data\claude_<后缀>`，同一包后缀的新旧目录算一份安装，见 `docs/SUBSCRIPTION_QUOTAS.md`） |
 | 旧 `StatuslineHook` | `crates/core/statusline_hook.rs` 仅用于安全退休本应用可证明归属的旧 hook |
@@ -117,7 +117,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 
 `crates/backend` 供原生宿主调用。启动时传入漫游配置目录、本地数据目录、资源目录、版本、自启标志和回调。设置及最近十次同步记录使用漫游配置目录，同步日志使用本地数据目录下的 `logs`。CLI 继续使用与本机 CLI 共用的账号和状态目录。
 
-两种原生面板都在启动、打开面板、切换周期和同步成功后读取当前周期的用量。打开面板可复用最近 60 秒的结果，已选额度按各产品的缓存间隔读取。面板持续打开不会触发每分钟轮询。新版单独读取活跃时长，经典从用量回复中的会话计算时长。
+两种原生面板都在启动、打开面板、切换周期、设备链接成功和同步成功后读取当前周期的用量。打开面板可复用最近 60 秒的结果，已选额度按各产品的缓存间隔读取。面板持续打开不会触发每分钟轮询。新版单独读取活跃时长，经典从用量回复中的会话计算时长。
 
 后台同步间隔为 30 分钟。开机自启时，启动用量、已选额度、手动和定时同步共用代理等待。自动检查更新开启时，启动和每 24 小时独立检查更新，外测构建禁用。在原生设置的「订阅配额」页显示时才发 `settings_shown` 检查 Cursor CLI 登录支持。
 
@@ -125,7 +125,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 
 ## 原生外壳（开发中，#92）
 
-`native/src/VibeUsage.App` 的新版面板和设置窗口以 Mac 为基准，经典面板以冻结的 Windows Tauri 面板为基准。两种样式共用原生托盘窗口。已有样式选择时沿用该选择。首次选择样式时，正式版检测到旧版设置或 WebView 数据后默认经典，其余情况和外测构建默认新版。「先不用」关闭升级提醒；点「切换新版」后可从提醒直达通用设置。样式和提醒一起保存在漫游配置目录的 `interface-style.txt`。
+`native/src/VibeUsage.App` 的新版面板和设置窗口以 Mac 为基准，经典面板以冻结的 Windows Tauri 面板为基准。两种样式共用原生托盘窗口。已有样式选择时沿用该选择。首次选择样式时，正式版检测到旧版设置或 WebView 数据后默认经典，其余情况和外测构建默认新版。「先不用」关闭升级提醒；点「切换新版」后可从提醒直达通用设置。样式和提醒一起保存在漫游配置目录的 `interface-style.txt`。 2026-12-01 起和 Mac 一样暂停经典面板的升级提醒（`StylePreference.InviteBannerEnabled` 返回 false，只隐藏横幅，保存的待提醒状态保留）。
 
 和 Mac `AppState` 一样，切到新版回到「今天」，切到经典回到「24H」。终端、工具和模型的手动选择在两种样式间共用，切换后按当前样式计算用量。项目选择在经典面板保留，回到经典时继续生效。
 
@@ -147,7 +147,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 
 **登录、更新与托盘（#97 界面部分）**
 
-- 未链接时按 Mac `ModernSignInBody`（136j、136k、136k-asking、136l）保留「近期消耗」卡片高度和订阅配额，底栏只留退出。面板与设置共用同一次设备链接。收起面板保留步骤，取消后旧验证码、旧错误和已排队的旧事件都失效。浏览器由 Rust 打开。
+- 未链接时按 Mac `ModernSignInBody`（136j、136k、136k-asking、136l）保留「近期消耗」卡片高度和订阅配额，底栏只留退出。面板与设置共用同一次设备链接。首次链接或重新链接成功后，和 Mac `DeviceLinkFlow` 一样，按当前周期和生效的筛选立即补读一次服务器用量，与 CLI 同步并行。收起面板保留步骤，取消后旧验证码、旧错误和已排队的旧事件都失效。浏览器由 Rust 打开。
 - 顶栏使用 Mac 136b 的「发现更新」胶囊。Windows 直接调用已有的 NSIS 更新入口。面板和设置共用下载中、失败原因和重试状态。后端只在「自动检查更新」开启时执行启动和每 24 小时的检查。显示面板只消费本地快照和事件，设置里的手动检查仍须点击。ABI v1 没有已下载字节数和总量，下载时显示转圈和「正在下载更新…」。
 - Mac 在菜单栏图标旁显示数字。Windows 在 Explorer 悬停提示里按「悬停托盘时显示费用 / Token」两项开关显示。首次开面板前用启动已有的 `days=1` 结果按本地「今天」汇总，自启等代理期间只显示应用名。之后跟随面板周期和后端同步成功后的用量事件，始终按全部终端、工具和模型求和。右键四项见下方平台差异第 4 条，「立即同步」与底栏共用用量同步命令。
 
@@ -160,7 +160,7 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 3. Windows 10 和 Windows 11 的托盘面板都由 XAML 绘制 8 DIP 圆角，卡片外沿保留与 Mac 面板一致的细边（`#383A3D`）。
 4. 右键托盘图标是系统原生菜单：打开面板、立即同步、设置、退出。菜单贴着任务栏内侧，关掉后前台还给原来的窗口；用键盘（Win+B 后按菜单键或 Shift+F10）打开菜单再选「打开面板」时，面板拿到键盘，Esc 可收起。
 5. 设置窗口是普通 Windows 窗口（在任务栏和 Alt+Tab 里），关掉只是隐藏。
-6. 配额概览的「刷新额度」读全部已启用的订阅，详情的刷新和「重试」只读当前一家。与 Mac 一样，已完成的卡片立即显示结果，仍在读取的卡片保留原有数字并转圈。Windows 一次只受理一轮，依次读 Codex、Claude、CLI。Codex 较慢时，Claude 的实时读取仍需等待。CLI 产品随同一次 CLI 回复一起显示。整轮结束后才能再次刷新或重试。开机等代理期间，已启用的每一家都显示「正在读取」。
+6. 配额概览的「刷新额度」读全部已启用的订阅，详情的刷新和「重试」只读当前一家。与 Mac 一样，关闭卡片会撤销该产品尚未发出的读取，其他产品不会因此重读；开启只读新开的一家。已完成的卡片立即显示结果，仍在读取的卡片保留原有数字并转圈。Windows 一次只受理一轮，依次读 Codex、Claude、CLI。刷新中开启的产品在本轮结束后单独补读，排队时又被关闭就跳过。Codex 较慢时，Claude 的实时读取仍需等待。CLI 产品随同一次 CLI 回复一起显示。整轮结束后才能再次刷新或重试。开机等代理期间，已启用的每一家都显示「正在读取」。
 7. 双环内圈和圆钮外圈是渐变弧，XAML 没有锥形渐变，用约 2° 一段、按底下的表面预先混合好的不透明小段拼成，看不出接缝；圆钮选中时弧端的光晕用径向渐变代替模糊。
 8. 额度行可以用键盘聚焦（讲述人读作文本，例如「7d 剩余 79%，够用到重置，4天后重置」），聚焦时也挂出提示；Mac 只有悬停。圆钮和齿轮的提示是 Windows 自己的提示框。
 9. Claude 读的是桌面端记录时，来源说明下多一行「记录时间」（Windows 原有规则）；组织策略关掉 Claude Code 非必要流量时，Windows 照常显示桌面端记录、不写策略原因，因为 Windows 后端只在没有桌面端记录时报这个原因。

@@ -102,10 +102,13 @@ impl Network for Fake {
         _: &Backend,
         due: &[RateLimitProvider],
         _: ZCodeQuotaRegion,
-        publish: &mut (dyn FnMut(Vec<ProviderRateLimit>) + Send),
-    ) {
+    ) -> Vec<ProviderRateLimit> {
         self.record(Call::Quotas(due.to_vec()));
-        let mut pending: Vec<_> = due
+        let slow = *self.slow_quota.lock().unwrap();
+        if self.hold_quotas.load(Ordering::SeqCst) && slow.is_none_or(|p| due.contains(&p)) {
+            self.finish_quotas.notified().await;
+        }
+        due
             .iter()
             .map(|p| {
                 let mut row = ProviderRateLimit::empty(*p, RateLimitStatus::Ok);
@@ -116,16 +119,7 @@ impl Network for Fake {
                 });
                 row
             })
-            .collect();
-        if self.hold_quotas.load(Ordering::SeqCst) {
-            if let Some(slow) = *self.slow_quota.lock().unwrap() {
-                let (waiting, ready) = pending.into_iter().partition(|s| s.provider == slow);
-                pending = waiting;
-                publish(ready);
-            }
-            self.finish_quotas.notified().await;
-        }
-        publish(pending);
+            .collect()
     }
     async fn sync(&self, _: &Backend) -> sync_engine::CliRun {
         self.record(Call::Sync);
@@ -686,21 +680,21 @@ async fn midnight_invalidates_today_and_rolling_day_inside_both_cache_intervals(
 }
 
 #[tokio::test(start_paused = true)]
-async fn completed_claude_quota_is_visible_while_the_reader_still_owes_codex() {
+async fn completed_codex_quota_is_visible_while_the_reader_still_owes_claude() {
     use RateLimitProvider::{ClaudeCode, Codex};
     let f = Fixture::new(false, false, vec![Codex, ClaudeCode]);
     f.net.hold_quotas.store(true, Ordering::SeqCst);
-    *f.net.slow_quota.lock().unwrap() = Some(Codex);
+    *f.net.slow_quota.lock().unwrap() = Some(ClaudeCode);
     settle().await;
 
     let current = serde_json::to_value(commands::get_cached_rate_limits(f.app.clone())).unwrap();
     assert_eq!(f.host.quota_events.lock().unwrap().last(), Some(&current));
     assert_eq!(current["refreshing"], true);
-    assert_eq!(current["providers"], serde_json::json!(["codex"]));
-    assert!(current["snapshots"][0].get("fiveHour").is_none());
-    assert_eq!(current["snapshots"][1]["fiveHour"]["utilization"], 23.0);
+    assert_eq!(current["providers"], serde_json::json!(["claudeCode"]));
+    assert!(current["snapshots"][1].get("fiveHour").is_none());
+    assert_eq!(current["snapshots"][0]["fiveHour"]["utilization"], 23.0);
 
-    // An early publication must not make the next panel open refresh Claude early.
+    // An early publication must not make the next panel open refresh Codex early.
     f.advance(65).await;
     f.net.hold_quotas.store(false, Ordering::SeqCst);
     f.net.finish_quotas.notify_one();
@@ -708,10 +702,78 @@ async fn completed_claude_quota_is_visible_while_the_reader_still_owes_codex() {
     let events = f.host.quota_events.lock().unwrap().clone();
     let finished = events.last().unwrap();
     assert_eq!(finished["refreshing"], false);
-    assert_eq!(finished["snapshots"][0]["fiveHour"]["utilization"], 23.0);
+    assert_eq!(finished["snapshots"][1]["fiveHour"]["utilization"], 23.0);
     f.net.take();
     commands::get_rate_limits(f.app.clone(), false).await;
     assert!(f.net.take().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_cursor_while_codex_is_reading_omits_it_from_the_cli_batch() {
+    use RateLimitProvider::Codex;
+    let f = Fixture::new(false, false, vec![Codex, Cursor, Grok]);
+    settle().await;
+    f.net.take();
+    f.net.hold_quotas.store(true, Ordering::SeqCst);
+    *f.net.slow_quota.lock().unwrap() = Some(Codex);
+    let round = tokio::spawn(commands::get_rate_limits(f.app.clone(), true));
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Codex])]);
+    let disable = tokio::spawn(commands::set_quota_product_selected(f.app.clone(), Cursor, false));
+    settle().await;
+    assert!(disable.is_finished());
+    let remaining = disable.await.unwrap().unwrap();
+    assert_eq!(remaining.iter().map(|row| row.provider).collect::<Vec<_>>(), [Codex, Grok]);
+    f.net.finish_quotas.notify_one();
+    round.await.unwrap();
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Grok])]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn enabling_during_a_round_waits_and_reads_only_the_new_card() {
+    use RateLimitProvider::Codex;
+    let f = Fixture::new(false, false, vec![Codex, Grok]);
+    f.net.hold_quotas.store(true, Ordering::SeqCst);
+    *f.net.slow_quota.lock().unwrap() = Some(Codex);
+    settle().await;
+    assert!(f.net.take().contains(&Call::Quotas(vec![Codex])));
+    let enable = tokio::spawn(commands::set_quota_product_selected(f.app.clone(), Cursor, true));
+    settle().await;
+    assert!(f.net.take().is_empty());
+    f.net.finish_quotas.notify_one();
+    enable.await.unwrap().unwrap();
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Grok]), Call::Quotas(vec![Cursor])]);
+
+    f.advance(301).await;
+    commands::set_quota_product_selected(f.app.clone(), Cursor, false).await.unwrap();
+    settle().await;
+    assert!(f.net.take().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reopening_an_in_flight_card_discards_its_old_answer_and_reads_it_once() {
+    let f = Fixture::new(false, false, vec![Cursor, Grok]);
+    settle().await;
+    f.net.take();
+    f.advance(61).await;
+    f.net.hold_quotas.store(true, Ordering::SeqCst);
+    let reading = tokio::spawn(commands::get_rate_limits(f.app.clone(), false));
+    settle().await;
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor])]);
+    commands::set_quota_product_selected(f.app.clone(), Cursor, false).await.unwrap();
+    let cache = serde_json::to_value(commands::get_cached_rate_limits(f.app.clone())).unwrap();
+    assert_eq!(cache["refreshing"], true);
+    assert_eq!(cache["providers"], serde_json::json!(["cursor"]));
+    let reopen = tokio::spawn(commands::set_quota_product_selected(f.app.clone(), Cursor, true));
+    settle().await;
+    f.net.hold_quotas.store(false, Ordering::SeqCst);
+    f.net.finish_quotas.notify_one();
+    let first = reading.await.unwrap();
+    assert!(first.iter().find(|q| q.provider == Cursor).unwrap().five_hour.is_none());
+    let next = reopen.await.unwrap().unwrap();
+    assert!(next.iter().find(|q| q.provider == Cursor).unwrap().five_hour.is_some());
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor])]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -957,6 +1019,29 @@ async fn detail_reads_only_its_provider_and_overview_still_reads_all() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_selected_period_answers_while_the_scheduled_cli_sync_is_pending() {
+    let f = Fixture::new(false, true, vec![]);
+    f.net.hold_sync.store(true, Ordering::SeqCst);
+    settle().await;
+    assert!(f.net.take().contains(&Call::Sync));
+    let week = UsageQuery::Days { days: 7 };
+    let filters = ActivityFilters {
+        sources: ["codex".into()].into(),
+        hostnames: ["demo".into()].into(),
+    };
+    let app = f.app.clone();
+    let query = week.clone();
+    let scope = filters.clone();
+    let read = tokio::spawn(async move { app.select_period(query, scope).await });
+    settle().await;
+    assert!(read.is_finished());
+    assert!(read.await.unwrap().unwrap()["buckets"].is_array());
+    assert_eq!(f.net.take(), [Call::Usage(week.clone()), Call::Activity(week, filters)]);
+    assert_eq!(commands::get_sync_state(f.app.clone()).status, crate::SyncStatus::Syncing);
+    f.net.finish_sync.notify_one();
+}
+
+#[tokio::test(start_paused = true)]
 async fn success_rereads_usage_only_and_survives_restart_until_reset() {
     let f = Fixture::new(false, true, vec![Cursor]);
     settle().await;
@@ -1066,7 +1151,7 @@ async fn changed_egress_selection_and_cursor_login_refresh_selected_cards() {
     commands::set_quota_product_selected(f.app.clone(), Grok, true)
         .await
         .unwrap();
-    assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor, Grok])]);
+    assert_eq!(f.net.take(), [Call::Quotas(vec![Grok])]);
     commands::get_rate_limits(f.app.clone(), true).await;
     assert_eq!(f.net.take(), [Call::Quotas(vec![Cursor, Grok])]);
 }

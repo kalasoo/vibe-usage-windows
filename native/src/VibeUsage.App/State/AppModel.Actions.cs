@@ -27,7 +27,7 @@ internal sealed partial class AppModel
         {
             if (linkAttempt != attempt || e is not BackendEvent.DeviceLink link) return;
             EndLink(link.Value.Status == "success" ? null : SettingsRules.RelinkError(link.Value));
-            if (link.Value.Status == "success") _ = ReloadStatusAsync();
+            if (link.Value.Status == "success") _ = ReadAfterLinkAsync();
         });
         linkAttempt = attempt;
         Set(() => { LinkCode = null; LinkError = null; });
@@ -40,6 +40,12 @@ internal sealed partial class AppModel
         {
             if (linkAttempt == attempt) EndLink("无法连接服务端：" + ActionError(ex));
         }
+    }
+
+    private async Task ReadAfterLinkAsync()
+    {
+        await ReloadStatusAsync();
+        if (!disposed && IsConfigured) ReadUsage(SelectionRead());
     }
 
     private void EndLink(string? error)

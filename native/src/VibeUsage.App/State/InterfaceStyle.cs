@@ -13,6 +13,12 @@ internal sealed class StylePreference
     private enum Choice { Modern, Classic, Invite, SwitchBack }
     private Choice choice;
 
+    // The classic panel's 「有新版皮肤了」 banner, paused 2026-12-01 like the Mac
+    // (maintainer): upgraded users are no longer nudged toward the new panel.
+    // The saved choice still records the pending invite, so turning this back on
+    // shows it to users who never answered it.
+    public static bool InviteBannerEnabled => false;
+
     public InterfaceStyle Style => choice is Choice.Classic or Choice.Invite ? InterfaceStyle.Classic : InterfaceStyle.Modern;
     public bool Invite => choice == Choice.Invite;
     public bool SwitchBack => choice == Choice.SwitchBack;

@@ -77,16 +77,19 @@ pub(super) async fn read(
     http: &Client,
     egress: crate::egress_check::Settings,
     cache: &SnapshotCache,
+    pending: impl Fn() -> bool,
 ) -> ProviderRateLimit {
-    read_from(codex_home(), cache, |url, auth| async move {
-        send(http, &url, &auth, egress).await
+    let pending = &pending;
+    read_from(codex_home(), cache, pending, |url, auth| async move {
+        send(http, &url, &auth, egress, pending).await
     })
     .await
 }
 
-async fn read_from<F: Future<Output = Result<(StatusCode, Value), FetchError>>>(
+async fn read_from<F: Future<Output = Result<Option<(StatusCode, Value)>, FetchError>>>(
     home: PathBuf,
     cache: &SnapshotCache,
+    pending: impl Fn() -> bool,
     mut send_request: impl FnMut(Url, AuthInfo) -> F,
 ) -> ProviderRateLimit {
     let mut attempted_scope = None;
@@ -96,12 +99,13 @@ async fn read_from<F: Future<Output = Result<(StatusCode, Value), FetchError>>>(
     })
     .await;
     match live {
-        Ok(snapshot) => {
+        Ok(Some(snapshot)) if pending() => {
             if let Some(scope) = attempted_scope {
                 cache.record(scope, &snapshot);
             }
             snapshot
         }
+        Ok(_) => ProviderRateLimit::empty(RateLimitProvider::Codex, RateLimitStatus::NoData),
         Err(error) => {
             let log_home = home.clone();
             let mut fallback = tokio::task::spawn_blocking(move || {
@@ -127,27 +131,32 @@ async fn read_from<F: Future<Output = Result<(StatusCode, Value), FetchError>>>(
     }
 }
 
-async fn fetch<F: Future<Output = Result<(StatusCode, Value), FetchError>>>(
+async fn fetch<F: Future<Output = Result<Option<(StatusCode, Value)>, FetchError>>>(
     home: &Path,
     mut send_request: impl FnMut(Url, AuthInfo) -> F,
-) -> Result<ProviderRateLimit, FetchError> {
+) -> Result<Option<ProviderRateLimit>, FetchError> {
     let auth = load_auth(home).ok_or(FetchError::NotLoggedIn)?;
     let endpoint = usage_url_from_home(home).ok_or(FetchError::BadResponse)?;
     let mut response = send_request(endpoint, auth.clone()).await?;
 
-    if response.0 == StatusCode::UNAUTHORIZED {
+    if matches!(response, Some((StatusCode::UNAUTHORIZED, _))) {
         if let Some(fresh) = load_auth(home).filter(|fresh| fresh != &auth) {
             let endpoint = usage_url_from_home(home).ok_or(FetchError::BadResponse)?;
             response = send_request(endpoint, fresh).await?;
         }
     }
-    if response.0 == StatusCode::UNAUTHORIZED {
+    let Some((status, body)) = response else {
+        return Ok(None);
+    };
+    if status == StatusCode::UNAUTHORIZED {
         return Err(FetchError::Unauthorized);
     }
-    if response.0 != StatusCode::OK {
-        return Err(FetchError::HttpStatus(response.0.as_u16()));
+    if status != StatusCode::OK {
+        return Err(FetchError::HttpStatus(status.as_u16()));
     }
-    parse_usage_response(&response.1, now_epoch()).ok_or(FetchError::BadResponse)
+    parse_usage_response(&body, now_epoch())
+        .map(Some)
+        .ok_or(FetchError::BadResponse)
 }
 
 /// Keep the fallback's numbers and provenance alongside the live failure.
@@ -170,17 +179,20 @@ async fn send(
     endpoint: &Url,
     auth: &AuthInfo,
     egress: crate::egress_check::Settings,
-) -> Result<(StatusCode, Value), FetchError> {
+    pending: &impl Fn() -> bool,
+) -> Result<Option<(StatusCode, Value)>, FetchError> {
     for attempt in 0..MAX_ATTEMPTS {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(500 << (attempt - 1))).await;
         }
+        if !pending() { return Ok(None); }
         // Direct to OpenAI: confirm the egress before the token goes out. The
         // shared client reads the route again for every attempt (a proxy
         // client that quit between attempts leaves it direct), so this does too.
         crate::egress_check::check_codex(endpoint, egress)
             .await
             .map_err(FetchError::Paused)?;
+        if !pending() { return Ok(None); }
         let mut request = http
             .get(endpoint.clone())
             .bearer_auth(&auth.access_token)
@@ -203,7 +215,7 @@ async fn send(
                     .await
                     .map_err(|error| FetchError::transport(&error))?;
                 let value = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-                return Ok((status, value));
+                return Ok(Some((status, value)));
             }
             Err(_) if attempt + 1 < MAX_ATTEMPTS => continue,
             Err(error) => return Err(FetchError::transport(&error)),
@@ -426,7 +438,8 @@ mod tests {
         cache: &SnapshotCache,
         reply: Result<(StatusCode, Value), FetchError>,
     ) -> ProviderRateLimit {
-        read_from(home.into(), cache, |_, _| ready(reply.clone())).await
+        read_from(home.into(), cache, || true, |_, _| ready(reply.clone().map(Some)))
+            .await
     }
 
     fn live_reply() -> Result<(StatusCode, Value), FetchError> {
@@ -457,9 +470,9 @@ mod tests {
         ] {
             std::fs::write(home.join("config.toml"), config).unwrap();
             let mut requests = Vec::new();
-            let result = read_from(home.into(), &cache, |url, auth| {
+            let result = read_from(home.into(), &cache, || true, |url, auth| {
                 requests.push((url.to_string(), auth));
-                ready(live_reply())
+                ready(live_reply().map(Some))
             }).await;
             assert_eq!(result.status, RateLimitStatus::Ok);
             assert_eq!(requests, [(expected.into(), load_auth(home).unwrap())]);
@@ -485,7 +498,7 @@ mod tests {
                 format!("chatgpt_base_url = {value}"),
             )
             .unwrap();
-            let result = read_from(home.into(), &cache, |_, _| async {
+            let result = read_from(home.into(), &cache, || true, |_, _| async {
                 panic!("a malformed endpoint reached the transport")
             })
             .await;
@@ -499,7 +512,7 @@ mod tests {
         std::fs::create_dir_all(&day).unwrap();
         let event = json!({"payload":{"type":"token_count","rate_limits":{"primary":{"window_minutes":300,"used_percent":12}}}});
         std::fs::write(day.join("rollout-log.jsonl"), event.to_string()).unwrap();
-        let result = read_from(home.into(), &cache, |_, _| async {
+        let result = read_from(home.into(), &cache, || true, |_, _| async {
             panic!("unexpected request")
         })
         .await;
@@ -563,6 +576,39 @@ mod tests {
         assert_eq!(expired.status, RateLimitStatus::RetryableError);
         assert_eq!(expired.meter_count(), 0);
         assert!(cold.for_display(home, at - 1.0, None, false).is_none());
+    }
+
+    #[tokio::test]
+    async fn disabling_codex_during_a_read_preserves_the_saved_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        login(home, Some("test-account"));
+        let file = home.join("cache.json");
+        let cache = SnapshotCache::new(file.clone());
+        let live = read_reply(home, &cache, live_reply()).await;
+        let saved = std::fs::read(&file).unwrap();
+
+        // The switch can close before send, or while a no-window reply is in flight.
+        for reply in [None, Some((StatusCode::OK, json!({"rate_limit": null})))] {
+            let enabled = std::cell::Cell::new(true);
+            let cancelled = read_from(
+                home.into(),
+                &cache,
+                || enabled.get(),
+                |_, _| {
+                    enabled.set(false);
+                    ready(Ok(reply.clone()))
+                },
+            )
+            .await;
+            assert_eq!(cancelled.status, RateLimitStatus::NoData);
+            assert_eq!(cancelled.empty_reason, None);
+            assert_eq!(std::fs::read(&file).unwrap(), saved);
+            let restored = cache.for_display(home, now_epoch(), None, false).unwrap();
+            assert_eq!(restored.data_as_of, live.data_as_of);
+            assert_eq!(restored.five_hour, live.five_hour);
+            assert_eq!(restored.seven_day, live.seven_day);
+        }
     }
 
     #[tokio::test]
@@ -669,7 +715,7 @@ mod tests {
                 require_proxy: true,
             };
             let cache = SnapshotCache::new(codex_home().join("test-cache.json"));
-            let quota = read(&http, egress, &cache).await;
+            let quota = read(&http, egress, &cache, || true).await;
             assert_eq!(
                 quota.live_failure,
                 Some(RateLimitLiveFailure::CredentialsNotFound)
