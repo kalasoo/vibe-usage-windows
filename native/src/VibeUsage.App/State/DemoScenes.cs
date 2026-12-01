@@ -162,6 +162,7 @@ public static class DemoScenes
             new("134-peak-left", "峰值在最左边：今天 0 点最贵，标签不压曲线") { PeakAtMidnight = true },
             new("134-peak-left-hover", "峰值在最左边，鼠标停在峰值上") { PeakAtMidnight = true, HoveredSlot = 0 },
             new("134-chips", "条件很多时标题那一行；所选模型没用量时活跃照画") { Period = Period.Custom, Hero = Hero.ActiveTime, FilterSources = ["codex", "cursor"], FilterModels = ["Opus 5.5"], FilterHosts = ["Hogans-MacBook-Pro"] },
+            new("134-long-terminal", "筛选：终端长名称") { Usage = DemoUsageSet.Many, MenuOpen = true, Submenu = "terminal" },
 
             new("135a", "展开详情：今天，四张卡，都按 Token") { Usage = DemoUsageSet.Today, DetailsExpanded = true },
             new("135b", "周期 7D、工具 Codex，再展开：只算 Codex 这 7 天") { Usage = DemoUsageSet.Week, Period = Period.SevenDays, FilterSources = codex, DetailsExpanded = true },

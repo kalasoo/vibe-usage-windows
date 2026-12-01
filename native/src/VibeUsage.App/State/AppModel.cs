@@ -292,8 +292,18 @@ internal sealed partial class AppModel : IDisposable
         if (previous != Style.Style)
         {
             Panel.PanelDidOpen();
-            ClassicFilters.Clear();
-            Panel.ClearFilters();
+            // Carry the manual selections shared by both panels. Project is classic-only.
+            if (Classic)
+            {
+                CopyToClassic(ClassicDimension.Tool, Panel.Filters.Sources);
+                CopyToClassic(ClassicDimension.Model, Panel.Filters.Models);
+                CopyToClassic(ClassicDimension.Terminal, Panel.Filters.Hostnames);
+            }
+            else
+            {
+                Panel.Filters = new(ClassicFilters[ClassicDimension.Tool], ClassicFilters[ClassicDimension.Model],
+                    ClassicFilters[ClassicDimension.Terminal]);
+            }
             Panel.Range = Classic ? new(Period.RollingDay) : UsageRange.Today;
             shownKey = null;
             pendingRead = null;
@@ -304,6 +314,13 @@ internal sealed partial class AppModel : IDisposable
             ReadUsage(read);
         }
         NotifyChanged();
+
+        void CopyToClassic(ClassicDimension dimension, IReadOnlySet<string> selections)
+        {
+            var target = ClassicFilters[dimension];
+            target.Clear();
+            target.UnionWith(selections);
+        }
     }
 
     public string? ClassicQuotaError { get; private set; }
