@@ -65,7 +65,7 @@
 | 设置「关于」→「诊断信息」：「复制诊断信息」最小本机摘要 + App 本机保留最近 10 次同步摘要（一键诊断 1b；维护者 2026-11-09 在架构审批门批准方案修订二：「可以开工，你派活吧。 1、2、3我都同意。」） | `services/diagnostics.rs`（白名单结构化字段）+ `services/cli_doctor.rs`（并入 CLI 的 `doctor --json`，方案 2′）+ `services/sync_history.rs`（`sync-history.json`）+ `lib/diagnostics.ts`（排版与兜底过滤）；字段、脱敏和存放位置见 `docs/DIAGNOSTICS.md`。macOS 同一功能由 vibe-usage-app 按同一方案实现（并入 `doctor --json` 那一步 macOS 尚未做） |
 | `MenuBarController`（NSStatusItem + NSPanel） | `tray.rs` + `panel.rs`（托盘 + 标准主窗口，可调整大小）+ `window_geometry.rs`（再次打开时缩到屏幕放得下再居中） |
 | Sparkle | `services/updater.rs`（所选通道清单 + SHA-256 + NSIS 被动模式覆盖升级，见 `docs/WINDOWS_UPDATE.md`） |
-| `SMAppService`（登录项） | `auto-launch` crate（HKCU Run 注册表键，值带 `--autostart`）。开机自启只进托盘，点图标再打开面板（G02）。已链接账号或启用了配额卡时，面板用量（也供托盘统计）、配额和同步（含手动同步）共用一次启动等待。应用代理变量或系统路由（含 PAC）指定的代理端口能连上就放行，PAC 暂时取不到也会等，上限约 2 分钟。等待期间托盘提示先显示「Vibe Usage」，面板用量显示「加载中」，配额卡显示「正在读取」。放行后用当前账号和服务器读用量，已解绑就不发请求。没设代理时首轮检查即放行，四家厂商的读取仍由出口检测把关。手动启动直接读取。旧注册值在启动时补上参数，保留任务管理器的启用开关。 |
+| `SMAppService`（登录项） | `auto-launch` crate（HKCU Run 注册表键，值为 `"<完整路径>" --autostart`，引号覆盖含空格的安装路径）。开机自启只进托盘，点图标再打开面板（G02）。已链接账号或启用了配额卡时，面板用量（也供托盘统计）、配额和同步（含手动同步）共用一次启动等待。应用代理变量或系统路由（含 PAC）指定的代理端口能连上就放行，PAC 暂时取不到也会等，上限约 2 分钟。等待期间托盘提示先显示「Vibe Usage」，面板用量显示「加载中」，配额卡显示「正在读取」。放行后用当前账号和服务器读用量，已解绑就不发请求。没设代理时首轮检查即放行，四家厂商的读取仍由出口检测把关。手动启动直接读取。本安装的旧注册值在启动时补上路径引号和缺少的参数，保留任务管理器的启用开关。 |
 | `EgressCheck`（没检测到代理时，先匿名检测出口国家再读 Codex、Claude；设置「隐私保护 → 没检测到代理时」三选一（自动判断（推荐）/ 暂停读取 / 照常读取），转给 CLI 检测 Antigravity） | `src-tauri/src/egress_check.rs`（同样的检测主机、地区、缓存时长和文案；网卡地址用 `GetAdaptersAddresses` 求摘要；设置在「隐私保护」分区，同样的弹出菜单（`MenuSelect`，自绘、对齐 macOS 原生弹出菜单），存为 `settings.json` 的 `egressMode`（开发时的两个旧字段读入时映射）；环境变量 `VIBE_USAGE_EGRESS_CHECK=1|0` / `VIBE_USAGE_REQUIRE_PROXY=1|0`） |
 | `SystemProxy`（按网址解析系统代理，PAC 由系统求值，交给 CLI、Claude Code 和厂商请求） | `src-tauri/src/system_proxy.rs`（注册表手动代理含按协议分开的写法和例外列表、PAC 由 WinHTTP 求值；CLI 的主机清单含 `cursor.com`（用量、额度后备、邮箱）和 `api2.cursor.sh`（额度、套餐名、登录轮询、续期）；reqwest 每次请求现解析；CLI 和 Claude 探测按同一份系统代理拿变量，Claude Code 只拿 HTTP 代理；系统把 Claude 的主机交给 SOCKS、Claude Code 又拿不到 HTTP 代理时，Windows 不启动 Claude Code、卡片暂停，Mac 用本机中转 `ClaudeSOCKSRelay` 照常读取，Windows 待做） |
 
@@ -99,6 +99,8 @@ Windows 和 macOS 共用 `cli-bootstrap.mjs`。每次先查 npm `latest`，命�
 2. **Codex 持久化用量记录（已上游，待发版）**：`src/parsers/codex-usage-record.js` 与 `codex.js` / `codex-cache.js` / `codex-segments.js` 的接线原先只存在于内置副本。现已作为 vibe-cafe/vibe-usage#121 提到上游（`node --test` 528 passed / 0 failed，新增 12 个用例；与内置副本逐字节等价，只剩注释差异）。含该修复的版本发布后，`tests/codexUsageRecord.test.ts` 即应转绿——这条用例就是验收信号。它并非 Windows 专属逻辑（`token_usage_record` 是 Codex 的日志格式），此前放在客户端里，macOS 端跑同一解析器时同样少算。
 
 ## 共享文件契约（与 CLI / macOS 版一致）
+
+与 macOS 的 `.atomic` 写入对应，Windows 保存共享账号配置时先写同目录的临时文件，再一步覆盖原文件。原生设置和同步历史共用此写入方式，界面样式文件也通过同目录覆盖移动保存。
 
 | 文件 | 说明 |
 |---|---|

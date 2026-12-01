@@ -168,9 +168,7 @@ mod enabled {
         }
         let current = directory.join(CURRENT);
         if fs::metadata(&current).is_ok_and(|metadata| metadata.len() >= MAXIMUM_SIZE) {
-            let previous = directory.join(PREVIOUS);
-            let _ = fs::remove_file(&previous);
-            let _ = fs::rename(&current, previous);
+            let _ = fs::rename(&current, directory.join(PREVIOUS));
         }
         let Ok(mut file) = OpenOptions::new().create(true).append(true).open(current) else {
             return;
@@ -207,6 +205,33 @@ mod enabled {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn rotation_replaces_the_previous_diagnostics() {
+            let dir = tempfile::tempdir().unwrap();
+            let options = Options {
+                roaming_config: dir.path().join("roaming"),
+                local_data: dir.path().join("local"),
+                resources: dir.path().join("resources"),
+                version: "0.0.0".into(),
+                app_build: None,
+                app_commit: None,
+                autostart: false,
+                classic: false,
+            };
+            let logs = options.local_data.join("Test Diagnostics");
+            fs::create_dir_all(&logs).unwrap();
+            let full_log = vec![b'x'; MAXIMUM_SIZE as usize];
+            fs::write(logs.join(CURRENT), &full_log).unwrap();
+            fs::write(logs.join(PREVIOUS), "older log").unwrap();
+
+            record_discovery(&options, vec![RateLimitProvider::ZCode]);
+
+            assert_eq!(fs::read(logs.join(PREVIOUS)).unwrap(), full_log);
+            let current: serde_json::Value =
+                serde_json::from_slice(&fs::read(logs.join(CURRENT)).unwrap()).unwrap();
+            assert_eq!(current["event"], "quota_products_discovered");
+        }
 
         #[test]
         fn serialized_schema_has_no_free_form_or_secret_fields() {
