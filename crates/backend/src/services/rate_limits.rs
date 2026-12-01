@@ -150,6 +150,7 @@ async fn read_selected(
         cache.refreshing_providers = due.clone();
     }
     let _ = app.emit("rate-limits-updated", cached_rate_limits(app));
+    let mut fresh_codex = false;
     if !due.is_empty() {
         app.0
             .network
@@ -158,6 +159,7 @@ async fn read_selected(
                 // The final group is published by the completion event. A busy
                 // event with no providers is reserved for the startup proxy wait.
                 let partial = snapshots.len() < cache.refreshing_providers.len();
+                fresh_codex |= snapshots.iter().any(|s| s.provider == RateLimitProvider::Codex);
                 for snapshot in snapshots {
                     if partial {
                         cache
@@ -168,13 +170,13 @@ async fn read_selected(
                 }
                 drop(cache);
                 if partial {
-                    let _ = app.emit("rate-limits-updated", cached_rate_limits(app));
+                    let _ = app.emit("rate-limits-updated", display_rate_limits(app, fresh_codex));
                 }
             })
             .await;
     }
 
-    let result = cached_rate_limits(app).snapshots;
+    let result = display_rate_limits(app, fresh_codex).snapshots;
     {
         let mut cache = ctx.rate_limits.lock().unwrap();
         // Keep the existing refresh intervals measured from the end of the round.
@@ -215,7 +217,7 @@ pub(crate) async fn read_due(
     // Read egress settings immediately before each provider's request.
     let egress = || app.ctx().settings.lock().unwrap().egress();
     if due.contains(&RateLimitProvider::Codex) {
-        publish(vec![codex_usage::read(&app.ctx().http, egress()).await]);
+        publish(vec![codex_usage::read(&app.ctx().http, egress(), &app.0.codex_cache).await]);
     }
 
     if due.contains(&RateLimitProvider::ClaudeCode) {
@@ -268,20 +270,31 @@ pub struct CachedRateLimits {
     scope: Option<RateLimitProvider>,
 }
 
-/// What the cards show without reading anything: the last results, or an
-/// empty placeholder per selected product.
+/// Local-only card state, including the scoped live cache on a cold open.
 pub fn cached_rate_limits(app: &Backend) -> CachedRateLimits {
+    display_rate_limits(app, false)
+}
+
+fn display_rate_limits(app: &Backend, fresh_codex: bool) -> CachedRateLimits {
     let ctx = app.ctx();
     let selected = selected_providers(app);
     let cache = ctx.rate_limits.lock().unwrap();
     let snapshots = selected
         .into_iter()
         .map(|provider| {
-            cache
+            let mut snapshot = cache
                 .snapshots
                 .get(&provider)
-                .map(|(snapshot, _)| snapshot.clone())
-                .unwrap_or_else(|| ProviderRateLimit::empty(provider, RateLimitStatus::NoData))
+                .map(|(snapshot, _)| snapshot.clone());
+            if provider == RateLimitProvider::Codex {
+                snapshot = app.0.codex_cache.for_display(
+                    &codex_usage::codex_home(),
+                    vibe_core::rate_limit::now_epoch(),
+                    snapshot,
+                    fresh_codex,
+                );
+            }
+            snapshot.unwrap_or_else(|| ProviderRateLimit::empty(provider, RateLimitStatus::NoData))
         })
         .collect();
     CachedRateLimits {

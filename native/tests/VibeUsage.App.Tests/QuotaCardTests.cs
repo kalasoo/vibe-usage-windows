@@ -208,6 +208,31 @@ public class DemoSceneTests
     }
 
     [Fact]
+    public async Task CodexFailureOffersRetryAndOnlyTheClickRequestsOneCodexRead()
+    {
+        ShellLog.UseDirectory(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vu-app-tests"));
+        var backend = DemoBackend.Create(new DemoScenario("win-http-502"), new Inline());
+        var answer = backend.Respond!;
+        var reads = new List<string>();
+        backend.Respond = (name, args) =>
+        {
+            if (name == "get_rate_limits") reads.Add("all");
+            if (name == "refresh_quota") reads.Add(args.GetProperty("provider").GetString()!);
+            return answer(name, args);
+        };
+        using var model = new AppModel(backend);
+        await model.StartAsync();
+        model.Select(D.Provider.Codex);
+        var card = model.QuotaDisplay(DemoUsage.FixedNow(TimeZoneInfo.Local)).Detail!;
+        Assert.Equal("暂时读不到额度", card.DetailTitle);
+        Assert.Equal("接口报错 502", card.DetailReason);
+        Assert.Equal(QuotaAction.Retry, card.Action);
+        Assert.Empty(reads);
+        model.RefreshQuotas(card.Provider);
+        Assert.Equal(new[] { "codex" }, reads);
+    }
+
+    [Fact]
     public async Task DraggedOrderIsKeptInMemory()
     {
         var backend = DemoBackend.Create(DemoScenario.Subscriptions, new SynchronizationContext());
