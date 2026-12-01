@@ -260,6 +260,19 @@ public class SettingsModelTests
     }
 
     [Fact]
+    public void ChangingQuotaDisplayReusesTheVisibleReadings()
+    {
+        var (app, settings, sent) = Start();
+        var codex = app.QuotaDisplay(app.Now).Buttons.Single(s => s.Provider == Display.Provider.Codex);
+        Assert.Equal(88, codex.ButtonPercent);
+        settings.SetQuotaDisplayMode(QuotaDisplayMode.Remaining);
+        WaitFor(() => app.QuotaMode == Display.QuotaDisplayMode.Remaining);
+        codex = app.QuotaDisplay(app.Now).Buttons.Single(s => s.Provider == Display.Provider.Codex);
+        Assert.Equal(12, codex.ButtonPercent);
+        Assert.Equal(new[] { "update_setting" }, sent.ToArray());
+    }
+
+    [Fact]
     public void OpeningSettingsAndViewingSyncRecordsAndAboutReadsOnlyLocalState()
     {
         var (_, settings, sent) = Start("sync");

@@ -52,6 +52,12 @@ public enum UpdateChannel
     [JsonStringEnumMemberName("preview")] Preview
 }
 
+public enum QuotaDisplayMode
+{
+    [JsonStringEnumMemberName("used")] Used,
+    [JsonStringEnumMemberName("remaining")] Remaining
+}
+
 public enum RecentUsageMetric
 {
     [JsonStringEnumMemberName("cost")] Cost,
@@ -67,6 +73,7 @@ public sealed record AppSettings(bool ShowCostInTray, bool ShowTokensInTray, boo
     Provider? QuotaSelectedTabId, bool QuotaSelectionInitialized, ZCodeRegion ZCodeQuotaRegion,
     EgressMode EgressMode, ulong? LastSuccessfulSyncAt = null,
     UpdateChannel UpdateChannel = UpdateChannel.Stable, bool AutoCheckUpdates = true,
+    QuotaDisplayMode QuotaDisplayMode = QuotaDisplayMode.Used,
     RecentUsageMetric RecentUsageMetric = RecentUsageMetric.Cost);
 public sealed record DeviceCode(string UserCode);
 public sealed record DeviceLinkState(string Status, string? Message = null);

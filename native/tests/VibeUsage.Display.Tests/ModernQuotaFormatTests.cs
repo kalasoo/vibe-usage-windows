@@ -10,7 +10,10 @@ public class ModernQuotaFormatTests
     [Fact]
     public void aSliverLeftIsNeverWrittenAsZero()
     {
-        Assert.Equal(["0", "<1", "<1", "1", "12", "100"], new[] { 0, 0.4, 0.99, 1, 12.4, 99.6 }.Select(QuotaFormat.Percent));
+        Assert.Equal(["0", "<1", "<1", "1", "12", "100"], new[] { 0, 0.4, 0.99, 1, 12.4, 99.6 }
+            .Select(v => QuotaFormat.Percent(v, QuotaDisplayMode.Remaining)));
+        Assert.Equal(["99", ">99", ">99", "100"], new[] { 99.49, 99.5, 99.99, 100 }
+            .Select(v => QuotaFormat.Percent(v, QuotaDisplayMode.Used)));
     }
 
     [Fact]
@@ -73,7 +76,7 @@ public class ModernQuotaFormatTests
     public void aLoneAlertingTeamPoolIsWrittenOnce(int left, PaceTone tone)
     {
         var c = Card(new(Provider.Cursor) { Meters = [new("team", "Team", Window(left, 720, 33))] });
-        Assert.Equal(new("team", "Team", left, tone, false), Assert.Single(c.OverviewChips));
+        Assert.Equal(new("team", "Team", 100 - left, tone, false), Assert.Single(c.OverviewChips));
     }
 
     [Fact]

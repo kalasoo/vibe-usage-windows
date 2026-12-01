@@ -8,6 +8,18 @@ public class ClassicUsageTests
     private static readonly DateTimeOffset Now = new(2026, 11, 28, 15, 42, 0, TimeSpan.Zero);
 
     [Fact]
+    public void QuotaPercentDistinguishesNearExhaustionAndKeepsBreakdownsInUsage()
+    {
+        var readings = new[] { 0, 0.36, 60, 99.49, 99.5, 99.7, 99.97, 100 };
+        Assert.Equal(["0%", "0.4%", "60%", "99%", ">99%", ">99%", ">99%", "100%"],
+            readings.Select(u => ClassicQuota.PercentText(u, QuotaDisplayMode.Used)));
+        Assert.Equal(["100%", "100%", "40%", "0.5%", "0.5%", "0.3%", "<0.1%", "0%"],
+            readings.Select(u => ClassicQuota.PercentText(u, QuotaDisplayMode.Remaining)));
+        Assert.Equal("0.4%", ClassicQuota.BreakdownText(0.36, QuotaDisplayMode.Used));
+        Assert.Equal("已使用 0.4%", ClassicQuota.BreakdownText(0.36, QuotaDisplayMode.Remaining));
+    }
+
+    [Fact]
     public void ModelSelectionUsesDisplayNameAndLeavesMatchingSessionsInTheChart()
     {
         var names = new UsageNames { Models = new Dictionary<string, string> { ["id1"] = "M", ["id2"] = "M" } };

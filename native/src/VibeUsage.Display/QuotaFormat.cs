@@ -5,12 +5,27 @@ namespace VibeUsage.Display;
 public sealed record DisplayLine(string Label, string Value);
 public sealed record MeterTooltip(string Title, IReadOnlyList<DisplayLine> Lines);
 
+public enum QuotaDisplayMode { Used, Remaining }
+
+public static class QuotaDisplayModes
+{
+    public static string Title(this QuotaDisplayMode mode) => mode == QuotaDisplayMode.Remaining ? "剩余" : "已用";
+
+    public static double Percent(this QuotaDisplayMode mode, double used) =>
+        mode == QuotaDisplayMode.Remaining ? Math.Clamp(100 - used, 0, 100) : used;
+}
+
 public static class QuotaFormat
 {
     public const int OverviewTicks = 61;
     public const int RingTicks = 96;
     internal static int Round(double value) => (int)Math.Round(value, MidpointRounding.AwayFromZero);
-    public static string Percent(double value) => value is > 0 and < 1 ? "<1" : Round(value).ToString(CultureInfo.InvariantCulture);
+    public static string Percent(double value, QuotaDisplayMode mode)
+    {
+        if (value is > 0 and < 1) return "<1";
+        if (mode == QuotaDisplayMode.Used && value is >= 99.5 and < 100) return ">99";
+        return Round(value).ToString(CultureInfo.InvariantCulture);
+    }
 
     internal static string Roughly(double seconds)
     {
@@ -41,10 +56,10 @@ public static class QuotaFormat
     public static MeterTooltip? Tooltip(QuotaPanelMeter m)
     {
         if (m.UsedPercent is not double used) return null;
-        var lines = new List<DisplayLine> { new("已使用", Percent(used) + "%") };
+        var lines = new List<DisplayLine> { new("已使用", Percent(used, QuotaDisplayMode.Used) + "%") };
         if (m.Elapsed is double elapsed) lines.Add(new("已过去", Duration(elapsed)));
         if (m.SecondsLeft is double left) lines.Add(new("离重置", Duration(left)));
-        lines.AddRange(m.Breakdown.Select(p => new DisplayLine(p.Label, Percent(p.Utilization) + "%")));
+        lines.AddRange(m.Breakdown.Select(p => new DisplayLine(p.Label, Percent(p.Utilization, QuotaDisplayMode.Used) + "%")));
         var title = m.WindowSeconds switch
         {
             null => m.Label,

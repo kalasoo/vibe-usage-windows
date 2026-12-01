@@ -2,12 +2,14 @@ using System.Globalization;
 
 namespace VibeUsage.Display;
 
-public enum ButtonRing { Empty, NeutralArc, RedStartPoint }
-public sealed record OverviewChip(string Id, string Label, double Remaining, PaceTone Tone, bool IsColumn);
+[Flags]
+public enum ButtonRing { Empty = 0, NeutralArc = 1, RedStartPoint = 2 }
+public sealed record OverviewChip(string Id, string Label, double Percent, PaceTone Tone, bool IsColumn);
 
 public sealed class QuotaSubscriptionDisplay
 {
     public Provider Provider { get; }
+    public QuotaDisplayMode Mode { get; }
     public string? PlanLabel { get; }
     public int? ResetCreditsCount { get; }
     public string? CreditsText => ResetCreditsCount is > 0 ? $"重置券 ×{ResetCreditsCount}" : null;
@@ -24,7 +26,9 @@ public sealed class QuotaSubscriptionDisplay
     public string? Comment { get; }
     public PaceTone CommentTone => ReadState == ReadState.Normal && Comment != null ? Tone : PaceTone.Neutral;
     public double? ButtonRemaining { get; }
-    public ButtonRing ButtonRing => ButtonRemaining switch { null => ButtonRing.Empty, 0 => ButtonRing.RedStartPoint, _ => ButtonRing.NeutralArc };
+    public double? ButtonPercent { get; }
+    public ButtonRing ButtonRing => (ButtonPercent > 0 ? ButtonRing.NeutralArc : ButtonRing.Empty)
+        | (ButtonRemaining == 0 ? ButtonRing.RedStartPoint : ButtonRing.Empty);
     public string ButtonStatus { get; }
     public string ButtonHelp => (PlanLabel == null ? Provider.DisplayName() : $"{Provider.DisplayName()} {PlanLabel}") + " · " + ButtonStatus;
     public bool ShowsWhiteDot => ReadState switch
@@ -45,9 +49,10 @@ public sealed class QuotaSubscriptionDisplay
 
     public IReadOnlyList<OverviewChip> OverviewChips { get; }
 
-    internal QuotaSubscriptionDisplay(QuotaSnapshot s, DateTimeOffset now, bool refreshing, bool detected, ZCodeRegion region)
+    internal QuotaSubscriptionDisplay(QuotaSnapshot s, DateTimeOffset now, bool refreshing, bool detected, ZCodeRegion region, QuotaDisplayMode mode)
     {
         Provider = s.Provider;
+        Mode = mode;
         PlanLabel = s.PlanLabel;
         ResetCreditsCount = s.ResetCreditsCount;
         var reading = QuotaReading.Resolve(s, refreshing, detected, region);
@@ -78,6 +83,7 @@ public sealed class QuotaSubscriptionDisplay
             CompactRows = [.. Rows.Take(2), Tightest];
 
         ButtonRemaining = exhausted ? 0 : Tightest?.Remaining;
+        ButtonPercent = exhausted ? mode.Percent(100) : Tightest?.Percent(mode);
         Tone = exhausted ? PaceTone.Red : current.Select(m => m.Tone).DefaultIfEmpty().Max();
         AdditionalAlert = Tone == PaceTone.Neutral ? null : current.FirstOrDefault(m => m.PrimaryDuration == null && m.Tone == Tone);
         Comment = reading.Short ?? PaceComment(current.Max(m => m.CommentLag), plan.Length > 0 && current.Length == 0);
@@ -91,7 +97,7 @@ public sealed class QuotaSubscriptionDisplay
         var chips = new List<OverviewChip>();
         void AddChip(QuotaPanelMeter? m, PaceTone tone, bool column)
         {
-            if (m?.Remaining is double rem) chips.Add(new(m.Id, m.Label, rem, tone, column));
+            if (m?.Percent(mode) is double percent) chips.Add(new(m.Id, m.Label, percent, tone, column));
         }
         AddChip(AdditionalAlert, Tone, false);
         AddChip(Inner, PaceTone.Neutral, true);
@@ -159,11 +165,11 @@ public sealed class QuotaPanelDisplay
 
     public QuotaPanelDisplay(IReadOnlyList<QuotaSnapshot> snapshots, IReadOnlyList<Provider> enabled, Provider? selected,
         DateTimeOffset now, IReadOnlySet<Provider>? refreshing = null, IReadOnlySet<Provider>? detected = null,
-        ZCodeRegion region = ZCodeRegion.BigModel)
+        ZCodeRegion region = ZCodeRegion.BigModel, QuotaDisplayMode mode = QuotaDisplayMode.Used)
     {
         var subscriptions = enabled.Select(p => new QuotaSubscriptionDisplay(
             snapshots.FirstOrDefault(s => s.Provider == p) ?? new(p, QuotaStatus.NoData), now,
-            refreshing?.Contains(p) == true, detected?.Contains(p) == true, region)).ToArray();
+            refreshing?.Contains(p) == true, detected?.Contains(p) == true, region, mode)).ToArray();
         Buttons = enabled.Count > 1 ? subscriptions : [];
         Overview = new(subscriptions);
         Detail = enabled.Count == 1 ? subscriptions[0] : subscriptions.FirstOrDefault(s => s.Provider == selected);

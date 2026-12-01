@@ -23,6 +23,38 @@ public class QuotaPanelDisplayTests
         S(ZCode, null, Window(72, 168, 67))];
 
     [Fact]
+    public void ChangingScaleKeepsTheTightestWindowSeverityAndForecast()
+    {
+        var codex = S(Codex, Window(8, 5, 60), Window(92, 168, 60));
+        var empty = S(ClaudeCode) with { Status = QuotaStatus.NoData, EmptyReason = EmptyReason.LimitReached };
+        var fresh = S(Grok, new(0));
+        foreach (var mode in Enum.GetValues<QuotaDisplayMode>())
+        {
+            var panel = new QuotaPanelDisplay([fresh, codex, empty], [Grok, Codex, ClaudeCode], Codex, Now, mode: mode);
+            var detail = panel.Detail!;
+            bool used = mode == QuotaDisplayMode.Used;
+            Assert.Equal(new[] { Codex, ClaudeCode, Grok }, panel.Overview.Rows.Select(s => s.Provider));
+            Assert.Equal(Red, detail.Tone);
+            var center = detail.RingCenter!;
+            Assert.Same(detail.Tightest, center);
+            Assert.Equal("5h", center.Label);
+            Assert.Equal(used ? 92 : 8, center.Percent(mode));
+            Assert.Equal(used ? 40 : 60, center.ExpectedPercent(mode));
+            Assert.Equal(used ? 56 : 5, center.LitTicks(QuotaFormat.OverviewTicks, mode));
+            Assert.Equal(new double[] { used ? 92 : 8, used ? 8 : 92 }, detail.OverviewChips.Select(c => c.Percent));
+            Assert.Equal(center.Percent(mode), detail.ButtonPercent);
+            Assert.Equal("约 10 分钟后用完", center.Prediction!.Text);
+            Assert.Equal(new("已使用", "92%"), QuotaFormat.Tooltip(center)!.Lines[0]);
+            var exhausted = panel.Buttons.Single(s => s.Provider == ClaudeCode);
+            Assert.Equal("已用完", exhausted.ButtonStatus);
+            Assert.Equal(used ? 100 : 0, exhausted.ButtonPercent);
+            Assert.Equal(used ? ButtonRing.NeutralArc | ButtonRing.RedStartPoint : ButtonRing.RedStartPoint, exhausted.ButtonRing);
+            Assert.Equal(used ? 0 : 100, panel.Buttons[0].ButtonPercent);
+            Assert.Equal(used ? ButtonRing.Empty : ButtonRing.NeutralArc, panel.Buttons[0].ButtonRing);
+        }
+    }
+
+    [Fact]
     public void fiveSubscriptionsAsIn132c()
     {
         Provider[] order = [Cursor, Codex, ClaudeCode, KimiCode, Grok];
@@ -115,7 +147,8 @@ public class QuotaPanelDisplayTests
         foreach (double? duration in new double?[] { 604800, null })
         {
             var c = Card(S(ClaudeCode, Window(12, 5, 29)) with { ModelScopedMeters = [new("f", "Fable", new(100, Now.AddHours(1), duration))] });
-            Assert.Equal(("已用完", "已用完", Red, ButtonRing.RedStartPoint), (c.Comment, c.ButtonStatus, c.CommentTone, c.ButtonRing));
+            Assert.Equal(("已用完", "已用完", Red), (c.Comment, c.ButtonStatus, c.CommentTone));
+            Assert.True(c.ButtonRing.HasFlag(ButtonRing.RedStartPoint));
         }
     }
 

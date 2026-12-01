@@ -32,6 +32,7 @@ public sealed record DemoScene(string Id, string Title)
     /// <summary>Enabled subscriptions in Settings order (Mac 131a: Claude, Codex, Cursor, Grok).</summary>
     public string[] Subscriptions { get; init; } = ["claudeCode", "codex", "cursor", "grok"];
     public DemoQuotas Quotas { get; init; } = DemoQuotas.Design;
+    public string QuotaDisplayMode { get; init; } = "used";
     /// <summary>For <see cref="DemoQuotas.Custom"/>: the provider shown and its reading.</summary>
     public (string Provider, Func<DemoReadings, JsonObject> Read)? Reading { get; init; }
     public Provider? Selected { get; init; }
@@ -189,6 +190,7 @@ public static class DemoScenes
         // 订阅配额 (Mac #109), one scene per drawing of 131–133.
         new("131a", "概览：4 个订阅，两家要留意"),
         new("131b", "点 Codex 的圆钮") { Selected = Provider.Codex },
+        new("131b-remaining", "Codex 详情：剩余额度") { Selected = Provider.Codex, QuotaDisplayMode = "remaining" },
         new("131c", "点 Claude：第三行是 Fable") { Selected = Provider.ClaudeCode },
         new("131d", "点 Cursor：只有一个额度") { Selected = Provider.Cursor },
         new("131e", "概览：都正常") { Quotas = DemoQuotas.Normal },

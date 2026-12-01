@@ -107,8 +107,8 @@ if ($codex) {
     Pump 1200
     $l = New-LogLines
     $ui = Elements $proc.Id
-    $row7d = Find $ui '^7d 剩余 79%'
-    Add-Result 'Q4 点圆钮：进到 Codex，额度行讲述人可读' ((Any $l 'click sub-Codex') -and [bool]$row7d -and [bool](Find $ui '^5h 剩余 12%')) $l
+    $row7d = Find $ui '^7d 已用 21%'
+    Add-Result 'Q4 点圆钮：进到 Codex，额度行讲述人可读' ((Any $l 'click sub-Codex') -and [bool]$row7d -and [bool](Find $ui '^5h 已用 88%')) $l
     Shot 'detail-codex'
     if ($row7d) {
         $r = Center $row7d
@@ -251,11 +251,14 @@ if ($fold) {
     Pump 900
     $l = New-LogLines
     $ui = Elements $proc.Id
-    Add-Result 'Q10 点另有 1 项：全部列出（额外 82%），再点收起' ((Any $l 'quota rows unfolded') -and [bool](Find $ui '^额外 剩余 82%') -and [bool](Find $ui '^收起$')) $l
+    Add-Result 'Q10 点另有 1 项：全部列出（额外已用 18%），再点收起' ((Any $l 'quota rows unfolded') -and [bool](Find $ui '^额外 已用 18%') -and [bool](Find $ui '^收起$')) $l
     Shot 'unfolded'
 } else {
     Add-Result 'Q10 点另有 1 项：全部列出' $false @('no 「另有 1 项」 element')
 }
+$proc = Start-Scene '131b-remaining'
+$ui = Elements $proc.Id
+Add-Result 'Q18 剩余模式：Codex 详情读出同一份额度的剩余比例' ([bool](Find $ui '^5h 剩余 12%') -and [bool](Find $ui '^7d 剩余 79%')) @()
 Stop-App
 $all = if (Test-Path $log) { @(Get-Content $log -Encoding utf8) } else { @() }
 $bad = @($all | Where-Object { $_ -match 'unhandled|launch failed|backend: native' })

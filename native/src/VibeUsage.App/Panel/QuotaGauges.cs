@@ -13,14 +13,14 @@ using Windows.UI;
 namespace VibeUsage.App.Panel;
 
 /// <summary>
-/// One meter as a gauge draws it (Mac <c>ModernGaugeValue</c>): how much is
-/// left and where time says it should be, both 0–1, and its tone. Built from
+/// One meter as a gauge draws it (Mac <c>ModernGaugeValue</c>): actual and
+/// expected fill in the selected mode, both 0–1, and its tone. Built from
 /// the display library's meter, never computed here.
 /// </summary>
-internal readonly record struct Gauge(double Remaining, double? Expected, PaceTone Tone)
+internal readonly record struct Gauge(double Fraction, double? Expected, PaceTone Tone)
 {
-    public static Gauge? Of(QuotaPanelMeter? m) => m?.Remaining is double r
-        ? new Gauge(Math.Clamp(r / 100, 0, 1), m.ExpectedRemaining is double e ? Math.Clamp(e / 100, 0, 1) : null, m.Tone)
+    public static Gauge? Of(QuotaPanelMeter? m, QuotaDisplayMode mode) => m?.Percent(mode) is double percent
+        ? new Gauge(percent / 100, m.ExpectedPercent(mode) / 100, m.Tone)
         : null;
 }
 
@@ -108,7 +108,7 @@ internal static class Gauges
         for (int i = 0; i < OverviewTicks; i++)
         {
             double p = (i + 0.5) / OverviewTicks;
-            var color = outer is { Remaining: > 0 } o && p <= o.Remaining ? Lit(o.Tone, p / o.Remaining) : Theme.InkC(0.13);
+            var color = outer is { Fraction: > 0 } o && p <= o.Fraction ? Lit(o.Tone, p / o.Fraction) : Theme.InkC(0.13);
             c.Children.Add(Fill(new RectangleGeometry { Rect = new Rect(i * step, 5, 1.5, 5) }, color));
         }
         if (outer?.Expected is double expected)
@@ -118,7 +118,7 @@ internal static class Gauges
         }
         if (inner is not Gauge line) return c;
         c.Children.Add(Fill(new RectangleGeometry { Rect = new Rect(0, 12, width, 2.5) }.Rounded(1.25), Theme.InkC(0.11)));
-        double lit = line.Remaining * width;
+        double lit = line.Fraction * width;
         if (lit > 0)
         {
             c.Children.Add(new Path
@@ -153,7 +153,7 @@ internal static class Gauges
         for (int i = 0; i < 96; i++)
         {
             double p = (i + 0.5) / 96;
-            var color = outer is { Remaining: > 0 } o && p <= o.Remaining ? Lit(o.Tone, p / o.Remaining) : Theme.InkC(0.13);
+            var color = outer is { Fraction: > 0 } o && p <= o.Fraction ? Lit(o.Tone, p / o.Fraction) : Theme.InkC(0.13);
             c.Children.Add(Fill(Turned(c0, c0, p, -0.75, -67, 1.5, 6), color));
         }
         if (outer?.Expected is double expected)
@@ -166,11 +166,11 @@ internal static class Gauges
         {
             var track = Over(Theme.InkC(0.09), RingSurface);
             c.Children.Add(Track(c0, 56, 6, Theme.InkC(0.09)));
-            if (arc.Remaining > 0)
+            if (arc.Fraction > 0)
             {
                 var start = arc.Tone == PaceTone.Neutral ? Theme.InkC(0.45) : Lit(arc.Tone, 0);
                 var end = arc.Tone == PaceTone.Neutral ? Theme.InkC(0.95) : Lit(arc.Tone, 0.87);
-                AddGradientArc(c, c0, c0, 56, 6, arc.Remaining, start, end, track, roundCaps: false);
+                AddGradientArc(c, c0, c0, 56, 6, arc.Fraction, start, end, track, roundCaps: false);
             }
             if (arc.Expected is double mark)
                 c.Children.Add(Fill(Turned(c0, c0, mark, -0.75, -51, 1.5, 6), Theme.TextC(0.7)));
@@ -276,13 +276,15 @@ internal static class Gauges
     }
 
     /// <summary>
-    /// The 30 DIP round button of one subscription: a dark well, the remaining
+    /// The 30 DIP round button of one subscription: a dark well, the quota
     /// arc of its tightest allowance, a raised face with the product's mark,
     /// lit when selected. A white dot at the top right marks a read that needs
-    /// attention. A used-up allowance leaves only a red start point.
+    /// attention. A red start point marks an exhausted allowance in either mode.
     /// </summary>
-    public static Grid RoundButtonFace(Provider provider, double? remaining, bool selected, bool showsDot, bool hovered)
+    public static Grid RoundButtonFace(QuotaSubscriptionDisplay subscription, bool selected, bool hovered)
     {
+        var provider = subscription.Provider;
+        bool showsDot = subscription.ShowsWhiteDot;
         const double size = ButtonSize, radius = 13.25;
         var g = new Grid { Width = size, Height = size, IsHitTestVisible = false };
 
@@ -306,9 +308,9 @@ internal static class Gauges
 
         // Arc.
         var arc = Board(size, size);
-        if (remaining is double rem)
+        if (subscription.ButtonPercent is double percent)
         {
-            double fraction = Math.Clamp(rem / 100, 0, 1);
+            double fraction = percent / 100;
             if (fraction > 0)
             {
                 var end = selected ? Theme.InkC() : Theme.InkC(0.58);
@@ -326,7 +328,7 @@ internal static class Gauges
                     arc.Children.Add(dot);
                 }
             }
-            else
+            if (subscription.ButtonRing.HasFlag(ButtonRing.RedStartPoint))
             {
                 var red = new Ellipse { Width = 2, Height = 2, Fill = Theme.RedBrush };
                 Canvas.SetLeft(red, 14);
@@ -365,7 +367,7 @@ internal static class Gauges
 
         // Mark: full text colour; a subscription with nothing to show and a
         // problem to look at dims it (132e), hovering brings it up.
-        var markColor = selected ? Theme.Hex(0xFFFFFF) : showsDot && remaining == null && !hovered ? Theme.Hex(0x5E6369) : Theme.TextC();
+        var markColor = selected ? Theme.Hex(0xFFFFFF) : showsDot && subscription.ButtonPercent == null && !hovered ? Theme.Hex(0x5E6369) : Theme.TextC();
         if (selected) g.Children.Add(ButtonGlyph(provider, Theme.Hex(0x000000, 0.4), 0.5));
         g.Children.Add(ButtonGlyph(provider, markColor, 0));
 
