@@ -41,6 +41,20 @@ internal static class DisplayMapping
 
     public static D.ZCodeRegion Region(B.ZCodeRegion r) => r == B.ZCodeRegion.ZAi ? D.ZCodeRegion.Zai : D.ZCodeRegion.BigModel;
 
+    public static D.Hero Hero(B.RecentUsageMetric metric) => metric switch
+    {
+        B.RecentUsageMetric.Token => D.Hero.Token,
+        B.RecentUsageMetric.ActiveTime => D.Hero.ActiveTime,
+        _ => D.Hero.Cost,
+    };
+
+    public static B.RecentUsageMetric Backend(D.Hero hero) => hero switch
+    {
+        D.Hero.Token => B.RecentUsageMetric.Token,
+        D.Hero.ActiveTime => B.RecentUsageMetric.ActiveTime,
+        _ => B.RecentUsageMetric.Cost,
+    };
+
     public static D.QuotaSnapshot Quota(B.Quota q) => new(Provider(q.Provider), Status(q.Status.Kind))
     {
         FiveHour = Window(q.FiveHour),

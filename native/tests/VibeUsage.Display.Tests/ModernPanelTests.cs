@@ -26,12 +26,12 @@ public class ModernPanelTests
     }
 
     [Fact]
-    public void realOpenReturnsToOverviewCostAndCollapsed()
+    public void realOpenReturnsToOverviewAndCollapsesDetails()
     {
         var state = new UsagePanelState { SelectedSubscription = Provider.Cursor, Hero = Hero.ActiveTime, DetailsExpanded = true };
         state.PanelDidOpen();
         Assert.Null(state.SelectedSubscription);
-        Assert.Equal(Hero.Cost, state.Hero);
+        Assert.Equal(Hero.ActiveTime, state.Hero);
         Assert.False(state.DetailsExpanded);
         Assert.Equal(1, state.Presentation);
     }

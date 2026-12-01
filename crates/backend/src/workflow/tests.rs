@@ -1111,6 +1111,11 @@ async fn display_patches_do_not_read_even_when_selected_quotas_are_stale() {
     )
     .unwrap();
     commands::update_setting(f.app.clone(), Setting::QuotaSelectedTabId(Some(Cursor))).unwrap();
+    commands::update_setting(
+        f.app.clone(),
+        Setting::RecentUsageMetric(crate::state::RecentUsageMetric::Token),
+    )
+    .unwrap();
     settle().await;
     assert!(f.net.take().is_empty());
     commands::update_setting(f.app.clone(), Setting::ShowCostInTray(false)).unwrap();
@@ -1122,6 +1127,31 @@ async fn display_patches_do_not_read_even_when_selected_quotas_are_stale() {
     assert!(saved.show_tokens_in_tray);
     assert_eq!(saved.quota_product_order, [Grok, Cursor]);
     assert_eq!(saved.quota_selected_tab_id, Some(Cursor));
+    assert_eq!(saved.recent_usage_metric, crate::state::RecentUsageMetric::Token);
+}
+
+#[tokio::test(start_paused = true)]
+async fn recent_usage_metric_defaults_for_legacy_settings_and_survives_restart() {
+    let f = Fixture::new(false, false, vec![]);
+    let dir = &f.app.options().roaming_config;
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("settings.json"),
+        r#"{"quotaSelectionInitialized":true,"showTokensInTray":true}"#,
+    )
+    .unwrap();
+    let mut app = f.restart(&f.app);
+    let read = |app| serde_json::to_value(commands::get_settings(app)).unwrap();
+    assert_eq!(read(app.clone())["recentUsageMetric"], "cost");
+    for metric in ["token", "activeTime", "cost"] {
+        let change = serde_json::from_value(serde_json::json!({"recentUsageMetric": metric}))
+            .unwrap();
+        commands::update_setting(app.clone(), change).unwrap();
+        app = f.restart(&app);
+        let settings = read(app.clone());
+        assert_eq!(settings["recentUsageMetric"], metric);
+        assert_eq!(settings["showTokensInTray"], true);
+    }
 }
 
 #[tokio::test(start_paused = true)]

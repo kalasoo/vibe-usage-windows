@@ -501,12 +501,30 @@ internal sealed partial class AppModel
         else if (!ClassicLoading) ReadUsage(SelectionRead());
     }
 
-    public void SetHero(Hero hero)
+    private Task recentUsageMetricSave = Task.CompletedTask;
+
+    public Task SetHeroAsync(Hero hero)
     {
-        if (Panel.Hero == hero) return;
+        if (Classic || Panel.Hero == hero) return recentUsageMetricSave;
         Panel.Hero = hero;
+        recentUsageMetricSave = SaveRecentUsageMetricAsync(recentUsageMetricSave, hero);
         ShellLog.Write($"usage hero {hero}");
         NotifyChanged(usageOnly: true);
+        return recentUsageMetricSave;
+    }
+
+    private async Task SaveRecentUsageMetricAsync(Task previous, Hero hero)
+    {
+        // The backend can execute independent commands out of order.
+        await previous;
+        try
+        {
+            await backend.UpdateSettingAsync(SettingChange.RecentUsageMetric(DisplayMapping.Backend(hero)));
+        }
+        catch (Exception ex)
+        {
+            ShellLog.Write($"save recent usage metric failed: {(ex is BackendException b ? b.Code : ex.GetType().Name)}");
+        }
     }
 
     public void ToggleHeroUnit()

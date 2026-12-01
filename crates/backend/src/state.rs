@@ -13,6 +13,15 @@ use vibe_core::{ProviderRateLimit, RateLimitProvider};
 
 pub const IS_DEV: bool = cfg!(debug_assertions);
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecentUsageMetric {
+    #[default]
+    Cost,
+    Token,
+    ActiveTime,
+}
+
 /// Persisted app settings — counterpart of the macOS UserDefaults keys
 /// (showCostInMenuBar / showTokensInMenuBar / codexRateLimitEnabled /
 /// claudeRateLimitEnabled).
@@ -26,6 +35,7 @@ pub struct AppSettings {
     pub selected_quota_product_ids: Vec<RateLimitProvider>,
     pub quota_product_order: Vec<RateLimitProvider>,
     pub quota_selected_tab_id: Option<RateLimitProvider>,
+    pub recent_usage_metric: RecentUsageMetric,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_successful_sync_at: Option<u64>,
     pub quota_selection_initialized: bool,
@@ -44,6 +54,7 @@ impl Default for AppSettings {
             selected_quota_product_ids: Vec::new(),
             quota_product_order: Vec::new(),
             quota_selected_tab_id: None,
+            recent_usage_metric: RecentUsageMetric::default(),
             last_successful_sync_at: None,
             quota_selection_initialized: false,
             z_code_quota_region: ZCodeQuotaRegion::default(),
