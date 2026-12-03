@@ -1030,6 +1030,8 @@ mod tests {
             (Some("Claude Max"), "max", false, "Max"),
             (None, "max", true, "Max"),
             (Some("Claude Max"), "ultra", true, "Ultra"),
+            (Some("Claude Ultra"), "pro", true, "Pro"),
+            (Some("Claude Ultra Max"), "max", true, "Max"),
         ] {
             let account = match initialize_plan {
                 Some(name) => json!({"subscriptionType": name}),
