@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use serde::Serialize;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -553,7 +553,11 @@ async fn run_probe(
     };
     attempt.answer = Some(AnswerFields::of(&payload));
 
-    if let Some(mut snapshot) = snapshot_from_payload(&payload, now_epoch()) {
+    if let Some(mut snapshot) = snapshot_from_payload(
+        &payload,
+        now_epoch(),
+        steps.initialize_subscription_type.as_deref(),
+    ) {
         if snapshot.status == RateLimitStatus::Ok {
             snapshot.claude_account = steps.account;
         }
@@ -584,14 +588,15 @@ fn millis(duration: Duration) -> u64 {
     duration.as_millis() as u64
 }
 
-/// Step timings of one exchange; filled while it runs, so they survive the
-/// exchange being cut off by the candidate timeout.
+/// State of one exchange. Step timings are filled while it runs, so they
+/// survive the exchange being cut off by the candidate timeout.
 struct Steps {
     started: Instant,
     usage_sent: Option<Instant>,
     initialize: Option<Duration>,
     get_usage: Option<Duration>,
     account: Option<AccountScope>,
+    initialize_subscription_type: Option<String>,
 }
 
 impl Steps {
@@ -602,6 +607,7 @@ impl Steps {
             initialize: None,
             get_usage: None,
             account: None,
+            initialize_subscription_type: None,
         }
     }
 }
@@ -610,8 +616,8 @@ impl Steps {
 /// child stopped reading, closed stdout, or answered without success. Which
 /// one exactly lives only in its stderr, which is never read.
 async fn exchange(
-    mut stdin: tokio::process::ChildStdin,
-    stdout: tokio::process::ChildStdout,
+    mut stdin: impl AsyncWrite + Unpin,
+    stdout: impl AsyncRead + Unpin,
     steps: &mut Steps,
 ) -> Result<Value, RateLimitLiveFailure> {
     const NO_RESPONSE: RateLimitLiveFailure = RateLimitLiveFailure::ClaudeNoResponse;
@@ -640,6 +646,10 @@ async fn exchange(
                         response.pointer("/response/account/email").and_then(Value::as_str),
                         response.pointer("/response/account/organization").and_then(Value::as_str),
                     );
+                    steps.initialize_subscription_type = response
+                        .pointer("/response/account/subscriptionType")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
                 }
                 sent_usage = true;
                 steps.initialize = Some(steps.started.elapsed());
@@ -662,7 +672,7 @@ async fn exchange(
     Err(NO_RESPONSE)
 }
 
-async fn send(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Result<(), String> {
+async fn send(stdin: &mut (impl AsyncWrite + Unpin), value: &Value) -> Result<(), String> {
     let mut data = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     data.push(b'\n');
     stdin.write_all(&data).await.map_err(|e| e.to_string())
@@ -674,7 +684,11 @@ async fn send(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Result<(
 /// Bedrock, Vertex) has no plan windows at all. That is definitive, so it must
 /// not be collapsed into "no data here": the card explains the account instead
 /// of looking like a missing install and offering a retry that cannot help.
-fn snapshot_from_payload(root: &Value, now: f64) -> Option<ProviderRateLimit> {
+fn snapshot_from_payload(
+    root: &Value,
+    now: f64,
+    initialize_subscription_type: Option<&str>,
+) -> Option<ProviderRateLimit> {
     if root
         .get("rate_limits_available")
         .and_then(Value::as_bool)
@@ -686,16 +700,36 @@ fn snapshot_from_payload(root: &Value, now: f64) -> Option<ProviderRateLimit> {
         snapshot.source = Some(RateLimitSource::Live);
         return Some(snapshot);
     }
-    parse_payload(root, now)
+    parse_payload(root, now, initialize_subscription_type)
 }
 
-fn parse_payload(root: &Value, now: f64) -> Option<ProviderRateLimit> {
+fn parse_payload(
+    root: &Value,
+    now: f64,
+    initialize_subscription_type: Option<&str>,
+) -> Option<ProviderRateLimit> {
     let limits = root.get("rate_limits")?;
     let five_hour = parse_window(limits.get("five_hour"), FIVE_HOURS, now);
     let seven_day = parse_window(limits.get("seven_day"), SEVEN_DAYS, now);
     if five_hour.is_none() && seven_day.is_none() {
         return None;
     }
+    // Claude Code can report Ultra as "max" in get_usage. Its initialize
+    // reply gives the plan display name, independently of the quota windows.
+    let plan_label = root
+        .get("subscription_type")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|plan| {
+            if plan == "max"
+                && initialize_subscription_type
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case("Claude Ultra"))
+            {
+                "Ultra".to_owned()
+            } else {
+                capitalize(plan)
+            }
+        });
     Some(ProviderRateLimit {
         provider: RateLimitProvider::ClaudeCode,
         meters: Vec::new(),
@@ -703,11 +737,7 @@ fn parse_payload(root: &Value, now: f64) -> Option<ProviderRateLimit> {
         claude_account: None,
         five_hour,
         seven_day,
-        plan_label: root
-            .get("subscription_type")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(capitalize),
+        plan_label,
         data_as_of: Some(now),
         fetched_at: Some(now),
         source_label: None,
@@ -828,16 +858,19 @@ mod tests {
             "subscription_type":"max",
             "rate_limits":{"five_hour":{"utilization":14,"resets_at":"2030-01-01T01:00:00Z"},"seven_day":{"utilization":10,"resets_at":"2030-01-05T00:00:00Z"}}
         });
-        let result = parse_payload(&payload, 1_800_000_000.0).unwrap();
+        let result = parse_payload(&payload, 1_800_000_000.0, None).unwrap();
         assert_eq!(result.plan_label.as_deref(), Some("Max"));
         assert_eq!(result.five_hour.unwrap().utilization, 14.0);
     }
 
     #[test]
     fn not_applicable_login_reports_the_login_method_instead_of_missing_data() {
-        let snapshot =
-            snapshot_from_payload(&json!({"rate_limits_available": false}), 1_800_000_000.0)
-                .unwrap();
+        let snapshot = snapshot_from_payload(
+            &json!({"rate_limits_available": false}),
+            1_800_000_000.0,
+            None,
+        )
+        .unwrap();
         assert_eq!(snapshot.status, RateLimitStatus::NoData);
         assert_eq!(
             snapshot.empty_reason,
@@ -849,7 +882,7 @@ mod tests {
             "rate_limits_available": true,
             "rate_limits":{"five_hour":{"utilization":14,"resets_at":"2030-01-01T01:00:00Z"}}
         });
-        let snapshot = snapshot_from_payload(&payload, 1_800_000_000.0).unwrap();
+        let snapshot = snapshot_from_payload(&payload, 1_800_000_000.0, None).unwrap();
         assert_eq!(snapshot.status, RateLimitStatus::Ok);
         assert_eq!(snapshot.empty_reason, None);
     }
@@ -962,16 +995,14 @@ mod tests {
                 "seven_day": {"utilization": 42, "resets_at": "2030-01-05T00:00:00Z"}
             }
         });
-        let snapshot = snapshot_from_payload(&payload, 1_800_000_000.0).unwrap();
+        let snapshot = snapshot_from_payload(&payload, 1_800_000_000.0, None).unwrap();
         assert_eq!(snapshot.status, RateLimitStatus::Ok);
         assert_eq!(snapshot.plan_label.as_deref(), Some("Max"));
         assert_eq!(snapshot.five_hour.unwrap().utilization, 3.0);
         assert_eq!(snapshot.seven_day.unwrap().utilization, 42.0);
     }
 
-    /// Verified Ultra accounts (Max 20x was renamed on 2026-10-30) have no 5h
-    /// window. That is an ordinary subscription answer, not "plan limits don't
-    /// apply"; Claude Code still reports `subscription_type: "max"` for them.
+    /// A weekly-only Max reply still carries ordinary subscription quotas.
     #[test]
     fn weekly_only_plan_parses_without_a_five_hour_window() {
         let payload = json!({
@@ -982,12 +1013,103 @@ mod tests {
                 "seven_day": {"utilization": 47, "resets_at": "2030-01-05T00:00:00Z"}
             }
         });
-        let snapshot = snapshot_from_payload(&payload, 1_800_000_000.0).unwrap();
+        let snapshot = snapshot_from_payload(&payload, 1_800_000_000.0, None).unwrap();
         assert_eq!(snapshot.status, RateLimitStatus::Ok);
         assert_eq!(snapshot.empty_reason, None);
         assert!(snapshot.five_hour.is_none());
         assert_eq!(snapshot.seven_day.unwrap().utilization, 47.0);
         assert_eq!(snapshot.plan_label.as_deref(), Some("Max"));
+    }
+
+    #[tokio::test]
+    async fn stdio_plan_badge_leaves_quota_rows_intact() {
+        let now = 1_800_000_000.0;
+        for (initialize_plan, usage_plan, has_five_hour, expected_label) in [
+            (Some("Claude Ultra"), "max", true, "Ultra"),
+            (Some("  cLaUdE uLtRa\t"), "max", false, "Ultra"),
+            (Some("Claude Max"), "max", false, "Max"),
+            (None, "max", true, "Max"),
+            (Some("Claude Max"), "ultra", true, "Ultra"),
+        ] {
+            let account = match initialize_plan {
+                Some(name) => json!({"subscriptionType": name}),
+                None => json!({}),
+            };
+            let five_hour = if has_five_hour {
+                json!({"utilization": 3, "resets_at": "2030-01-01T01:00:00Z"})
+            } else {
+                Value::Null
+            };
+            let payload = json!({
+                "subscription_type": usage_plan,
+                "rate_limits_available": true,
+                "rate_limits": {
+                    "five_hour": five_hour,
+                    "seven_day": {"utilization": 47, "resets_at": "2030-01-05T00:00:00Z"},
+                    "limits": [{
+                        "group": "weekly",
+                        "scope": {"model": {"display_name": "Fable"}},
+                        "percent": 12
+                    }]
+                }
+            });
+            let (probe, fixture) = tokio::io::duplex(4096);
+            let (stdout, stdin) = tokio::io::split(probe);
+            let (requests, mut replies) = tokio::io::split(fixture);
+            let fixture = async {
+                let mut requests = BufReader::new(requests).lines();
+                let init = requests.next_line().await.unwrap().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&init).unwrap(),
+                    json!({
+                        "type": "control_request",
+                        "request_id": "vibe-init",
+                        "request": {"subtype": "initialize"}
+                    })
+                );
+                let initialized = json!({
+                    "type": "control_response",
+                    "response": {
+                        "request_id": "vibe-init",
+                        "subtype": "success",
+                        "response": {"account": account}
+                    }
+                });
+                send(&mut replies, &initialized).await.unwrap();
+                let usage = requests.next_line().await.unwrap().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&usage).unwrap(),
+                    usage_request()
+                );
+                let usage_reply = json!({
+                    "type": "control_response",
+                    "response": {"request_id": "vibe-usage", "subtype": "success", "response": payload}
+                });
+                send(&mut replies, &usage_reply).await.unwrap();
+            };
+            let mut steps = Steps::new();
+            let (answer, ()) = tokio::time::timeout(CANDIDATE_TIMEOUT, async {
+                tokio::join!(exchange(stdin, stdout, &mut steps), fixture)
+            })
+            .await
+            .unwrap();
+
+            let snapshot = snapshot_from_payload(
+                &answer.unwrap(),
+                now,
+                steps.initialize_subscription_type.as_deref(),
+            )
+            .unwrap();
+            let mut expected = snapshot_from_payload(&payload, now, None).unwrap();
+            expected.plan_label = Some(expected_label.into());
+            let mut cache = crate::state::RateLimitCache::default();
+            cache.store(snapshot, cache.generation());
+            assert_eq!(
+                cache.snapshots[&RateLimitProvider::ClaudeCode].0,
+                expected,
+                "initialize: {initialize_plan:?}, get_usage: {usage_plan}, 5h: {has_five_hour}"
+            );
+        }
     }
 
     #[test]
@@ -1020,7 +1142,7 @@ mod tests {
             "limits": [{"group":"weekly", "scope":{"model":{"display_name":"Fable"}}, "percent":12, "resets_at":now + 60.0}],
             "model_scoped": [{"display_name":"Fable", "utilization":99}]
         });
-        let live = snapshot_from_payload(&json!({"rate_limits":limits}), now).unwrap();
+        let live = snapshot_from_payload(&json!({"rate_limits":limits}), now, None).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".claude.json");
         let mut config = json!({
@@ -1121,15 +1243,18 @@ mod tests {
         let payload = json!({
             "rate_limits":{"five_hour":{"utilization":14,"resets_at":"2030-01-01T01:00:00Z"}}
         });
-        let snapshot = snapshot_from_payload(&payload, 1_800_000_000.0).unwrap();
+        let snapshot = snapshot_from_payload(&payload, 1_800_000_000.0, None).unwrap();
         assert_eq!(snapshot.source, Some(RateLimitSource::Live));
         assert_eq!(snapshot.live_failure, None);
-        let not_applicable =
-            snapshot_from_payload(&json!({"rate_limits_available": false}), 1_800_000_000.0)
-                .unwrap();
+        let not_applicable = snapshot_from_payload(
+            &json!({"rate_limits_available": false}),
+            1_800_000_000.0,
+            None,
+        )
+        .unwrap();
         assert_eq!(not_applicable.source, Some(RateLimitSource::Live));
         // Answered, but no usable window: the probe reports "no windows".
-        assert!(snapshot_from_payload(&json!({"rate_limits": null}), 1_800_000_000.0).is_none());
+        assert!(snapshot_from_payload(&json!({"rate_limits": null}), 1_800_000_000.0, None).is_none());
     }
 
     /// The coordinator stores whole snapshots: a cache fallback replaces the
@@ -1146,6 +1271,7 @@ mod tests {
                     "rate_limits": {"five_hour": {"utilization": five_hour, "resets_at": "2030-01-01T01:00:00Z"}}
                 }),
                 now,
+                None,
             )
             .unwrap()
         };
